@@ -151,7 +151,7 @@ export function createAutoelectricApiApp(): express.Express {
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "media-src 'self' data: blob:",
-        "connect-src 'self' ws: wss: https://*.googleapis.com https://*.google.com https://*.firebaseio.com https://*.gstatic.com https://vpic.nhtsa.dot.gov https://api.nhtsa.gov",
+        "connect-src 'self' ws: wss: https://*.googleapis.com https://*.google.com https://*.firebaseio.com https://*.gstatic.com https://vpic.nhtsa.dot.gov https://api.nhtsa.gov https://huggingface.co https://*.huggingface.co https://cdn-lfs.hf.co https://cdn-lfs-us-1.hf.co https://raw.githubusercontent.com",
         "worker-src 'self' blob:",
         "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
         "object-src 'none'",

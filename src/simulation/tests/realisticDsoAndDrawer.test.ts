@@ -142,6 +142,19 @@ assert.ok(
   'Sliding AI popup drawer must expose unified Offline AI + Local LLM + Live AI modes in one drawer'
 );
 assert.ok(drawerSrc.includes('parseScopeAndDrawerVoiceCommand'), 'Sliding AI drawer must execute live voice/text scope controls');
+assert.ok(
+  drawerSrc.includes('microphoneManager.claimRecognitionSession') &&
+    drawerSrc.includes('microphoneManager.releaseRecognitionSession'),
+  'OEM Reference Drawer must coordinate microphone ownership via centralized microphoneManager'
+);
+assert.ok(drawerSrc.includes("ev.key === 'Escape'"), 'OEM Reference Drawer must close cleanly on Escape key');
+assert.ok(!drawerSrc.includes('filteredRecords.slice(0, 40)'), 'OEM Reference Drawer must not truncate the 118-waveform library at 40 items');
+
+const apiAppSrc = fs.readFileSync(path.join(repoRoot, 'src/server/createApiApp.ts'), 'utf8');
+assert.ok(
+  apiAppSrc.includes('https://huggingface.co') && apiAppSrc.includes('https://cdn-lfs.hf.co'),
+  'Server CSP connect-src must allow HuggingFace CDN origins for on-device Local WebGPU LLM weights'
+);
 
 assert.ok(cssSrc.includes('.dso-alloy-top-rail') && cssSrc.includes('.dso-alloy-frame') && cssSrc.includes('.dso-led-green') && cssSrc.includes('.dso-led-red'), 'index.css must define flat alloy frame and instrument LED classes');
 

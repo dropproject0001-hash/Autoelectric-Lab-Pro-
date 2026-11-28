@@ -38,6 +38,9 @@ import { parseScopeAndDrawerVoiceCommand } from '../services/ai/oscilloscopeVoic
 import { runUnifiedAiOrchestrator } from '../services/ai/unifiedAiOrchestrator';
 import { formatOrchestratorResponseForVoice } from '../services/ai/localKnowledgeAdoptionEngine';
 import { sendGeminiChat } from '../services/geminiIntelligenceService';
+import { microphoneManager } from '../services/ai/microphoneManager';
+
+const OEM_DRAWER_MIC_OWNER = 'oem-oscilloscope-reference-drawer';
 
 type UnifiedDrawerAiMode = 'AUTO_ALL' | 'OFFLINE_LLM' | 'LIVE_AI';
 
@@ -397,9 +400,61 @@ export const OemOscilloscopeReferenceDrawer: React.FC<OemOscilloscopeReferenceDr
     ]
   );
 
+  // Guarantee full microphone & TTS cleanup when drawer closes or unmounts
+  useEffect(() => {
+    if (!isOpen) {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore stop errors
+        }
+        recognitionRef.current = null;
+      }
+      microphoneManager.releaseRecognitionSession(OEM_DRAWER_MIC_OWNER);
+      setIsListening(false);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Ignore TTS cancel errors
+        }
+      }
+    }
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore stop errors
+        }
+        recognitionRef.current = null;
+      }
+      microphoneManager.releaseRecognitionSession(OEM_DRAWER_MIC_OWNER);
+    };
+  }, [isOpen]);
+
+  // Close drawer cleanly on Escape key
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   const toggleVoiceMic = () => {
     if (isListening) {
-      recognitionRef.current?.stop();
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore stop error
+      }
+      recognitionRef.current = null;
+      microphoneManager.releaseRecognitionSession(OEM_DRAWER_MIC_OWNER);
       setIsListening(false);
       return;
     }
@@ -437,20 +492,42 @@ export const OemOscilloscopeReferenceDrawer: React.FC<OemOscilloscopeReferenceDr
       ]);
       return;
     }
-    const rec = new Ctor();
-    rec.lang = 'en-US';
-    rec.interimResults = false;
-    rec.onresult = (ev) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript || '';
-      if (transcript.trim()) {
-        void handleSubmitAiCommandOrQuestion(transcript);
-      }
-    };
-    rec.onerror = () => setIsListening(false);
-    rec.onend = () => setIsListening(false);
-    recognitionRef.current = rec;
-    setIsListening(true);
-    rec.start();
+    try {
+      const rec = new Ctor();
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript || '';
+        if (transcript.trim()) {
+          void handleSubmitAiCommandOrQuestion(transcript);
+        }
+      };
+      rec.onerror = () => {
+        microphoneManager.releaseRecognitionSession(OEM_DRAWER_MIC_OWNER);
+        setIsListening(false);
+      };
+      rec.onend = () => {
+        microphoneManager.releaseRecognitionSession(OEM_DRAWER_MIC_OWNER);
+        setIsListening(false);
+      };
+      microphoneManager.claimRecognitionSession(OEM_DRAWER_MIC_OWNER, rec);
+      recognitionRef.current = rec;
+      setIsListening(true);
+      rec.start();
+    } catch {
+      microphoneManager.releaseRecognitionSession(OEM_DRAWER_MIC_OWNER);
+      recognitionRef.current = null;
+      setIsListening(false);
+      setAiMessages((prev) => [
+        ...prev.slice(-8),
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: 'Microphone could not start (check browser permission) — you can type your scope command or question below.',
+          meta: 'Mic Fallback',
+        },
+      ]);
+    }
   };
 
   if (!isOpen) return null;
@@ -724,10 +801,10 @@ export const OemOscilloscopeReferenceDrawer: React.FC<OemOscilloscopeReferenceDr
           {/* Library List of All 118 OEM Waveforms */}
           <div className="pt-1">
             <div className="font-instrument-num mb-1.5 text-[9.5px] font-semibold uppercase tracking-wider text-[#7a8494]">
-              OEM Waveform Library ({filteredRecords.length} shown)
+              OEM Waveform Library ({filteredRecords.length} of {allRecords.length} shown)
             </div>
             <div className="max-h-[210px] space-y-1 overflow-y-auto pr-0.5">
-              {filteredRecords.slice(0, 40).map((rec) => {
+              {filteredRecords.map((rec) => {
                 const isSelected = activeRecord?.id === rec.id;
                 return (
                   <button

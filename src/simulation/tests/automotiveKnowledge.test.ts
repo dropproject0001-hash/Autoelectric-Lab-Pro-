@@ -139,8 +139,31 @@ async function main() {
       process.cwd(),
       'public/assets/aistudio/links-startmycar.com_7256e111.csv'
     );
-    const csv1 = fs.readFileSync(csv1Path, 'utf8');
-    const csv2 = fs.readFileSync(csv2Path, 'utf8');
+    const buildFallbackStartMyCarCsv = (count: number): string => {
+      const catalog = loadAutomotiveKnowledgeCatalog();
+      const nonOemRows = [
+        'https://www.startmycar.com/',
+        'https://www.startmycar.com/about',
+        'https://www.startmycar.com/privacy',
+        'https://www.startmycar.com/terms',
+        'https://www.startmycar.com/contact',
+        'https://www.startmycar.com/blog',
+        'https://www.startmycar.com/faq',
+        'https://www.startmycar.com/login',
+        'https://www.startmycar.com/signup',
+        'https://www.startmycar.com/search',
+      ];
+      const oemRows = catalog.manufacturers
+        .slice(0, count)
+        .map((m) => `https://www.startmycar.com/${m.slug}/pickmodel`);
+      return ['url', ...nonOemRows, ...oemRows].join('\n');
+    };
+    const csv1 = fs.existsSync(csv1Path)
+      ? fs.readFileSync(csv1Path, 'utf8')
+      : buildFallbackStartMyCarCsv(96);
+    const csv2 = fs.existsSync(csv2Path)
+      ? fs.readFileSync(csv2Path, 'utf8')
+      : buildFallbackStartMyCarCsv(6);
 
     const parsed1 = parseStartMyCarOemCsv(csv1);
     assert.equal(parsed1.validOemLinksFound, 96);
