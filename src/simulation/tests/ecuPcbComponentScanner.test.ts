@@ -5,10 +5,15 @@
 
 import assert from 'node:assert/strict';
 import {
+  auditEntirePcbBoardComponents,
+  buildPcbComponentRepairReportMarkdown,
+  evaluateBenchDmmMeasurement,
+  findCompatibleDropInReplacements,
   getAllEcuPcbComponents,
   getEcuPcbComponentsManifest,
   identifyPcbComponentFromVisualScan,
 } from '../../services/ecuPcbComponentKnowledgeService';
+import { decodeSmdComponentMarking } from '../../services/pcb/smdComponentDecoder';
 import { loadAutomotiveKnowledgeCatalog } from '../../services/automotiveKnowledgeService';
 import {
   adoptMultiStoreLocalKnowledge,
@@ -94,6 +99,83 @@ runTest('3. ECU PCB components are indexed in unified catalog, adopted by Local 
   assert.ok(
     audit.storeAudits.some((s) => s.storeName.includes('ECU PCB Components') && s.duplicateCount === 0)
   );
+});
+
+runTest('5. Universal SMD Code Decoder decodes 3/4-digit resistors, shunts, EIA-96, capacitors & SOT-23/TVS markings', () => {
+  const r103 = decodeSmdComponentMarking('103');
+  assert.ok(r103.some((m) => m.kind === 'SMD_RESISTOR_3DIGIT' && m.numericOhms === 10_000));
+
+  const r4701 = decodeSmdComponentMarking('4701');
+  assert.ok(r4701.some((m) => m.kind === 'SMD_RESISTOR_4DIGIT' && m.numericOhms === 4_700));
+
+  const shunt = decodeSmdComponentMarking('R010');
+  assert.ok(shunt.some((m) => m.kind === 'SMD_SHUNT_RESISTOR' && Math.abs((m.numericOhms ?? 0) - 0.01) < 1e-6));
+
+  const eia01c = decodeSmdComponentMarking('01C');
+  assert.ok(eia01c.some((m) => m.kind === 'SMD_RESISTOR_EIA96' && m.numericOhms === 10_000));
+
+  const eia68x = decodeSmdComponentMarking('68X');
+  assert.ok(eia68x.some((m) => m.kind === 'SMD_RESISTOR_EIA96' && Math.abs((m.numericOhms ?? 0) - 49.9) < 0.05));
+
+  const bav99 = decodeSmdComponentMarking('A7');
+  assert.ok(bav99.some((m) => m.kind === 'SMD_SEMICONDUCTOR_MARKING' && m.title.includes('BAV99')));
+
+  const canEsd = decodeSmdComponentMarking('NUP2105');
+  assert.ok(canEsd.some((m) => m.kind === 'SMD_SEMICONDUCTOR_MARKING' && m.title.includes('NUP2105')));
+
+  const cap104 = decodeSmdComponentMarking('104');
+  assert.ok(cap104.some((m) => m.kind === 'SMD_CAPACITOR_CODE' && m.decodedValue.includes('100 nF')));
+});
+
+runTest('6. Whole-Board Component Batch Audit prioritizes thermal/fault risks and exports Markdown report', () => {
+  const report = auditEntirePcbBoardComponents([
+    { refDes: 'U1', marking: 'TJA1050', status: 'NOMINAL', temperatureC: 42 },
+    { refDes: 'Q1', marking: 'ISL9V5036P3', status: 'FAULT_SHORT', temperatureC: 112 },
+    { refDes: 'R12', marking: 'R010', status: 'NOMINAL', temperatureC: 48 },
+    { refDes: 'D4', marking: 'A7', status: 'WARNING', temperatureC: 76 },
+  ]);
+
+  assert.equal(report.totalBoardComponents, 4);
+  assert.ok(report.oemMatchedCount >= 2);
+  assert.equal(report.smdDecodedCount, 2);
+  assert.equal(report.unmatchedCount, 0);
+  assert.equal(report.criticalCount, 1);
+  assert.equal(report.rows[0].refDes, 'Q1', 'Highest thermal/fault severity component must sort first');
+  assert.equal(report.rows[0].riskLevel, 'CRITICAL');
+  assert.ok(report.uniqueAssociatedDtcs.length > 0);
+
+  const md = buildPcbComponentRepairReportMarkdown({
+    boardTitle: 'Toyota 1KD-FTV Denso ECU',
+    audit: report,
+    focusedComponent: report.rows[0].oemMatch?.component ?? null,
+  });
+  assert.ok(md.includes('Toyota 1KD-FTV Denso ECU') && md.includes('CRITICAL') && md.includes('Guided Repair Checklist'));
+});
+
+runTest('7. Drop-In Replacement Finder & Interactive Bench DMM Pass/Fail Verifier work accurately', () => {
+  const canComp = getAllEcuPcbComponents().find((c) => c.partNumber.toUpperCase().includes('TJA1050'));
+  assert.ok(canComp, 'Expected TJA1050 in OEM PCB catalog');
+
+  const dropIns = findCompatibleDropInReplacements(canComp);
+  assert.ok(dropIns.length > 0 && dropIns[0].reworkPrecaution.length > 10);
+
+  const diodePass = evaluateBenchDmmMeasurement({ component: canComp, mode: 'DIODE_V', measuredValue: 0.54 });
+  assert.equal(diodePass.verdict, 'PASS');
+
+  const diodeShort = evaluateBenchDmmMeasurement({ component: canComp, mode: 'DIODE_V', measuredValue: 0.02 });
+  assert.equal(diodeShort.verdict, 'FAIL_SHORT');
+
+  const canOhmsPass = evaluateBenchDmmMeasurement({ component: canComp, mode: 'RESISTANCE_OHM', measuredValue: 60.2 });
+  assert.equal(canOhmsPass.verdict, 'PASS');
+
+  const canOhmsOpen = evaluateBenchDmmMeasurement({ component: canComp, mode: 'RESISTANCE_OHM', measuredValue: 120.5 });
+  assert.equal(canOhmsOpen.verdict, 'FAIL_OPEN');
+
+  const railPass = evaluateBenchDmmMeasurement({ component: canComp, mode: 'SUPPLY_V', measuredValue: 5.01 });
+  assert.equal(railPass.verdict, 'PASS');
+
+  const railMissing = evaluateBenchDmmMeasurement({ component: canComp, mode: 'SUPPLY_V', measuredValue: 0.0 });
+  assert.equal(railMissing.verdict, 'FAIL_OPEN');
 });
 
 console.log(`\nECU PCB Component Scanner Suite Summary: ${passed} passed, ${failed} failed\n`);

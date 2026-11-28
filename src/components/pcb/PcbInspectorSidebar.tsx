@@ -265,7 +265,11 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
         {inspectorSubTab === 'PART' && (
           <>
             <PcbComponentScannerPanel
+              boardTitle={boardTitle}
               selectedComponent={selectedComponent}
+              allComponents={components}
+              componentThermalMap={componentThermalMap}
+              onSelectCompRef={onSelectCompRef}
               onOpenOfflineBot={onOpenOfflineBot}
             />
             {selectedComponent ? (
