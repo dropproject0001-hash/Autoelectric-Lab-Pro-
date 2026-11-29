@@ -49,10 +49,10 @@ interface AdminPinManagerModalProps {
 }
 
 const DURATION_OPTIONS: Array<{ days: SubscriptionDurationDays; label: string }> = [
-  { days: 30, label: '30 Days (Shop Pass)' },
-  { days: 90, label: '90 Days (Quarter Pro)' },
-  { days: 180, label: '180 Days (6-Mo Pro)' },
-  { days: 365, label: '365 Days (1-Yr VIP)' },
+  { days: 30, label: '30 Days — Shop Pass (PHP 2,000 / mo)' },
+  { days: 90, label: '90 Days — Quarter Pro (PHP 5,400)' },
+  { days: 180, label: '180 Days — 6-Mo Pro (PHP 9,900)' },
+  { days: 365, label: '365 Days — 1-Yr VIP (PHP 18,000)' },
   { days: 36500, label: 'Lifetime Fleet' },
 ];
 

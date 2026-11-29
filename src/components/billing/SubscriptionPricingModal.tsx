@@ -20,6 +20,10 @@ import {
   type LicenseStatusView,
 } from '../../services/billing/licenseVerificationService';
 import type { BilingualLang } from '../../types/aiAssistant';
+import {
+  SUBSCRIPTION_PLAN_TIERS,
+  type SubscriptionPlanTier,
+} from '../../constants/subscriptionPlans';
 
 interface SubscriptionPricingModalProps {
   isOpen: boolean;
@@ -28,69 +32,6 @@ interface SubscriptionPricingModalProps {
   onLicenseActivated?: (view: LicenseStatusView) => void;
 }
 
-interface PlanTier {
-  id: 'SHOP_30D' | 'PRO_180D' | 'VIP_365D';
-  name: string;
-  durationDays: number;
-  priceLabel: string;
-  badge?: string;
-  featuresTaglish: string[];
-  featuresEnglish: string[];
-}
-
-const PLAN_TIERS: PlanTier[] = [
-  {
-    id: 'SHOP_30D',
-    name: '1-Month Shop Pass',
-    durationDays: 30,
-    priceLabel: 'PHP 499 / 30 Days',
-    featuresTaglish: [
-      'Full 100% Offline Bench MNA & Oscilloscope',
-      'University Lab Mode & Verified Exam PDF',
-      'Hands-Free Natural Taglish AI Voice Coach',
-    ],
-    featuresEnglish: [
-      'Full 100% Offline Bench MNA & Oscilloscope',
-      'University Lab Mode & Verified Exam PDF',
-      'Hands-Free Natural Taglish AI Voice Coach',
-    ],
-  },
-  {
-    id: 'PRO_180D',
-    name: '6-Month Pro Pass',
-    durationDays: 180,
-    priceLabel: 'PHP 2,499 / 180 Days',
-    badge: 'MOST POPULAR',
-    featuresTaglish: [
-      'Lahat ng Shop Pass features + priority updates',
-      'ECDSA P-256 offline-signed workstation lock',
-      'Unlimited PCB Schematic & DTC diagnostic logs',
-    ],
-    featuresEnglish: [
-      'All Shop Pass features + priority updates',
-      'ECDSA P-256 offline-signed workstation lock',
-      'Unlimited PCB Schematic & DTC diagnostic logs',
-    ],
-  },
-  {
-    id: 'VIP_365D',
-    name: '1-Year VIP Pass',
-    durationDays: 365,
-    priceLabel: 'PHP 4,499 / 365 Days',
-    badge: 'BEST VALUE',
-    featuresTaglish: [
-      'Buong 1-taon na shop & academy bench license',
-      'Zero internet required kapag na-activate',
-      'Direct owner support & fleet deployment ready',
-    ],
-    featuresEnglish: [
-      'Full 1-year shop & academy bench license',
-      'Zero internet required once activated',
-      'Direct owner support & fleet deployment ready',
-    ],
-  },
-];
-
 export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> = ({
   isOpen,
   onClose,
@@ -98,7 +39,9 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
   onLicenseActivated,
 }) => {
   const qrConfig = usePaymentQrConfig();
-  const [selectedPlan, setSelectedPlan] = useState<PlanTier>(PLAN_TIERS[1]);
+  const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlanTier>(
+    SUBSCRIPTION_PLAN_TIERS[0]
+  );
   const [activationPin, setActivationPin] = useState('');
   const [isActivating, setIsActivating] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
@@ -196,9 +139,9 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
-          {/* 3-Tier Plan Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {PLAN_TIERS.map((plan) => {
+          {/* 4-Tier Plan Cards (Starts at PHP 2,000 / Month) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {SUBSCRIPTION_PLAN_TIERS.map((plan) => {
               const selected = selectedPlan.id === plan.id;
               return (
                 <button
@@ -214,13 +157,18 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-hud text-xs font-bold text-slate-100">{plan.name}</span>
                     {plan.badge && (
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 font-mono text-[9px] font-bold text-emerald-200">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 font-mono text-[9px] font-bold text-emerald-200 shrink-0">
                         {plan.badge}
                       </span>
                     )}
                   </div>
-                  <div className="font-mono text-sm font-bold text-emerald-300 tabular-nums">
-                    {plan.priceLabel}
+                  <div>
+                    <div className="font-mono text-sm font-bold text-emerald-300 tabular-nums">
+                      {plan.priceLabel}
+                    </div>
+                    <div className="font-mono text-[10px] text-cyan-300/90 tabular-nums">
+                      {plan.perMonthNote}
+                    </div>
                   </div>
                   <ul className="space-y-1 text-[11px] text-slate-300">
                     {(lang === 'TL' ? plan.featuresTaglish : plan.featuresEnglish).map((f) => (
@@ -239,13 +187,13 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* High-Contrast GCash / Maya QR Checkout Card */}
             <div className="rounded-xl border border-slate-700/80 bg-slate-900/70 p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-hud text-xs font-bold text-cyan-200">
                   <QrCode className="w-4 h-4 text-cyan-400" />
                   Official {qrConfig.providerLabel} QR Checkout
                 </span>
-                <span className="font-mono text-[10px] text-emerald-300 font-semibold">
-                  {selectedPlan.name}
+                <span className="font-mono text-[10px] text-emerald-300 font-bold tabular-nums">
+                  {selectedPlan.name} · PHP {selectedPlan.amountPhp.toLocaleString()}
                 </span>
               </div>
 

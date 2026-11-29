@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP_RAMTI_CREST_SRC } from '../../constants/branding';
+import { SUBSCRIPTION_PLAN_TIERS } from '../../constants/subscriptionPlans';
 
 console.log('=== MASTER UI/UX REDESIGN & 4-EXPERIENCE VERIFICATION SUITE ===');
 
@@ -76,4 +77,19 @@ assert.ok(
   'ThreeBenchTwinGuidePanel must render all 8 required component inspection sections and AI integration'
 );
 console.log('  PASS: 4. Experience C — Interactive 3D Bench Twin 8-section guide & zoom/focus controls verified');
+
+// 5. Subscription Pricing Tiers (Starts at PHP 2,000 / Month)
+assert.ok(SUBSCRIPTION_PLAN_TIERS.length >= 4, 'Expected 4 subscription plan tiers');
+assert.equal(SUBSCRIPTION_PLAN_TIERS[0].id, 'SHOP_30D');
+assert.equal(SUBSCRIPTION_PLAN_TIERS[0].amountPhp, 2000, 'Starting monthly subscription must be PHP 2,000');
+assert.equal(SUBSCRIPTION_PLAN_TIERS[0].priceLabel, 'PHP 2,000 / Month');
+for (let i = 1; i < SUBSCRIPTION_PLAN_TIERS.length; i++) {
+  assert.ok(
+    SUBSCRIPTION_PLAN_TIERS[i].effectiveMonthlyPhp <= SUBSCRIPTION_PLAN_TIERS[i - 1].effectiveMonthlyPhp,
+    'Longer subscription commitments must have equal or lower effective monthly rate'
+  );
+}
+const pricingModalSrc = fs.readFileSync(path.join(root, 'src/components/billing/SubscriptionPricingModal.tsx'), 'utf8');
+assert.ok(!pricingModalSrc.includes('PHP 499'), 'Old PHP 499 price label must be removed');
+console.log('  PASS: 5. Subscription pricing plans verified (starts at PHP 2,000 / Month across 4 tiers)');
 console.log('=== ALL MASTER UI/UX REDESIGN CHECKS PASSED ===\n');
