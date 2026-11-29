@@ -25,7 +25,8 @@ export interface CircularInstrumentGaugeProps {
   showPeakHold?: boolean;
   statusCode: InstrumentStatusCode;
   statusFooterLabel: string;
-  accent?: 'amber' | 'green';
+  accent?: 'amber' | 'green' | 'cyan';
+  decimals?: number;
   ariaLabel?: string;
 }
 
@@ -70,6 +71,7 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
   statusCode,
   statusFooterLabel,
   accent = 'amber',
+  decimals = 0,
   ariaLabel,
 }) => {
   const span = Math.max(1e-6, max - min);
@@ -133,6 +135,8 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
 
   const needleColor = isFaulted
     ? '#ff4d62'
+    : accent === 'cyan'
+    ? '#19c8f5'
     : accent === 'amber'
     ? '#ffb020'
     : '#20d889';
@@ -312,14 +316,14 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
           x="90"
           y="120.5"
           fill={isFaulted ? '#ff8594' : '#eaf3ff'}
-          fontSize="16"
+          fontSize={decimals > 0 ? '14.5' : '16'}
           fontWeight="700"
           fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
           textAnchor="middle"
           dominantBaseline="central"
           style={{ fontVariantNumeric: 'tabular-nums' }}
         >
-          {Math.round(clampedValue)}
+          {decimals > 0 ? clampedValue.toFixed(decimals) : Math.round(clampedValue)}
         </text>
 
         {/* Unit & Peak Line */}
@@ -343,7 +347,7 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
         </span>
         {showPeakHold && peakValue !== null && Number.isFinite(peakValue) && (
           <span className="text-[#ffb020] shrink-0" title="Valid Peak-Hold">
-            PK {Math.round(peakValue)}
+            PK {decimals > 0 ? peakValue.toFixed(decimals) : Math.round(peakValue)}
           </span>
         )}
       </div>

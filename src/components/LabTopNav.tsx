@@ -27,7 +27,7 @@ import type { PowerSupplyState } from '../types/ecu';
 import type { PwaStateAndActions } from '../hooks/usePWA';
 import type { BilingualLang } from '../types/aiAssistant';
 import type { WorkspaceTab } from './workspace/workspaceTypes';
-import { APP_ICON_SRC, RAMTI_SUBTITLE_INLINE } from '../constants/branding';
+import { APP_RAMTI_CREST_SRC, RAMTI_SUBTITLE_INLINE } from '../constants/branding';
 import { CredentialsModal } from './CredentialsModal';
 import { NavigationDrawer, type DrawerNavTabItem } from './NavigationDrawer';
 import { RamtiVectorEmblem } from './icons/RamtiBrandAssets';
@@ -115,17 +115,18 @@ function BrandAppIcon() {
 
   return (
     <div className="relative flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#19C8F5]/55 bg-[#050A12] shadow-[0_0_14px_rgba(25,200,245,0.22)]">
-      {!failed && (
+      {!failed ? (
         <img
-          src={APP_ICON_SRC}
+          src={APP_RAMTI_CREST_SRC}
           alt=""
           aria-hidden="true"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+          className="h-full w-full object-contain p-0.5"
         />
+      ) : (
+        <RamtiVectorEmblem size={28} variant="flat-white" className="relative z-10" />
       )}
-      <RamtiVectorEmblem size={28} variant="flat-white" className="relative z-10" />
     </div>
   );
 }

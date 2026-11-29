@@ -14,6 +14,7 @@ export const RAMTI_SUBTITLE_INLINE =
   'Ruben AutoMotive · Modern Technology · Innovation';
 
 // Primary Dark Industrial RAMTi Carbon/Metallic Crest & Official Emblem Assets
+export const APP_RAMTI_CREST_SRC = '/assets/images/ramti_metallic_emblem.webp';
 export const APP_LOGO_SRC = '/assets/aistudio/1795727293849_0b38d1ff.jpg';
 export const APP_ICON_SRC = '/assets/aistudio/1795727293849_0b38d1ff.jpg';
 export const APP_OFFICIAL_EMBLEM_SRC =

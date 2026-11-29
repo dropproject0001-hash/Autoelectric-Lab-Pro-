@@ -38,6 +38,7 @@ import { BoostVacuumGauge } from './BoostVacuumGauge';
 import { TelemetryCards } from './TelemetryCards';
 import { BenchLoadControls } from './BenchLoadControls';
 import { GaugeTransportControls } from './GaugeTransportControls';
+import { BenchDigitalDashboardStrip } from './BenchDigitalDashboardStrip';
 
 export interface LiveGaugeConsoleProps {
   selectedBrandKey: string;
@@ -79,6 +80,7 @@ export const LiveGaugeConsole: React.FC<LiveGaugeConsoleProps> = ({
   safetyLockReason,
 }) => {
   const [isExpanded, setIsExpanded] = useState(true);
+  const [dualGaugeMode, setDualGaugeMode] = useState<'BENCH_ELECTRICAL' | 'POWERTRAIN'>('BENCH_ELECTRICAL');
 
   const selectedMake = useMemo(
     () => VEHICLE_CATALOG.find((m) => m.brandKey === selectedBrandKey) || null,
@@ -411,49 +413,131 @@ export const LiveGaugeConsole: React.FC<LiveGaugeConsoleProps> = ({
             )}
           </div>
 
-          {/* 2. Dual Circular Analog-Digital Gauges */}
-          <div className="grid grid-cols-2 gap-1.5">
-            <CircularInstrumentGauge
-              title="ENGINE"
-              subtitle="×1000 rpm"
-              value={telemetry.rpm}
-              min={0}
-              max={8000}
-              unit="rpm"
-              majorStep={1000}
-              minorStepsPerMajor={4}
-              labelDivisor={1000}
-              redlineStart={6500}
-              peakValue={gaugeMonitor.peakHold.maxRpm}
-              showPeakHold={gaugeMonitor.showPeakHold}
-              statusCode={telemetry.statusCode}
-              statusFooterLabel={dialFooter}
-              accent="amber"
-              ariaLabel="Engine RPM Gauge"
-            />
-
-            <CircularInstrumentGauge
-              title="SIMULATED"
-              subtitle="SPEED km/h"
-              value={telemetry.simulatedSpeedKmh}
-              min={0}
-              max={260}
-              unit="km/h"
-              majorStep={20}
-              minorStepsPerMajor={2}
-              labelDivisor={1}
-              peakValue={gaugeMonitor.peakHold.maxSpeedKmh}
-              showPeakHold={gaugeMonitor.showPeakHold}
-              statusCode={telemetry.statusCode}
-              statusFooterLabel={
-                telemetry.statusCode === 'LIVE_SIMULATED'
-                  ? telemetry.speedSourceLabel
-                  : dialFooter
-              }
-              accent="amber"
-              ariaLabel="Simulated Vehicle Speed Gauge"
-            />
+          {/* 2. Dual Circular Bench Instrumentation Gauges (Switchable: Bench Electrical V/A vs Powertrain RPM/Speed) */}
+          <div className="flex items-center justify-between gap-1.5 px-0.5">
+            <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#91a4bd]">
+              Dual Instrumentation
+            </span>
+            <div className="inline-flex rounded-md border border-[#203653] bg-[#060B14] p-0.5 text-[9px]">
+              <button
+                type="button"
+                onClick={() => setDualGaugeMode('BENCH_ELECTRICAL')}
+                className={`px-2 py-0.5 rounded font-bold uppercase transition cursor-pointer ${
+                  dualGaugeMode === 'BENCH_ELECTRICAL'
+                    ? 'bg-[#19c8f5]/20 text-[#19c8f5]'
+                    : 'text-[#8899b0] hover:text-white'
+                }`}
+              >
+                Volts &amp; Amps
+              </button>
+              <button
+                type="button"
+                onClick={() => setDualGaugeMode('POWERTRAIN')}
+                className={`px-2 py-0.5 rounded font-bold uppercase transition cursor-pointer ${
+                  dualGaugeMode === 'POWERTRAIN'
+                    ? 'bg-[#19c8f5]/20 text-[#19c8f5]'
+                    : 'text-[#8899b0] hover:text-white'
+                }`}
+              >
+                RPM &amp; Speed
+              </button>
+            </div>
           </div>
+
+          {dualGaugeMode === 'BENCH_ELECTRICAL' ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              <CircularInstrumentGauge
+                title="BENCH KL30"
+                subtitle="SUPPLY VOLTS"
+                value={powerSupply.isOutputEnabled ? (telemetry.supplyVoltageV ?? powerSupply.voltageSetting) : 0}
+                min={0}
+                max={30}
+                unit="V DC (SIM)"
+                majorStep={5}
+                minorStepsPerMajor={5}
+                labelDivisor={1}
+                decimals={1}
+                redlineStart={16}
+                peakValue={gaugeMonitor.peakHold.maxSupplyV}
+                showPeakHold={gaugeMonitor.showPeakHold}
+                statusCode={telemetry.statusCode}
+                statusFooterLabel={powerSupply.isOutputEnabled ? 'SIMULATED V' : 'IDLE 0.0V'}
+                accent="cyan"
+                ariaLabel="Bench Supply Voltage Gauge"
+              />
+
+              <CircularInstrumentGauge
+                title="BENCH LOAD"
+                subtitle="CURRENT DRAW"
+                value={powerSupply.isOutputEnabled ? circuitSolution.supplyCurrentDrawAmps : 0}
+                min={0}
+                max={10}
+                unit="AMPS (SIM)"
+                majorStep={2}
+                minorStepsPerMajor={4}
+                labelDivisor={1}
+                decimals={2}
+                redlineStart={Math.max(1, powerSupply.currentLimit)}
+                peakValue={null}
+                showPeakHold={false}
+                statusCode={
+                  circuitSolution.isSupplyCurrentTripped ? 'SAFETY_LOCKED' : telemetry.statusCode
+                }
+                statusFooterLabel={
+                  !powerSupply.isOutputEnabled
+                    ? 'IDLE 0.00A'
+                    : circuitSolution.isSupplyCurrentTripped
+                    ? 'OCP LIMIT'
+                    : `LIM ${powerSupply.currentLimit.toFixed(1)}A`
+                }
+                accent="green"
+                ariaLabel="Bench Load Current Gauge"
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-1.5">
+              <CircularInstrumentGauge
+                title="ENGINE"
+                subtitle="×1000 rpm"
+                value={telemetry.rpm}
+                min={0}
+                max={8000}
+                unit="rpm"
+                majorStep={1000}
+                minorStepsPerMajor={4}
+                labelDivisor={1000}
+                redlineStart={6500}
+                peakValue={gaugeMonitor.peakHold.maxRpm}
+                showPeakHold={gaugeMonitor.showPeakHold}
+                statusCode={telemetry.statusCode}
+                statusFooterLabel={dialFooter}
+                accent="amber"
+                ariaLabel="Engine RPM Gauge"
+              />
+
+              <CircularInstrumentGauge
+                title="SIMULATED"
+                subtitle="SPEED km/h"
+                value={telemetry.simulatedSpeedKmh}
+                min={0}
+                max={260}
+                unit="km/h"
+                majorStep={20}
+                minorStepsPerMajor={2}
+                labelDivisor={1}
+                peakValue={gaugeMonitor.peakHold.maxSpeedKmh}
+                showPeakHold={gaugeMonitor.showPeakHold}
+                statusCode={telemetry.statusCode}
+                statusFooterLabel={
+                  telemetry.statusCode === 'LIVE_SIMULATED'
+                    ? telemetry.speedSourceLabel
+                    : dialFooter
+                }
+                accent="amber"
+                ariaLabel="Simulated Vehicle Speed Gauge"
+              />
+            </div>
+          )}
 
           {/* 3. Centered Boost / Vacuum Bar Callout */}
           <BoostVacuumGauge
@@ -468,6 +552,15 @@ export const LiveGaugeConsole: React.FC<LiveGaugeConsoleProps> = ({
             telemetry={telemetry}
             peakHold={gaugeMonitor.peakHold}
             showPeakHold={gaugeMonitor.showPeakHold}
+          />
+
+          {/* 4B. Bench Digital Dashboard Strip (Test Verdict, Signal Freq Waveform & Measurement History) */}
+          <BenchDigitalDashboardStrip
+            powerSupply={powerSupply}
+            circuitSolution={circuitSolution}
+            telemetry={telemetry}
+            rpmEmulator={rpmEmulator}
+            faults={faults}
           />
 
           {/* 5. Collapsible Bench Load & Sensor Controls */}

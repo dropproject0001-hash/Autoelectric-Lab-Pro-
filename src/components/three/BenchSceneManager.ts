@@ -539,6 +539,27 @@ export class BenchSceneManager {
     this.requestRender();
   }
 
+  public stepZoom(scaleFactor: number): void {
+    const currentFocus = this.controls.target.clone();
+    const offset = this.camera.position.clone().sub(currentFocus);
+    const nextLen = Math.max(2.6, Math.min(22, offset.length() * scaleFactor));
+    offset.setLength(nextLen);
+    this.targetLookAt.copy(currentFocus);
+    this.targetCamPos.copy(currentFocus).add(offset);
+    this.cameraAnimating = true;
+    this.requestRender();
+  }
+
+  public focusPinById(pinId: string): void {
+    const anchor = this.rig.pinAnchors.get(pinId);
+    if (!anchor) return;
+    const p = anchor.worldAnchor;
+    this.targetLookAt.copy(p);
+    this.targetCamPos.set(p.x + 1.8, Math.max(2.2, p.y + 2.1), p.z + 3.4);
+    this.cameraAnimating = true;
+    this.requestRender();
+  }
+
   private syncWiresGeometry(wires: WireConnection[]): void {
     for (const wv of this.wireVisuals) {
       this.wireGroup.remove(wv.mesh);

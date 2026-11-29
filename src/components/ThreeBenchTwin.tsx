@@ -63,6 +63,7 @@ import {
   type BenchVoiceSimulationAction,
 } from '../simulation/telemetry/efiHarnessStandard';
 import { EmsAudioSynthesizer } from '../utils/emsAudioSynthesizer';
+import { ThreeBenchTwinGuidePanel } from './three/ThreeBenchTwinGuidePanel';
 
 interface ThreeBenchTwinProps {
   pins: EcuPin[];
@@ -984,6 +985,30 @@ const ThreeBenchTwinComponent: React.FC<ThreeBenchTwinProps> = ({
           </>
         )}
       </div>
+
+      {/* Right-Docked Interactive 3D Bench Twin Component & Fuel-Injection Guide */}
+      <ThreeBenchTwinGuidePanel
+        selectedPinId={selectedPinId}
+        inspectedPinId={inspectedPinId}
+        pins={pins}
+        wires={wires}
+        components={components}
+        faults={displayedFaults}
+        activeDTCs={displayedActiveDtcs}
+        nodeVoltages={displayedNodeVoltages}
+        wireCurrentsMa={wireCurrentsMa}
+        powerSupply={powerSupply}
+        emsProfile={emsProfile}
+        emsState={displayedEmsState}
+        selectedEcuProfileId={selectedEcuProfileId}
+        onSelectPin={onSelectPin}
+        onFocusPin3D={(pinId) => managerRef.current?.focusPinById(pinId)}
+        onZoomStep={(factor) => managerRef.current?.stepZoom(factor)}
+        onResetOrbit={() => handlePresetClick(showEngineBlock ? 'ENGINE_BAY' : 'OVERVIEW')}
+        onAttachProbe={onAttachProbe}
+        onOpenOfflineBot={onOpenOfflineBot}
+        onOpenGroundedSearch={onOpenGroundedSearch}
+      />
 
       {/* Unified Collapsible Bottom-Center EMS Control Dock */}
       <div className="absolute bottom-2 sm:bottom-3 left-2 right-2 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center sm:max-w-[min(1040px,96vw)] pointer-events-auto">

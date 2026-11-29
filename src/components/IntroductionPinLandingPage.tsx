@@ -33,6 +33,7 @@ import {
   APP_ACADEMY_BANNER_SRC,
   APP_HERO_BANNER_SRC,
   APP_LOGO_SRC,
+  APP_RAMTI_CREST_SRC,
   CREATOR_CREDENTIALS,
   RAMTI_SUBTITLE_INLINE,
 } from '../constants/branding';
@@ -145,8 +146,14 @@ export const IntroductionPinLandingPage: React.FC = () => {
     enterBenchAsAdmin,
   } = useTrialAccess();
 
+  const [landingStage, setLandingStage] = useState<'WELCOME_INTRO' | 'PIN_GATE'>(() =>
+    accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED' || Boolean(lockNotice)
+      ? 'PIN_GATE'
+      : 'WELCOME_INTRO'
+  );
   const [activeTab, setActiveTab] = useState<LandingGateTab>('PIN_ENTRY');
   const [logoFailed, setLogoFailed] = useState(false);
+  const [crestFailed, setCrestFailed] = useState(false);
   const [bgFailed, setBgFailed] = useState(false);
   const [bannerFailed, setBannerFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -222,14 +229,41 @@ export const IntroductionPinLandingPage: React.FC = () => {
   }, [loadAdminConfigAndList]);
 
   useEffect(() => {
+    if (authError || lockNotice || accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED') {
+      setLandingStage('PIN_GATE');
+    }
+  }, [authError, lockNotice, accessMode]);
+
+  const handleEnterLaboratoryToPinGate = useCallback(
+    (targetTab: LandingGateTab = 'PIN_ENTRY') => {
+      playCockpitTabDetent();
+      setActiveTab(targetTab);
+      setLandingStage('PIN_GATE');
+      if (typeof window !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          document.getElementById('pin-verification-gate')?.scrollIntoView({
+            behavior: shouldReduceMotion ? 'auto' : 'smooth',
+            block: 'start',
+          });
+          if (targetTab === 'PIN_ENTRY' && window.matchMedia('(min-width: 1024px)').matches) {
+            pinInputRef.current?.focus({ preventScroll: true });
+          }
+        });
+      }
+    },
+    [shouldReduceMotion]
+  );
+
+  useEffect(() => {
     if (
+      landingStage === 'PIN_GATE' &&
       activeTab === 'PIN_ENTRY' &&
       typeof window !== 'undefined' &&
       window.matchMedia('(min-width: 1024px)').matches
     ) {
       pinInputRef.current?.focus({ preventScroll: true });
     }
-  }, [activeTab]);
+  }, [activeTab, landingStage]);
 
   const handleKeypadPress = (value: string) => {
     setErrorMsg(null);
@@ -484,23 +518,23 @@ export const IntroductionPinLandingPage: React.FC = () => {
   const isExpiredOrRevoked = accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED';
 
   return (
-    <div className="relative isolate min-h-[100dvh] w-full overflow-x-hidden bg-[#060B14] text-[#EAF3FF] font-body flex flex-col">
+    <div className="relative isolate min-h-[100dvh] w-full overflow-x-hidden aelp-luxury-shell text-[#EAF3FF] font-body flex flex-col">
       {/* Background cover blend with dark industrial metallic/carbon-fiber RAMTi canvas */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
         {!bgFailed && (
           <img
-            src={APP_LOGO_SRC}
+            src={APP_RAMTI_CREST_SRC}
             alt=""
             referrerPolicy="no-referrer"
             onError={() => setBgFailed(true)}
-            className="hud-cover-backdrop-img opacity-25"
+            className="hud-cover-backdrop-img opacity-20"
           />
         )}
         <div className="hud-cover-backdrop-scrim" />
       </div>
 
       {/* Strict 3-Zone Top Bar — Responsive Mobile, Tablet & Desktop Alignment */}
-      <header className="sticky top-0 z-30 w-full border-b border-[#203653] bg-[#0A1220]/90 backdrop-blur-[20px]">
+      <header className="sticky top-0 z-30 w-full border-b border-[#203653]/80 bg-[#070C16]/92 backdrop-blur-[20px]">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] overflow-hidden"
@@ -509,22 +543,30 @@ export const IntroductionPinLandingPage: React.FC = () => {
         </div>
         <div className="mx-auto flex max-w-[1220px] min-w-0 items-center justify-between gap-2 sm:gap-4 lg:gap-8 px-3 sm:px-6 py-2.5 sm:py-3.5">
           {/* Zone 1: Clean single-line RAMTi brand wordmark */}
-          <a
-            href="#pin-verification-gate"
-            className="flex min-w-0 items-center gap-2 sm:gap-3 text-[#EAF3FF] focus-visible:outline-2 focus-visible:outline-[#19C8F5]"
+          <button
+            type="button"
+            onClick={() => {
+              playCockpitTabDetent();
+              setLandingStage('WELCOME_INTRO');
+              if (typeof window !== 'undefined') {
+                window.scrollTo({ top: 0, behavior: shouldReduceMotion ? 'auto' : 'smooth' });
+              }
+            }}
+            className="flex min-w-0 items-center gap-2 sm:gap-3 text-left text-[#EAF3FF] focus-visible:outline-2 focus-visible:outline-[#19C8F5] cursor-pointer"
           >
             <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#19C8F5]/55 bg-[#050A12] shadow-[0_0_14px_rgba(25,200,245,0.2)]">
-              {!logoFailed && (
+              {!logoFailed ? (
                 <img
-                  src={APP_LOGO_SRC}
+                  src={APP_RAMTI_CREST_SRC}
                   alt=""
                   aria-hidden="true"
                   referrerPolicy="no-referrer"
                   onError={() => setLogoFailed(true)}
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+                  className="h-full w-full object-contain p-0.5"
                 />
+              ) : (
+                <RamtiVectorEmblem size={26} variant="flat-white" className="relative z-10" />
               )}
-              <RamtiVectorEmblem size={26} variant="flat-white" className="relative z-10" />
             </div>
             <div className="min-w-0 leading-none">
               <div className="flex min-w-0 items-baseline gap-1 sm:gap-1.5">
@@ -542,7 +584,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 {RAMTI_SUBTITLE_INLINE}
               </span>
             </div>
-          </a>
+          </button>
 
           {/* Zone 2: Concise single-line navigation links (Desktop lg+) */}
           <nav
@@ -553,10 +595,19 @@ export const IntroductionPinLandingPage: React.FC = () => {
               type="button"
               onClick={() => {
                 playCockpitTabDetent();
-                setActiveTab('PIN_ENTRY');
+                setLandingStage('WELCOME_INTRO');
               }}
               className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#EAF3FF] hover:underline underline-offset-4 cursor-pointer ${
-                activeTab === 'PIN_ENTRY' ? 'text-[#EAF3FF] underline' : ''
+                landingStage === 'WELCOME_INTRO' ? 'text-[#EAF3FF] underline' : ''
+              }`}
+            >
+              Introduction
+            </button>
+            <button
+              type="button"
+              onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#EAF3FF] hover:underline underline-offset-4 cursor-pointer ${
+                landingStage === 'PIN_GATE' && activeTab === 'PIN_ENTRY' ? 'text-[#EAF3FF] underline' : ''
               }`}
             >
               PIN Entry
@@ -570,12 +621,9 @@ export const IntroductionPinLandingPage: React.FC = () => {
             </a>
             <button
               type="button"
-              onClick={() => {
-                playCockpitTabDetent();
-                setActiveTab('ADMIN_MASTER');
-              }}
+              onClick={() => handleEnterLaboratoryToPinGate('ADMIN_MASTER')}
               className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#EAF3FF] hover:underline underline-offset-4 cursor-pointer ${
-                activeTab === 'ADMIN_MASTER' ? 'text-[#FFB020] underline' : ''
+                landingStage === 'PIN_GATE' && activeTab === 'ADMIN_MASTER' ? 'text-[#FFB020] underline' : ''
               }`}
             >
               Admin Master
@@ -598,22 +646,142 @@ export const IntroductionPinLandingPage: React.FC = () => {
             >
               {uiSfxEnabled ? <Volume2 className="h-4 w-4" aria-hidden="true" /> : <VolumeX className="h-4 w-4" aria-hidden="true" />}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                playCockpitTabDetent();
-                setActiveTab((prev) => (prev === 'ADMIN_MASTER' ? 'PIN_ENTRY' : 'ADMIN_MASTER'));
-              }}
-              className="whitespace-nowrap shrink-0 rounded-md border border-[#203653] bg-[#0E192A] px-2.5 sm:px-4 py-2 text-xs font-semibold text-[#EAF3FF] transition-colors hover:border-[#19C8F5]/70 hover:text-white cursor-pointer min-h-[40px]"
-            >
-              {activeTab === 'ADMIN_MASTER' ? 'Technician PIN' : 'Admin Master'}
-            </button>
+            {landingStage === 'WELCOME_INTRO' ? (
+              <button
+                type="button"
+                onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
+                className="aelp-enter-cta whitespace-nowrap shrink-0 rounded-md px-3 sm:px-4 py-2 text-xs font-bold uppercase tracking-wider cursor-pointer min-h-[40px] inline-flex items-center gap-1.5"
+              >
+                <span>Enter Laboratory</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  playCockpitTabDetent();
+                  setActiveTab((prev) => (prev === 'ADMIN_MASTER' ? 'PIN_ENTRY' : 'ADMIN_MASTER'));
+                }}
+                className="whitespace-nowrap shrink-0 rounded-md border border-[#203653] bg-[#0E192A] px-2.5 sm:px-4 py-2 text-xs font-semibold text-[#EAF3FF] transition-colors hover:border-[#19C8F5]/70 hover:text-white cursor-pointer min-h-[40px]"
+              >
+                {activeTab === 'ADMIN_MASTER' ? 'Technician PIN' : 'Admin Master'}
+              </button>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-[1220px] flex-1 px-4 sm:px-6 py-6 sm:py-8 space-y-8 sm:space-y-10">
+        {/* ====================================================================
+            EXPERIENCE A — PROFESSIONAL INTRODUCTION / WELCOME STAGE (PRE-PIN)
+            Appears FIRST on launch before transitioning to the PIN Auth Gate
+           ==================================================================== */}
+        {landingStage === 'WELCOME_INTRO' && (
+          <motion.section
+            data-testid="welcome-introduction-stage"
+            aria-label="AutoElectric Lab Pro Introduction"
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: shouldReduceMotion ? 0 : 0.38, ease: [0.16, 1, 0.3, 1] }}
+            className="aelp-instrument-panel relative overflow-hidden rounded-2xl p-6 sm:p-8 lg:p-10"
+          >
+            <div className="dso-alloy-top-rail" aria-hidden="true" />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+              {/* Left 7 Cols: Executive Automotive Laboratory Identity & Enter Action */}
+              <div className="lg:col-span-7 space-y-5">
+                <div className="inline-flex flex-wrap items-center gap-2 rounded-md border border-[#19C8F5]/35 bg-[#07111F]/90 px-3 py-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#19C8F5]">
+                  <Cpu className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>RAMTi Automotive Electronics Engineering Laboratory</span>
+                </div>
+
+                <h2
+                  className="font-hud font-bold tracking-tight text-[#F4F8FF] leading-[1.06]"
+                  style={{
+                    fontSize: 'clamp(2.1rem, 3.9vw, 3.45rem)',
+                    textWrap: 'balance',
+                  }}
+                >
+                  Precision ECU Bench Simulation &amp; Diagnostic Instrumentation
+                </h2>
+
+                <p className="max-w-[60ch] text-sm sm:text-base text-[#9FB2CC] leading-relaxed">
+                  AutoElectric Lab PRO unifies real-time Modified Nodal Analysis (MNA) circuit physics,
+                  dual-channel digital storage oscilloscopes with 118 OEM reference waveforms, a closed-loop
+                  3D Engine Management System digital twin, and optical PCB component diagnostics inside a
+                  PIN-authenticated virtual laboratory workstation.
+                </p>
+
+                {/* Primary Enter Laboratory Action Row */}
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    data-testid="enter-laboratory-btn"
+                    onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
+                    className="aelp-enter-cta inline-flex min-h-[48px] items-center justify-center gap-2.5 rounded-lg px-6 py-3 font-hud text-sm font-bold uppercase tracking-[0.12em] cursor-pointer"
+                  >
+                    <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Enter Laboratory</span>
+                    <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleEnterLaboratoryToPinGate('ADMIN_MASTER')}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[#2B3E5C] bg-[#0B1322]/90 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#D0DDF0] hover:border-[#19C8F5]/60 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Lock className="h-3.5 w-3.5 text-[#FFB020]" aria-hidden="true" />
+                    <span>Admin Master Console</span>
+                  </button>
+                </div>
+
+                {/* Laboratory Scope & Integrity Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 font-mono text-[10.5px]">
+                  <div className="aelp-alloy-subpanel rounded-lg px-3 py-2">
+                    <div className="text-[#7F93B0] uppercase text-[9px]">Physics Solver</div>
+                    <div className="text-[#EAF3FF] font-bold mt-0.5">MNA 0–30V / OCP</div>
+                  </div>
+                  <div className="aelp-alloy-subpanel rounded-lg px-3 py-2">
+                    <div className="text-[#7F93B0] uppercase text-[9px]">OEM Reference</div>
+                    <div className="text-[#20D889] font-bold mt-0.5">118 Scope Guides</div>
+                  </div>
+                  <div className="aelp-alloy-subpanel rounded-lg px-3 py-2">
+                    <div className="text-[#7F93B0] uppercase text-[9px]">Digital Twin</div>
+                    <div className="text-[#19C8F5] font-bold mt-0.5">3D EFI / 4-Cyl Rig</div>
+                  </div>
+                  <div className="aelp-alloy-subpanel rounded-lg px-3 py-2">
+                    <div className="text-[#7F93B0] uppercase text-[9px]">Environment</div>
+                    <div className="text-[#FFB020] font-bold mt-0.5">Virtual Simulation</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right 5 Cols: Official Brushed-Metallic Carbon RAMTi Emblem Pedestal */}
+              <div className="lg:col-span-5 flex flex-col items-center justify-center">
+                <div className="aelp-alloy-subpanel relative w-full max-w-[390px] overflow-hidden rounded-2xl p-4 sm:p-5 shadow-2xl">
+                  {!crestFailed ? (
+                    <img
+                      src={APP_RAMTI_CREST_SRC}
+                      alt="RAMTi — Ruben AutoMotive Modern Technology Innovation"
+                      onError={() => setCrestFailed(true)}
+                      className="w-full max-h-[300px] object-contain mx-auto rounded-xl"
+                    />
+                  ) : (
+                    <div className="py-10 flex items-center justify-center">
+                      <RamtiVectorEmblem size={110} variant="flat-white" showWordmark showSubtitle />
+                    </div>
+                  )}
+                  <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5 font-mono text-[10px] text-[#91A4BD]">
+                    <span>RAMTi VERIFIED WORKSTATION</span>
+                    <span className="text-[#19C8F5] font-semibold">PIN AUTH REQUIRED</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </motion.section>
+        )}
+
         {/* Top Cover Banner #1 — Contained Without Cropping */}
         {!bannerFailed && (
           <motion.div
@@ -632,10 +800,14 @@ export const IntroductionPinLandingPage: React.FC = () => {
           </motion.div>
         )}
 
-        {/* Asymmetric Two-Column Hero & PIN Gate */}
+        {/* Asymmetric Two-Column Hero & PIN Gate (Revealed upon clicking ENTER LABORATORY) */}
         <section
           id="pin-verification-gate"
-          className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start"
+          className={
+            landingStage === 'PIN_GATE'
+              ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start'
+              : 'hidden'
+          }
         >
           {/* Left Column: Introduction & Strict Access Policy */}
           <motion.div
@@ -1588,27 +1760,27 @@ export const IntroductionPinLandingPage: React.FC = () => {
               >
                 <RamtiStudioVisualCard
                   studio="academy_lab"
-                  onClick={() => pinInputRef.current?.focus()}
+                  onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
                 />
                 <RamtiStudioVisualCard
                   studio="scenario_lookup"
-                  onClick={() => pinInputRef.current?.focus()}
+                  onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
                 />
                 <RamtiStudioVisualCard
                   studio="ai_diagnostic_studio"
-                  onClick={() => pinInputRef.current?.focus()}
+                  onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
                 />
                 <RamtiStudioVisualCard
                   studio="bench_fault_isolation"
-                  onClick={() => pinInputRef.current?.focus()}
+                  onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
                 />
                 <RamtiStudioVisualCard
                   studio="harness_ecu_pinouts"
-                  onClick={() => pinInputRef.current?.focus()}
+                  onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
                 />
                 <RamtiStudioVisualCard
                   studio="pcb_scanners"
-                  onClick={() => pinInputRef.current?.focus()}
+                  onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
                 />
               </div>
             </div>
