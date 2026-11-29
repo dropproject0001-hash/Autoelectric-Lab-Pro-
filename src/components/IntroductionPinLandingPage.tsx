@@ -173,10 +173,74 @@ export const IntroductionPinLandingPage: React.FC = () => {
     }
   }, []);
 
-  // Technician 8-digit PIN state
+  // Technician 8-digit PIN state + Voice Assistance & Cooldown Lockout
   const [pinDigits, setPinDigits] = useState('');
+  const [showTechnicianPin, setShowTechnicianPin] = useState(false);
+  const [voicePromptsEnabled, setVoicePromptsEnabled] = useState(true);
+  const [voiceStatusCaption, setVoiceStatusCaption] = useState(
+    'Welcome to AutoElectric Lab Pro. Your intelligent automotive electronics bench laboratory is ready.'
+  );
+  const [welcomeAudioPlayed, setWelcomeAudioPlayed] = useState(false);
+  const [failedPinAttempts, setFailedPinAttempts] = useState(0);
+  const [pinCooldownUntilMs, setPinCooldownUntilMs] = useState<number>(0);
+  const [cooldownNowMs, setCooldownNowMs] = useState<number>(() => Date.now());
   const [deviceLabel, setDeviceLabel] = useState(() => getDefaultWorkstationLabel());
   const pinInputRef = useRef<HTMLInputElement>(null);
+
+  const speakSafeLandingPrompt = useCallback(
+    (safeMessage: string) => {
+      setVoiceStatusCaption(safeMessage);
+      if (
+        !voicePromptsEnabled ||
+        !isUiSoundEnabled() ||
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window)
+      ) {
+        return false;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(safeMessage);
+        utter.rate = 0.98;
+        utter.pitch = 0.96;
+        window.speechSynthesis.speak(utter);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [voicePromptsEnabled]
+  );
+
+  // Attempt non-intrusive welcome greeting on startup; fallback button remains available if browser blocks autoplay
+  useEffect(() => {
+    if (landingStage !== 'WELCOME_INTRO' || welcomeAudioPlayed) return;
+    const ok = speakSafeLandingPrompt(
+      'Welcome to AutoElectric Lab Pro. Your intelligent automotive electronics bench laboratory is ready.'
+    );
+    if (ok) {
+      setWelcomeAudioPlayed(true);
+    }
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Ignore speech cancel error
+        }
+      }
+    };
+  }, [landingStage, welcomeAudioPlayed, speakSafeLandingPrompt]);
+
+  useEffect(() => {
+    if (pinCooldownUntilMs <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      setCooldownNowMs(Date.now());
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [pinCooldownUntilMs]);
+
+  const pinCooldownRemainingSec = Math.max(0, Math.ceil((pinCooldownUntilMs - cooldownNowMs) / 1000));
 
   // Admin Master state
   const [adminConfig, setAdminConfig] = useState<AdminPinConfigStatus | null>(null);
@@ -239,6 +303,11 @@ export const IntroductionPinLandingPage: React.FC = () => {
       playCockpitTabDetent();
       setActiveTab(targetTab);
       setLandingStage('PIN_GATE');
+      speakSafeLandingPrompt(
+        targetTab === 'ADMIN_MASTER'
+          ? 'Admin Master console active. Enter your administrator credentials.'
+          : 'Secure PIN console ready. Please enter your eight-digit access code.'
+      );
       if (typeof window !== 'undefined') {
         window.requestAnimationFrame(() => {
           document.getElementById('pin-verification-gate')?.scrollIntoView({
@@ -251,7 +320,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
         });
       }
     },
-    [shouldReduceMotion]
+    [shouldReduceMotion, speakSafeLandingPrompt]
   );
 
   useEffect(() => {
@@ -266,10 +335,12 @@ export const IntroductionPinLandingPage: React.FC = () => {
   }, [activeTab, landingStage]);
 
   const handleKeypadPress = (value: string) => {
+    if (pinCooldownRemainingSec > 0) return;
     setErrorMsg(null);
     if (value === 'CLEAR') {
       playPinKeypadClick('clear');
       setPinDigits('');
+      speakSafeLandingPrompt('PIN entry cleared.');
       pinInputRef.current?.focus();
       return;
     }
@@ -281,15 +352,31 @@ export const IntroductionPinLandingPage: React.FC = () => {
     }
     if (/^\d$/.test(value)) {
       playPinKeypadClick('digit');
-      setPinDigits((prev) => (prev.length >= 8 ? prev : prev + value));
+      setPinDigits((prev) => {
+        if (prev.length >= 8) return prev;
+        const next = prev + value;
+        // Announce count milestone only — NEVER speak the PIN digits!
+        if (next.length === 4) {
+          speakSafeLandingPrompt('Four of eight digits entered.');
+        } else if (next.length === 8) {
+          speakSafeLandingPrompt('All eight digits entered. Select Verify PIN to unlock the laboratory.');
+        }
+        return next;
+      });
     }
   };
 
   const handleVerifyPinAndEnter = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (pinCooldownRemainingSec > 0) {
+      playSystemLockSound('error');
+      setErrorMsg(`Security cooldown active. Please wait ${pinCooldownRemainingSec}s before retrying.`);
+      return;
+    }
     if (pinDigits.length !== 8) {
       playSystemLockSound('error');
       setErrorMsg('Enter all 8 numeric digits issued by your Admin Master.');
+      speakSafeLandingPrompt('Incomplete PIN. Please enter all eight digits.');
       return;
     }
     setLoading(true);
@@ -298,10 +385,26 @@ export const IntroductionPinLandingPage: React.FC = () => {
     try {
       await redeemTrialPin(pinDigits, deviceLabel);
       playAccessGrantedChime();
+      speakSafeLandingPrompt('Authentication verified. Initializing AutoElectric Lab Pro workstation.');
+      setFailedPinAttempts(0);
       clearLockNotice();
       setPinDigits('');
     } catch (err: unknown) {
       playSystemLockSound('error');
+      const nextFails = failedPinAttempts + 1;
+      setFailedPinAttempts(nextFails);
+      if (nextFails >= 5) {
+        const until = Date.now() + 15_000;
+        setPinCooldownUntilMs(until);
+        setCooldownNowMs(Date.now());
+        speakSafeLandingPrompt(
+          'Multiple unsuccessful PIN attempts detected. Keypad locked for fifteen seconds.'
+        );
+      } else {
+        speakSafeLandingPrompt(
+          'PIN verification failed. Please confirm your active code with the Admin Master.'
+        );
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -713,8 +816,8 @@ export const IntroductionPinLandingPage: React.FC = () => {
                   PIN-authenticated virtual laboratory workstation.
                 </p>
 
-                {/* Primary Enter Laboratory Action Row */}
-                <div className="flex flex-wrap items-center gap-3 pt-1">
+                {/* Primary Enter Laboratory + Welcome Audio Fallback + Skip Intro Row */}
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="button"
                     data-testid="enter-laboratory-btn"
@@ -728,12 +831,53 @@ export const IntroductionPinLandingPage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => handleEnterLaboratoryToPinGate('ADMIN_MASTER')}
-                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[#2B3E5C] bg-[#0B1322]/90 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#D0DDF0] hover:border-[#19C8F5]/60 hover:text-white transition-colors cursor-pointer"
+                    data-testid="play-welcome-audio-btn"
+                    onClick={() => {
+                      playAccessGrantedChime();
+                      setWelcomeAudioPlayed(true);
+                      speakSafeLandingPrompt(
+                        'Welcome to AutoElectric Lab Pro. Your intelligent automotive electronics bench laboratory is ready.'
+                      );
+                    }}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[#19C8F5]/45 bg-[#091628]/90 px-4 py-3 text-xs font-semibold text-[#EAF3FF] hover:border-[#19C8F5] transition-colors cursor-pointer"
                   >
-                    <Lock className="h-3.5 w-3.5 text-[#FFB020]" aria-hidden="true" />
-                    <span>Admin Master Console</span>
+                    <Volume2 className="h-4 w-4 text-[#19C8F5]" aria-hidden="true" />
+                    <span>Welcome Audio</span>
                   </button>
+
+                  <button
+                    type="button"
+                    data-testid="skip-introduction-btn"
+                    onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg border border-[#2B3E5C] bg-[#0B1322]/90 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#B8CAE2] hover:border-[#19C8F5]/60 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <span>Skip Introduction</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {/* Subtle Animated Oscilloscope Signal & PCB Trace Strip */}
+                <div className="aelp-alloy-subpanel rounded-xl p-2.5">
+                  <div className="flex items-center justify-between gap-2 font-mono text-[9.5px] text-[#8FA4C0] mb-1">
+                    <span>LIVE SPLASH SIGNAL PREVIEW · CKP 60-2 &amp; INJECTOR FLYBACK</span>
+                    <span className="text-[#19C8F5] font-semibold">SIMULATED WAVEFORM</span>
+                  </div>
+                  <svg
+                    viewBox="0 0 520 44"
+                    preserveAspectRatio="none"
+                    className="h-10 w-full rounded bg-[#04070D] border border-[#17263B]"
+                    aria-hidden="true"
+                  >
+                    <line x1="0" y1="22" x2="520" y2="22" stroke="#122238" strokeWidth="1" strokeDasharray="3 3" />
+                    <path
+                      d="M0 24 L28 24 L34 10 L40 34 L46 24 L82 24 L88 8 L94 36 L100 24 L145 24 L150 4 L156 32 L164 20 L185 24 L235 24 L242 10 L248 34 L254 24 L308 24 L314 5 L320 33 L328 21 L365 24 L415 24 L422 9 L428 35 L434 24 L480 24 L486 6 L492 32 L520 24"
+                      fill="none"
+                      stroke="#19C8F5"
+                      strokeWidth="1.35"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 </div>
 
                 {/* Laboratory Scope & Integrity Strip */}
@@ -1186,19 +1330,71 @@ export const IntroductionPinLandingPage: React.FC = () => {
             {/* TAB 1: TECHNICIAN 8-DIGIT PIN ENTRY */}
             {activeTab === 'PIN_ENTRY' && (
               <form onSubmit={handleVerifyPinAndEnter} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="landing-pin-input"
-                    className="block text-sm font-semibold text-[#EAF3FF]"
-                  >
-                    8-Digit Access PIN
-                  </label>
-                  <p className="text-xs text-[#91A4BD] mt-0.5">
-                    Type on your keyboard, paste XXXX-XXXX, or tap the numeric keypad below.
-                  </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <label
+                      htmlFor="landing-pin-input"
+                      className="block text-sm font-semibold text-[#EAF3FF]"
+                    >
+                      8-Digit Access PIN
+                    </label>
+                    <p className="text-xs text-[#91A4BD] mt-0.5">
+                      Type on your keyboard, paste XXXX-XXXX, or tap the numeric keypad below.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="toggle-show-technician-pin-btn"
+                      onClick={() => setShowTechnicianPin((v) => !v)}
+                      aria-pressed={showTechnicianPin}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#203653] bg-[#07101E] px-2 py-1 font-mono text-[10.5px] font-semibold text-[#CFE0F5] hover:border-[#19C8F5]/60 cursor-pointer"
+                    >
+                      {showTechnicianPin ? (
+                        <EyeOff className="h-3.5 w-3.5 text-[#19C8F5]" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5 text-[#19C8F5]" />
+                      )}
+                      <span>{showTechnicianPin ? 'Hide PIN' : 'Show PIN'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVoicePromptsEnabled((v) => !v)}
+                      aria-pressed={voicePromptsEnabled}
+                      title={voicePromptsEnabled ? 'Mute PIN voice guidance' : 'Enable PIN voice guidance'}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10.5px] font-semibold cursor-pointer ${
+                        voicePromptsEnabled
+                          ? 'border-[#19C8F5]/50 bg-[#0B1C31] text-[#19C8F5]'
+                          : 'border-[#203653] bg-[#07101E] text-[#7B8FA8]'
+                      }`}
+                    >
+                      {voicePromptsEnabled ? (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      ) : (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      )}
+                      <span>Voice</span>
+                    </button>
+                  </div>
                 </div>
 
-                {/* 8-Slot Segmented Readout with glass glow */}
+                {/* Accessible Text Alternative for Voice Guidance & Failed-Attempt Status */}
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center justify-between gap-2 rounded-md border border-[#1E314D] bg-[#060C17]/90 px-3 py-1.5 font-mono text-[10.5px] text-[#A8BDD8]"
+                >
+                  <span className="truncate">{voiceStatusCaption}</span>
+                  {failedPinAttempts > 0 && (
+                    <span className="shrink-0 text-[#FFB020] font-bold tabular-nums">
+                      {pinCooldownRemainingSec > 0
+                        ? `LOCK ${pinCooldownRemainingSec}s`
+                        : `Attempts: ${failedPinAttempts}/5`}
+                    </span>
+                  )}
+                </div>
+
+                {/* 8-Slot Segmented Readout with Show/Hide PIN Masking */}
                 <div
                   className="grid grid-cols-9 items-center gap-1.5"
                   onClick={() => pinInputRef.current?.focus()}
@@ -1220,7 +1416,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                           : 'border-[#203653]/85 bg-[#050A12]/80 text-[#4E6480]'
                       }`}
                     >
-                      {digit || '•'}
+                      {digit ? (showTechnicianPin ? digit : '●') : '•'}
                     </motion.div>
                   ))}
                   <div className="flex items-center justify-center font-mono text-lg text-[#91A4BD]">
@@ -1243,7 +1439,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                           : 'border-[#203653]/85 bg-[#050A12]/80 text-[#4E6480]'
                       }`}
                     >
-                      {digit || '•'}
+                      {digit ? (showTechnicianPin ? digit : '●') : '•'}
                     </motion.div>
                   ))}
                 </div>
@@ -1252,9 +1448,10 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 <input
                   id="landing-pin-input"
                   ref={pinInputRef}
-                  type="text"
+                  type={showTechnicianPin ? 'text' : 'password'}
                   inputMode="numeric"
                   autoComplete="one-time-code"
+                  disabled={pinCooldownRemainingSec > 0}
                   value={pinDigits}
                   onChange={(e) => {
                     const next = e.target.value.replace(/\D/g, '').slice(0, 8);

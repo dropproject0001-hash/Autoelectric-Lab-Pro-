@@ -8,6 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP_RAMTI_CREST_SRC } from '../../constants/branding';
 import { SUBSCRIPTION_PLAN_TIERS } from '../../constants/subscriptionPlans';
+import { resolveDynamicVehicleEcuConfiguration } from '../../services/vehicleConfigEngine';
+import { resolveAcademyPermissionsClientFallback } from '../../services/academyRbacService';
+import { UNIVERSAL_BRAND_KEY } from '../../utils/vehicleEcuRegistry';
 
 console.log('=== MASTER UI/UX REDESIGN & 4-EXPERIENCE VERIFICATION SUITE ===');
 
@@ -92,4 +95,93 @@ for (let i = 1; i < SUBSCRIPTION_PLAN_TIERS.length; i++) {
 const pricingModalSrc = fs.readFileSync(path.join(root, 'src/components/billing/SubscriptionPricingModal.tsx'), 'utf8');
 assert.ok(!pricingModalSrc.includes('PHP 499'), 'Old PHP 499 price label must be removed');
 console.log('  PASS: 5. Subscription pricing plans verified (starts at PHP 2,000 / Month across 4 tiers)');
+
+// 6. Cinematic Splash Screen, Welcome Audio Fallback, Skip Intro & Voice-Assisted PIN Security
+assert.ok(
+  landingSrc.includes('data-testid="play-welcome-audio-btn"') &&
+    landingSrc.includes('data-testid="skip-introduction-btn"') &&
+    landingSrc.includes('data-testid="toggle-show-technician-pin-btn"') &&
+    landingSrc.includes('speakSafeLandingPrompt') &&
+    landingSrc.includes('pinCooldownRemainingSec'),
+  'Splash screen must include Welcome Audio fallback, Skip Intro, Show/Hide PIN, safe voice prompts, and failed-attempt cooldown'
+);
+console.log('  PASS: 6. Splash welcome audio fallback, Skip Intro, Show/Hide PIN & voice-assisted cooldown verified');
+
+// 7. Dynamic 10-Field Vehicle & ECU Configuration Engine (Zero Fabrication)
+const uniSpec = resolveDynamicVehicleEcuConfiguration(UNIVERSAL_BRAND_KEY, 'Generic 16-Pin Bench', null);
+assert.equal(uniSpec.verificationBadge, 'UNIVERSAL_SIMULATION_STD');
+assert.equal(uniSpec.totalMappedPinouts, 16);
+
+const toyotaSpec = resolveDynamicVehicleEcuConfiguration('toyota', 'Hilux / Fortuner (1GD-FTV 2.8L)', 'toyota-denso-175822');
+assert.ok(toyotaSpec.manufacturer.toLowerCase().includes('toyota'));
+assert.ok(toyotaSpec.ecuManufacturer.toLowerCase().includes('denso'));
+assert.equal(toyotaSpec.engineDisplacement, '2.8L');
+assert.ok(toyotaSpec.totalMappedPinouts > 0);
+console.log('  PASS: 7. Dynamic 10-field Vehicle & ECU Configuration Engine verified across Universal & OEM profiles');
+
+// 8. Role-Based Access Control (Academy Bench Client + Server Enforcement)
+const adminPerms = resolveAcademyPermissionsClientFallback({
+  isMasterAdminOrOwner: true,
+  isAdminUnlocked: true,
+  isSignedInWithGoogle: false,
+  accessMode: 'ADMIN',
+});
+assert.equal(adminPerms.role, 'ADMINISTRATOR');
+assert.equal(adminPerms.canManageUsersAndPins, true);
+assert.equal(adminPerms.canUseInstructorQrVerifier, true);
+
+const instructorPerms = resolveAcademyPermissionsClientFallback({
+  isMasterAdminOrOwner: false,
+  isAdminUnlocked: false,
+  isSignedInWithGoogle: true,
+  accessMode: 'TRIAL_ACTIVE',
+  trialDurationHours: 720,
+});
+assert.equal(instructorPerms.role, 'INSTRUCTOR');
+assert.equal(instructorPerms.canUseInstructorQrVerifier, true);
+assert.equal(instructorPerms.canManageUsersAndPins, false);
+
+const techPerms = resolveAcademyPermissionsClientFallback({
+  isMasterAdminOrOwner: false,
+  isAdminUnlocked: false,
+  isSignedInWithGoogle: false,
+  accessMode: 'TRIAL_ACTIVE',
+  trialDurationHours: 6,
+});
+assert.equal(techPerms.role, 'TECHNICIAN');
+assert.equal(techPerms.canAccessProtectedRepairGuides, true);
+assert.equal(techPerms.canUseInstructorQrVerifier, false);
+
+const studentPerms = resolveAcademyPermissionsClientFallback({
+  isMasterAdminOrOwner: false,
+  isAdminUnlocked: false,
+  isSignedInWithGoogle: false,
+  accessMode: 'TRIAL_ACTIVE',
+  trialDurationHours: 3,
+});
+assert.equal(studentPerms.role, 'STUDENT_TRAINEE');
+assert.equal(studentPerms.canAccessProtectedRepairGuides, false);
+assert.equal(studentPerms.canUseInstructorQrVerifier, false);
+
+const serverApiSrc = fs.readFileSync(path.join(root, 'src/server/createApiApp.ts'), 'utf8');
+assert.ok(
+  serverApiSrc.includes("'/api/autoelectric/academy/access-profile'") &&
+    serverApiSrc.includes('requireAuthOrTrialSession'),
+  'Backend must enforce Academy RBAC profile via authenticated /api/autoelectric/academy/access-profile endpoint'
+);
+console.log('  PASS: 8. Academy Bench 4-tier RBAC (Admin/Instructor/Technician/Student) & backend route guard verified');
+
+// 9. One-Connected-System Hub, 3D Simulation Transparency & Contextual Sliding AI Drawer
+const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+const aiDrawerSrc = fs.readFileSync(path.join(root, 'src/components/ai/UnifiedAiAssistantDrawer.tsx'), 'utf8');
+assert.ok(appSrc.includes('<BenchLaboratoryStatusBar'), 'App.tsx must mount BenchLaboratoryStatusBar workstation hub');
+assert.ok(
+  twinGuideSrc.includes('data-testid="twin-simulation-transparency-strip"'),
+  '3D Digital Twin guide must distinguish Simulated MNA, Verified Spec, and Virtual-Only Hardware'
+);
+assert.ok(
+  aiDrawerSrc.includes('data-testid="ai-drawer-vehicle-ecu-context"'),
+  'Sliding AI Assistant Drawer must display active Vehicle, ECU, and Lab Module context'
+);
+console.log('  PASS: 9. Connected Workstation Status Bar, 3-way simulation transparency & contextual AI drawer verified');
 console.log('=== ALL MASTER UI/UX REDESIGN CHECKS PASSED ===\n');

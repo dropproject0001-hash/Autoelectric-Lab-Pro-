@@ -96,6 +96,9 @@ import { FloatingVoiceKnowledgeFab } from './components/ai/FloatingVoiceKnowledg
 import { FloatingHelpDrawer } from './components/help/FloatingHelpDrawer';
 import { CurriculumSelectorDrawer } from './components/academy/CurriculumSelectorDrawer';
 import { InstructorVerifierView } from './components/academy/InstructorVerifierView';
+import { BenchLaboratoryStatusBar } from './components/BenchLaboratoryStatusBar';
+import { resolveDynamicVehicleEcuConfiguration } from './services/vehicleConfigEngine';
+import { resolveAcademyPermissionsClientFallback } from './services/academyRbacService';
 import { SubscriptionPricingModal } from './components/billing/SubscriptionPricingModal';
 import { AdminPinManagerModal } from './components/billing/AdminPinManagerModal';
 import type { LabModule } from './data/academy/universityCurriculum';
@@ -198,9 +201,11 @@ function AuthorizedBenchLabWorkspace({
   // Unified Trial PIN, Access Control & Admin Console Modal State
   const {
     accessMode,
+    trialRecord,
     canUseAi,
     canUseExports,
     isAdminUnlocked,
+    isMasterAdminOrOwner,
     isModalOpen: showLicenseModal,
     openAccessModal,
     closeAccessModal,
@@ -1659,6 +1664,43 @@ function AuthorizedBenchLabWorkspace({
         onOpenHelpDrawer={() => setShowHelpDrawer(true)}
       />
 
+      <BenchLaboratoryStatusBar
+        selectedBrandKey={selectedBrandKey}
+        selectedModelName={selectedModelName}
+        selectedEcuProfileId={selectedEcuProfileId}
+        onSelectVehicleEcu={handleSelectVehicleEcu}
+        isPowerOn={powerSupply.isOutputEnabled}
+        supplyVoltageV={circuitSolution.nodeVoltages['ecu-pin-3'] ?? powerSupply.voltageSetting}
+        supplyCurrentA={circuitSolution.supplyCurrentDrawAmps}
+        isCurrentTripped={circuitSolution.isSupplyCurrentTripped}
+        isSafetyLocked={
+          !canEnergizeWithPreBenchGate({
+            preBenchGateLocked: workflowPrefs.preBenchGateLocked,
+            preBenchGateBypassed,
+            checkedWorkflowIds,
+          }).allowed
+        }
+        activeModuleId={activeAcademyModuleId}
+        roleLabel={
+          resolveAcademyPermissionsClientFallback({
+            isMasterAdminOrOwner,
+            isAdminUnlocked,
+            isSignedInWithGoogle: Boolean(user?.emailVerified || user?.uid),
+            accessMode,
+            trialDurationHours: trialRecord?.durationHours ?? null,
+          }).roleLabel
+        }
+        savedHistoryCount={savedSessions.length + savedLogs.length}
+        activeTab={activeTab}
+        onNavigateTab={setActiveTab}
+        onOpenAcademy={() => setShowAcademyCurriculum(true)}
+        onOpenHistoryModal={() => setShowCloudModal(true)}
+        onOpenAiAssistant={() => {
+          setUnifiedAiSubTab('DIAGNOSTIC');
+          setShowUnifiedAiDrawer(true);
+        }}
+      />
+
       <CircuitAudioAlertBar
         snapshot={circuitAnomalySnapshot}
         isSettingsPanelOpen={showAudioAlertsSetup}
@@ -2222,11 +2264,16 @@ function AuthorizedBenchLabWorkspace({
         onClose={() => setShowAcademyCurriculum(false)}
         lang={bilingualLang}
         activeModuleId={activeAcademyModuleId}
+        completedExerciseCodes={savedLogs
+          .map((l) => l.title.match(/\bLAB-\d{2}\b/i)?.[0] || '')
+          .filter(Boolean)}
         onStartLabExercise={handleStartAcademyExercise}
         onOpenInstructorVerifier={() => {
           setShowAcademyCurriculum(false);
           setShowInstructorVerifier(true);
         }}
+        onOpenProtectedRepairGuides={() => setActiveTab('REPAIR_GUIDE')}
+        onOpenAdminUserManager={() => setShowLicenseModal(true)}
       />
 
       <InstructorVerifierView
@@ -2260,6 +2307,8 @@ function AuthorizedBenchLabWorkspace({
         quickFillPrompt={liveAiBenchContext.quickFillPrompt}
         activeModuleId={activeAcademyModuleId}
         activeTab={activeTab}
+        vehicleContextLabel={`${resolveDynamicVehicleEcuConfiguration(selectedBrandKey, selectedModelName, selectedEcuProfileId).manufacturer} ${selectedModelName}`}
+        ecuContextLabel={resolveDynamicVehicleEcuConfiguration(selectedBrandKey, selectedModelName, selectedEcuProfileId).ecuFamily}
         pins={pins}
         nodeVoltages={circuitSolution.nodeVoltages}
         incomingVoiceCommand={handsFreeIncomingCommand}

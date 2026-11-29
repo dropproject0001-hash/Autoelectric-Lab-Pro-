@@ -484,6 +484,22 @@ export const ThreeBenchTwinGuidePanel: React.FC<ThreeBenchTwinGuidePanelProps> =
 
       {isOpen && (
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-[11px]">
+          {/* Explicit 3-Way Data Source Transparency Legend (Simulated vs Reference vs Hardware) */}
+          <div
+            data-testid="twin-simulation-transparency-strip"
+            className="grid grid-cols-3 gap-1 rounded-lg border border-[#1E314C] bg-[#060B15] p-1.5 font-mono text-[8.5px] text-center"
+          >
+            <div className="rounded bg-[#0A1F18] border border-[#20D889]/35 px-1 py-0.5 text-[#86EFAC] font-bold">
+              1. SIMULATED MNA
+            </div>
+            <div className="rounded bg-[#0A1A2F] border border-[#19C8F5]/35 px-1 py-0.5 text-[#7EE2FF] font-bold">
+              2. VERIFIED SPEC
+            </div>
+            <div className="rounded bg-[#181C26] border border-slate-600/50 px-1 py-0.5 text-slate-300 font-bold" title="No physical OBD/USB hardware attached">
+              3. HW: VIRTUAL ONLY
+            </div>
+          </div>
+
           {/* Clear Component-to-Component Stepper & Selector */}
           <div className="flex items-center gap-1.5">
             <button

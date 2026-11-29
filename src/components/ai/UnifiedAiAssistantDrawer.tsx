@@ -188,6 +188,8 @@ export function areUnifiedAiDrawerPropsEqual(
   if (prev.incomingDiagnosticTranscript !== next.incomingDiagnosticTranscript) return false;
   if (prev.quickFillPrompt !== next.quickFillPrompt) return false;
   if (prev.benchSummaryText !== next.benchSummaryText) return false;
+  if (prev.vehicleContextLabel !== next.vehicleContextLabel) return false;
+  if (prev.ecuContextLabel !== next.ecuContextLabel) return false;
 
   // Pin structure changes (count / ids)
   if (prev.pins.length !== next.pins.length) return false;
@@ -217,6 +219,8 @@ export interface UnifiedAiAssistantDrawerProps {
   quickFillPrompt: string;
   activeModuleId?: string | null;
   activeTab: LabTab;
+  vehicleContextLabel?: string;
+  ecuContextLabel?: string;
   pins: EcuPin[];
   nodeVoltages: Record<string, number>;
   incomingVoiceCommand?: string | null;
@@ -241,6 +245,8 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
   quickFillPrompt,
   activeModuleId,
   activeTab,
+  vehicleContextLabel,
+  ecuContextLabel,
   pins,
   nodeVoltages,
   incomingVoiceCommand,
@@ -690,6 +696,24 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
         {quickMicNotice && (
           <div className="font-mono text-[10.5px] text-amber-300 bg-amber-950/40 border border-amber-500/40 rounded px-2 py-1">
             {quickMicNotice}
+          </div>
+        )}
+
+        {(vehicleContextLabel || ecuContextLabel || activeModuleId) && (
+          <div
+            data-testid="ai-drawer-vehicle-ecu-context"
+            className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-[#19C8F5]/30 bg-[#050C18]/80 px-2.5 py-1 font-mono text-[9.5px] text-[#CFE0F5]"
+          >
+            <span className="truncate">
+              <strong className="text-[#19C8F5]">Context:</strong>{' '}
+              {vehicleContextLabel || 'Universal Bench'}
+              {ecuContextLabel ? ` · ${ecuContextLabel}` : ''}
+            </span>
+            {activeModuleId && (
+              <span className="shrink-0 rounded border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                {activeModuleId.toUpperCase()}
+              </span>
+            )}
           </div>
         )}
       </div>

@@ -25568,6 +25568,70 @@ ${scrubbedKnowledge.sanitizedText}`
       }
     }
   );
+  app2.get(
+    "/api/autoelectric/academy/access-profile",
+    requireAuthOrTrialSession,
+    (req, res) => {
+      const emailNorm = (req.authUser?.email || "").trim().toLowerCase();
+      const isOwnerEmail = emailNorm === "rubenllego12@gmail.com";
+      const isAdmin = Boolean(req.isPinAdmin || req.masterAdminProof || isOwnerEmail);
+      if (isAdmin) {
+        return res.status(200).json({
+          status: "SUCCESS",
+          role: "ADMINISTRATOR",
+          roleLabel: "Administrator",
+          roleBadgeTone: "amber",
+          allowedCurriculumTiers: ["BEGINNER", "INTERMEDIATE", "ADVANCED"],
+          canLaunchBenchAssessments: true,
+          canAccessProtectedRepairGuides: true,
+          canUseInstructorQrVerifier: true,
+          canConfigureTutorialGenerator: true,
+          canManageUsersAndPins: true
+        });
+      }
+      const durationHours = req.trialAccess?.durationHours ?? 0;
+      if (req.authUser?.emailVerified || durationHours >= 720) {
+        return res.status(200).json({
+          status: "SUCCESS",
+          role: "INSTRUCTOR",
+          roleLabel: "Instructor / Lead Tech",
+          roleBadgeTone: "cyan",
+          allowedCurriculumTiers: ["BEGINNER", "INTERMEDIATE", "ADVANCED"],
+          canLaunchBenchAssessments: true,
+          canAccessProtectedRepairGuides: true,
+          canUseInstructorQrVerifier: true,
+          canConfigureTutorialGenerator: true,
+          canManageUsersAndPins: false
+        });
+      }
+      if (durationHours >= 5) {
+        return res.status(200).json({
+          status: "SUCCESS",
+          role: "TECHNICIAN",
+          roleLabel: "Certified Technician",
+          roleBadgeTone: "emerald",
+          allowedCurriculumTiers: ["BEGINNER", "INTERMEDIATE", "ADVANCED"],
+          canLaunchBenchAssessments: true,
+          canAccessProtectedRepairGuides: true,
+          canUseInstructorQrVerifier: false,
+          canConfigureTutorialGenerator: false,
+          canManageUsersAndPins: false
+        });
+      }
+      return res.status(200).json({
+        status: "SUCCESS",
+        role: "STUDENT_TRAINEE",
+        roleLabel: "Student / Trainee",
+        roleBadgeTone: "slate",
+        allowedCurriculumTiers: ["BEGINNER", "INTERMEDIATE", "ADVANCED"],
+        canLaunchBenchAssessments: true,
+        canAccessProtectedRepairGuides: false,
+        canUseInstructorQrVerifier: false,
+        canConfigureTutorialGenerator: false,
+        canManageUsersAndPins: false
+      });
+    }
+  );
   app2.post(
     "/api/autoelectric/step-tutorial-video",
     requireAuthOrTrialSession,
