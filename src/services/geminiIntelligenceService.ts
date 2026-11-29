@@ -9,6 +9,7 @@ import {
 } from './trialPinClientService';
 
 export type GeminiChatRole =
+  | 'VOICE_INTERACTIVE'
   | 'DEEP_REASONING'
   | 'COMPLEX_INTERACTIVE'
   | 'GENERAL'
@@ -33,10 +34,14 @@ export interface ChatResponsePayload {
   status: 'SUCCESS';
   reply: string;
   model: string;
+  activeKeyId?: string;
+  switchedKeyFrom?: string;
   attemptedModels?: string[];
   reroutedFrom?: string;
   preQuotaRerouted?: boolean;
+  rotationApplied?: boolean;
   rerouteReason?: string;
+  privacyRedactions?: number;
   freeTierPoolStatus?: FreeTierModelPoolStatusEntry[];
   timestamp: string;
 }
@@ -121,6 +126,9 @@ export async function sendGeminiChat(params: {
   messages: ChatMessageEntry[];
   role?: GeminiChatRole;
   benchContext?: string;
+  groundedKnowledge?: string;
+  lang?: 'EN' | 'TL';
+  activeTab?: string;
   signal?: AbortSignal;
 }): Promise<ChatResponsePayload> {
   const headers = await buildAuthHeaders();
@@ -132,6 +140,9 @@ export async function sendGeminiChat(params: {
       messages: params.messages,
       role: params.role || 'GENERAL',
       benchContext: params.benchContext,
+      groundedKnowledge: params.groundedKnowledge,
+      lang: params.lang,
+      activeTab: params.activeTab,
     }),
   });
 
@@ -141,6 +152,66 @@ export async function sendGeminiChat(params: {
     throw buildStructuredAiHttpError(`Gemini Chat failed (${res.status})`, res, data);
   }
   return data as ChatResponsePayload;
+}
+
+/**
+ * Sends a voice-interactive turn directly to the server-side Gemini API Key SDK-first route
+ * (`role: 'VOICE_INTERACTIVE'`) with the full spoon-fed grounded automotive knowledge dossier
+ * and live SIMULATED bench telemetry, bounded by a responsive voice timeout and external abort signal.
+ */
+export async function sendGeminiVoiceInteractive(params: {
+  messages: ChatMessageEntry[];
+  benchContext?: string;
+  groundedKnowledge?: string;
+  lang: 'EN' | 'TL';
+  activeTab?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<ChatResponsePayload> {
+  const timeoutMs = Math.max(2_500, Math.min(20_000, params.timeoutMs ?? 8_500));
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (params.signal) {
+    if (params.signal.aborted) {
+      controller.abort();
+    } else {
+      params.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await sendGeminiChat({
+      messages: params.messages,
+      role: 'VOICE_INTERACTIVE',
+      benchContext: params.benchContext,
+      groundedKnowledge: params.groundedKnowledge,
+      lang: params.lang,
+      activeTab: params.activeTab,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error(
+        `Gemini SDK voice interactive timed out after ${timeoutMs}ms`
+      ) as StructuredAiHttpError;
+      timeoutErr.status = 504;
+      timeoutErr.code = 'TIMEOUT';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
 export async function transcribeAudioBlob(
@@ -237,12 +308,17 @@ export async function generateOrEditCircuitImage(params: {
 export async function sendLiveVoiceTurn(params: {
   speechText: string;
   benchContext?: string;
+  groundedKnowledge?: string;
+  lang?: 'EN' | 'TL';
 }): Promise<{
   status: 'SUCCESS';
   reply: string;
   model: string;
+  activeKeyId?: string;
+  switchedKeyFrom?: string;
   reroutedFrom?: string;
   preQuotaRerouted?: boolean;
+  rotationApplied?: boolean;
   rerouteReason?: string;
 }> {
   const headers = await buildAuthHeaders();

@@ -149,10 +149,14 @@ describe('Landing Credentials & Grounded Step Tutorial Pipeline', () => {
     const storePath = path.join(tmpDir, 'trials.store.json');
     const prevMasterPin = process.env.VECL_ADMIN_MASTER_PIN;
     const prevGeminiKey = process.env.GEMINI_API_KEY;
+    const prevGememiniKey = process.env.GEMEMINI_API_KEY;
+    const prevGeminiApiKey = process.env.GEMINIAPI_KEY;
     const prevGoogleKey = process.env.GOOGLE_API_KEY;
 
     process.env.VECL_ADMIN_MASTER_PIN = '774488';
     delete process.env.GEMINI_API_KEY;
+    delete process.env.GEMEMINI_API_KEY;
+    delete process.env.GEMINIAPI_KEY;
     delete process.env.GOOGLE_API_KEY;
     setTrialStoreFilePathForTests(storePath);
     resetTrialStoreForTests();
@@ -247,6 +251,8 @@ describe('Landing Credentials & Grounded Step Tutorial Pipeline', () => {
       if (prevMasterPin === undefined) delete process.env.VECL_ADMIN_MASTER_PIN;
       else process.env.VECL_ADMIN_MASTER_PIN = prevMasterPin;
       if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+      if (prevGememiniKey !== undefined) process.env.GEMEMINI_API_KEY = prevGememiniKey;
+      if (prevGeminiApiKey !== undefined) process.env.GEMINIAPI_KEY = prevGeminiApiKey;
       if (prevGoogleKey !== undefined) process.env.GOOGLE_API_KEY = prevGoogleKey;
       server.close();
       resetTrialStoreForTests();

@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Cpu,
   Database,
   GraduationCap,
   Headphones,
@@ -19,6 +20,7 @@ import {
   Play,
   RotateCcw,
   Send,
+  Sparkles,
   Trash2,
   Volume2,
   X,
@@ -134,6 +136,10 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
     recentHistory,
     cacheStats,
     errorNotice,
+    voicePriorityMode,
+    setVoicePriorityMode,
+    lastEngineSource,
+    lastRotationNotice,
     startHandsFree,
     stopHandsFree,
     bargeInInterrupt,
@@ -397,6 +403,69 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
         </button>
       </div>
 
+      {/* Voice AI Priority Selector (Gemini API SDK First w/ Rotation vs Local-First) */}
+      <div
+        data-testid="voice-ai-priority-bar"
+        className="px-3.5 py-1.5 border-b border-slate-800/70 bg-[#070E1B]/95 flex items-center justify-between gap-2 shrink-0"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 font-mono text-[10px] text-slate-400 truncate">
+          <Sparkles className="w-3 h-3 text-cyan-400 shrink-0" />
+          <span className="truncate">
+            {voicePriorityMode === 'GEMINI_SDK_FIRST'
+              ? lang === 'EN'
+                ? 'Priority: Gemini SDK → Rotation → Local DB'
+                : 'Una: Gemini SDK → Rotation → Local DB'
+              : lang === 'EN'
+                ? 'Priority: Local WebLLM/DB → Gemini Fallback'
+                : 'Una: Local WebLLM/DB → Gemini Fallback'}
+          </span>
+        </div>
+        <div
+          className="inline-flex items-center rounded border border-slate-700/80 bg-slate-950/90 p-0.5 shrink-0"
+          role="group"
+          aria-label="Voice AI Priority Option"
+        >
+          <button
+            type="button"
+            data-testid="voice-priority-gemini-btn"
+            aria-pressed={voicePriorityMode === 'GEMINI_SDK_FIRST'}
+            onClick={() => setVoicePriorityMode('GEMINI_SDK_FIRST')}
+            className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              voicePriorityMode === 'GEMINI_SDK_FIRST'
+                ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/50'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+            title={
+              lang === 'EN'
+                ? 'Always choose Gemini API Key SDK model first with grounded local knowledge, then rotate to fallback models & Local AI'
+                : 'Laging unahin ang Gemini API Key SDK model na may kumpletong local knowledge, bago mag-rotate sa fallback models at Local AI'
+            }
+          >
+            <Sparkles className="w-2.5 h-2.5" />
+            <span>Gemini 1st</span>
+          </button>
+          <button
+            type="button"
+            data-testid="voice-priority-local-btn"
+            aria-pressed={voicePriorityMode === 'LOCAL_FIRST'}
+            onClick={() => setVoicePriorityMode('LOCAL_FIRST')}
+            className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              voicePriorityMode === 'LOCAL_FIRST'
+                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/50'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+            title={
+              lang === 'EN'
+                ? 'Use Local Voice Brain & WebGPU LLM first, calling Gemini only on evidence gaps'
+                : 'Unahin ang Local Voice Brain at WebGPU LLM, tatawag lang sa Gemini kapag may kulang sa lokal na DB'
+            }
+          >
+            <Cpu className="w-2.5 h-2.5" />
+            <span>Local 1st</span>
+          </button>
+        </div>
+      </div>
+
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
         {errorNotice && (
@@ -462,20 +531,40 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
             </ul>
           )}
 
-          {/* One-Tap Action Button for Referenced Module */}
-          {lastTurn?.suggestedAction && (
-            <div className="pt-1.5 flex items-center justify-between gap-2">
-              <span className="font-mono text-[10px] text-slate-400 truncate">
-                {lastTurn.matchedSource}
-              </span>
-              <button
-                type="button"
-                onClick={() => executeAction(lastTurn.suggestedAction)}
-                className="px-2.5 py-1 rounded border border-cyan-500/65 bg-cyan-500/15 hover:bg-cyan-500/25 font-mono text-[11px] font-semibold text-cyan-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <span>{lastTurn.suggestedAction.label}</span>
-                <ArrowRight className="w-3 h-3" />
-              </button>
+          {/* Provenance Badge + Optional One-Tap Action Button for Referenced Module */}
+          {(lastTurn?.matchedSource || lastTurn?.suggestedAction) && (
+            <div className="pt-1.5 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  data-testid="voice-matched-source-badge"
+                  className={`font-mono text-[10px] truncate ${
+                    lastEngineSource === 'GEMINI_SDK_PRIMARY' ||
+                    lastEngineSource === 'GEMINI_SDK_ROTATED'
+                      ? 'text-emerald-300/95'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {lastTurn.matchedSource}
+                </span>
+                {lastRotationNotice && (
+                  <span
+                    data-testid="voice-rotation-notice"
+                    className="font-mono text-[9.5px] px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-950/40 text-amber-200 truncate"
+                  >
+                    {lastRotationNotice}
+                  </span>
+                )}
+              </div>
+              {lastTurn.suggestedAction && (
+                <button
+                  type="button"
+                  onClick={() => executeAction(lastTurn.suggestedAction)}
+                  className="px-2.5 py-1 rounded border border-cyan-500/65 bg-cyan-500/15 hover:bg-cyan-500/25 font-mono text-[11px] font-semibold text-cyan-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>{lastTurn.suggestedAction.label}</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -306,7 +306,501 @@ function resolveGeminiModelName(rawModel, fallback = "gemini-4-hydrogen") {
 }
 
 // src/server/services/geminiFreeTierRouter.ts
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI as GoogleGenAI2, ThinkingLevel } from "@google/genai";
+
+// src/server/services/geminiFreeTierGateway.ts
+import { GoogleGenAI } from "@google/genai";
+
+// src/services/ai/privacyFilter.ts
+var PRIVACY_RULES = [
+  {
+    category: "EMAIL",
+    regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    replacement: "[REDACTED_EMAIL]"
+  },
+  {
+    category: "LICENSE_OR_TOKEN",
+    regex: /\b(?:VECL-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}|vecl_(?:trial|admin)_v1\.[A-Za-z0-9._-]+|AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{20,})\b/g,
+    replacement: "[REDACTED_CREDENTIAL]"
+  },
+  {
+    category: "FULL_VIN",
+    regex: /\b[A-HJ-NPR-Z0-9]{17}\b/g,
+    replacement: "[REDACTED_VIN]"
+  },
+  {
+    category: "PHONE",
+    regex: /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}\b/g,
+    replacement: "[REDACTED_PHONE]"
+  },
+  {
+    category: "USER_ID",
+    regex: /\b(?:uid|user_id|userid|customer|owner)\s*[:=]\s*[^\n,;]{2,64}/gi,
+    replacement: "[REDACTED_IDENTIFIER]"
+  }
+];
+function scrubSensitiveDataForCloud(input) {
+  if (!input) {
+    return { sanitizedText: "", redactedCount: 0, redactedCategories: [] };
+  }
+  let sanitizedText = input;
+  let redactedCount = 0;
+  const categories = /* @__PURE__ */ new Set();
+  for (const rule of PRIVACY_RULES) {
+    const matches = sanitizedText.match(rule.regex);
+    if (matches && matches.length > 0) {
+      redactedCount += matches.length;
+      categories.add(rule.category);
+      sanitizedText = sanitizedText.replace(rule.regex, rule.replacement);
+    }
+  }
+  return {
+    sanitizedText,
+    redactedCount,
+    redactedCategories: Array.from(categories)
+  };
+}
+
+// src/server/services/geminiFreeTierGateway.ts
+var PROHIBITED_PAID_MODEL_PATTERNS = [
+  /^(?:gpt-|o[1-9]|chatgpt-|dall-e|whisper|text-embedding)/i,
+  /^(?:claude-|anthropic)/i,
+  /^gemini-omni-1\.2-flash$/i,
+  /^gemini-nano-banana/i,
+  /^gemini-.*-pro(?:$|[-.])/i,
+  /^gemini-ultra/i,
+  /^(?:veo-|imagen-)/i
+];
+var DEFAULT_FREE_TIER_CANDIDATES = [
+  { modelId: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash (Free Tier)", rpmLimit: 10, rpdLimit: 250 },
+  { modelId: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite (Free Tier)", rpmLimit: 15, rpdLimit: 500 },
+  { modelId: "gemini-3.5-flash-lite", displayName: "Gemini 3.5 Flash-Lite (Free Tier)", rpmLimit: 15, rpdLimit: 500 },
+  { modelId: "gemini-2.0-flash", displayName: "Gemini 2.0 Flash (Free Tier)", rpmLimit: 10, rpdLimit: 250 },
+  { modelId: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen (Free Tier)", rpmLimit: 8, rpdLimit: 200 },
+  { modelId: "gemini-3.1-flash-lite", displayName: "Gemini 3.1 Flash-Lite (Free Tier)", rpmLimit: 12, rpdLimit: 400 }
+];
+var CREDENTIAL_ROTATION_CHECKLIST = [
+  "1. Create a new restricted Gemini API key in Google AI Studio (billing disabled on project).",
+  "2. Apply API restrictions (Generative Language API only) and server IP/referrer restrictions.",
+  "3. Store the new key in secure backend secret storage (GEMINI_API_KEY) \u2014 never in repo or client code.",
+  "4. Test the new key against an admin-allowlisted free-tier model.",
+  "5. Activate the new key in the server runtime environment.",
+  "6. Monitor error and quota logs for 15 minutes.",
+  "7. Revoke the previous API key in Google AI Studio.",
+  "8. Record the rotation audit entry in the Admin AI Control Center."
+];
+var CLOUD_PRIVACY_RULE_NOTICE = "PRIVACY POLICY (Section 10): Free-tier Gemini inputs may be used by Google to improve its products. AutoElectric Lab Pro strips all user identifiers, personal data, emails, phone numbers, full VINs, and credentials before any cloud request and sends only minimal technical context.";
+function isProhibitedPaidModel(modelId) {
+  const clean = (modelId || "").trim().replace(/^models\//i, "");
+  if (!clean) return true;
+  return PROHIBITED_PAID_MODEL_PATTERNS.some((re) => re.test(clean));
+}
+function createInitialAllowlist() {
+  const map = /* @__PURE__ */ new Map();
+  for (const c of DEFAULT_FREE_TIER_CANDIDATES) {
+    map.set(c.modelId, {
+      modelId: c.modelId,
+      displayName: c.displayName,
+      enabled: false,
+      // STRICT DEFAULT: DISABLED until admin verifies free-tier eligibility
+      freeTierEligibilityVerified: false,
+      verifiedByAdmin: null,
+      verifiedAt: null,
+      verificationNotes: "Disabled by default. Admin must verify free-tier eligibility before enabling.",
+      rpmLimit: c.rpmLimit,
+      rpdLimit: c.rpdLimit
+    });
+  }
+  return map;
+}
+var allowlistMap = createInitialAllowlist();
+var cloudShutoffActive = false;
+var shutoffReason = null;
+var dailyQuotaLimit = 200;
+var globalRpmLimit = 10;
+var minuteTimestamps = [];
+var dailyTimestamps = [];
+var blockedPaidAttempts = 0;
+var blockedUnallowlistedAttempts = 0;
+var privacyRedactionsCount = 0;
+var auditLog = [];
+var adminNotifications = [];
+var credentialRotationIntervalDays = 90;
+var lastKeyRotatedAt = null;
+var rotationHistory = [];
+function appendAudit(entry) {
+  const rec = {
+    id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    ...entry
+  };
+  auditLog.unshift(rec);
+  if (auditLog.length > 500) {
+    auditLog.length = 500;
+  }
+  return rec;
+}
+function pushAdminNotification(severity, message) {
+  adminNotifications.unshift({
+    id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    severity,
+    message
+  });
+  if (adminNotifications.length > 50) {
+    adminNotifications.length = 50;
+  }
+}
+function pruneUsageWindows(nowMs) {
+  const minCutoff = nowMs - 6e4;
+  const dayCutoff = nowMs - 864e5;
+  minuteTimestamps = minuteTimestamps.filter((t) => t > minCutoff);
+  dailyTimestamps = dailyTimestamps.filter((t) => t > dayCutoff);
+}
+function getSinglePrimaryGeminiApiKey(env = process.env) {
+  const raw = env.GEMINI_API_KEY?.trim() || env.GEMEMINI_API_KEY?.trim() || env.GEMINIAPI_KEY?.trim();
+  if (!raw || raw.length < 12 || /YOUR_|MY_GEMINI|PLACEHOLDER/i.test(raw)) {
+    return null;
+  }
+  return raw;
+}
+function getMaskedKeyFingerprint(env = process.env) {
+  const key = getSinglePrimaryGeminiApiKey(env);
+  if (!key) return "NOT_CONFIGURED";
+  return `***${key.slice(-4)} (server-side only)`;
+}
+function setFreeTierModelAllowlistState(params) {
+  const cleanId = (params.modelId || "").trim().replace(/^models\//i, "");
+  if (!cleanId) {
+    return { ok: false, statusCode: 400, error: "Missing modelId." };
+  }
+  if (isProhibitedPaidModel(cleanId)) {
+    blockedPaidAttempts += 1;
+    appendAudit({
+      actor: params.actor,
+      action: "ALLOWLIST_UPDATE_BLOCKED",
+      target: cleanId,
+      outcome: "BLOCKED",
+      detail: "Prohibited paid/non-free model cannot be allowlisted even by an admin."
+    });
+    return {
+      ok: false,
+      statusCode: 403,
+      error: `Model "${cleanId}" is permanently prohibited under the Free-Tier AI Only policy. Admins cannot override this prohibition.`
+    };
+  }
+  if (params.enabled && !params.freeTierEligibilityVerified) {
+    appendAudit({
+      actor: params.actor,
+      action: "ALLOWLIST_UPDATE_BLOCKED",
+      target: cleanId,
+      outcome: "BLOCKED",
+      detail: "Admin must confirm free-tier eligibility before enabling a model."
+    });
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Cannot enable "${cleanId}" until free-tier eligibility is explicitly verified.`
+    };
+  }
+  const existing = allowlistMap.get(cleanId);
+  if (!existing) {
+    appendAudit({
+      actor: params.actor,
+      action: "ALLOWLIST_UPDATE_BLOCKED",
+      target: cleanId,
+      outcome: "BLOCKED",
+      detail: "Unknown model eligibility \u2014 blocked by default."
+    });
+    return {
+      ok: false,
+      statusCode: 403,
+      error: `Model "${cleanId}" has unknown free-tier eligibility and is blocked.`
+    };
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const updated = {
+    ...existing,
+    enabled: params.enabled,
+    freeTierEligibilityVerified: params.freeTierEligibilityVerified,
+    verifiedByAdmin: params.freeTierEligibilityVerified ? params.actor : null,
+    verifiedAt: params.freeTierEligibilityVerified ? nowIso : null,
+    verificationNotes: params.verificationNotes?.trim() || (params.enabled ? `Free-tier eligibility verified and enabled by ${params.actor}.` : `Disabled by ${params.actor}.`)
+  };
+  allowlistMap.set(cleanId, updated);
+  appendAudit({
+    actor: params.actor,
+    action: params.enabled ? "ALLOWLIST_MODEL_ENABLED" : "ALLOWLIST_MODEL_DISABLED",
+    target: cleanId,
+    outcome: "UPDATED",
+    detail: updated.verificationNotes
+  });
+  return { ok: true, statusCode: 200, entry: updated };
+}
+function setEmergencyCloudShutoff(params) {
+  cloudShutoffActive = params.active;
+  shutoffReason = params.active ? params.reason?.trim() || "Emergency cloud shutoff activated by administrator." : null;
+  appendAudit({
+    actor: params.actor,
+    action: params.active ? "CLOUD_SHUTOFF_ENABLED" : "CLOUD_SHUTOFF_CLEARED",
+    target: "gemini-free-tier-gateway",
+    outcome: params.active ? "SHUTOFF" : "UPDATED",
+    detail: shutoffReason || "Cloud free-tier gateway re-opened by admin (subject to allowlist)."
+  });
+  if (params.active) {
+    pushAdminNotification("CRITICAL", shutoffReason);
+  }
+}
+function setGatewayQuotaLimits(params) {
+  if (typeof params.dailyQuotaLimit === "number" && params.dailyQuotaLimit >= 1) {
+    dailyQuotaLimit = Math.min(2e3, Math.floor(params.dailyQuotaLimit));
+  }
+  if (typeof params.rpmLimit === "number" && params.rpmLimit >= 1) {
+    globalRpmLimit = Math.min(60, Math.floor(params.rpmLimit));
+  }
+  appendAudit({
+    actor: params.actor,
+    action: "QUOTA_LIMITS_UPDATED",
+    target: "gemini-free-tier-gateway",
+    outcome: "UPDATED",
+    detail: `Updated limits: daily=${dailyQuotaLimit} RPD, rpm=${globalRpmLimit} RPM.`
+  });
+}
+function recordCredentialRotationAudit(params) {
+  if (typeof params.intervalDays === "number" && params.intervalDays >= 7 && params.intervalDays <= 365) {
+    credentialRotationIntervalDays = Math.floor(params.intervalDays);
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  lastKeyRotatedAt = nowIso;
+  rotationHistory.unshift({
+    rotatedAt: nowIso,
+    actor: params.actor,
+    note: params.note.trim() || "Manual key rotation completed per checklist."
+  });
+  appendAudit({
+    actor: params.actor,
+    action: "CREDENTIAL_ROTATION_RECORDED",
+    target: "GEMINI_API_KEY",
+    outcome: "UPDATED",
+    detail: `Key rotation recorded (schedule: ${credentialRotationIntervalDays} days). Raw secret never logged.`
+  });
+  return getGatewayUsageSnapshot().credentialRotation;
+}
+function recordAdminKnowledgeAuditEvent(params) {
+  return appendAudit({
+    actor: params.actor,
+    action: params.action,
+    target: params.targetId,
+    outcome: "UPDATED",
+    detail: params.detail
+  });
+}
+function getGatewayAuditLog() {
+  return [...auditLog];
+}
+function getGatewayUsageSnapshot(env = process.env) {
+  pruneUsageWindows(Date.now());
+  const nextDueAt = lastKeyRotatedAt ? new Date(
+    new Date(lastKeyRotatedAt).getTime() + credentialRotationIntervalDays * 864e5
+  ).toISOString() : null;
+  return {
+    cloudShutoffActive,
+    shutoffReason,
+    totalRequestsToday: dailyTimestamps.length,
+    dailyQuotaLimit,
+    requestsInLastMinute: minuteTimestamps.length,
+    rpmLimit: globalRpmLimit,
+    blockedPaidAttempts,
+    blockedUnallowlistedAttempts,
+    privacyRedactionsCount,
+    adminNotifications: [...adminNotifications],
+    allowlist: Array.from(allowlistMap.values()),
+    credentialRotation: {
+      rotationIntervalDays: credentialRotationIntervalDays,
+      lastRotatedAt: lastKeyRotatedAt,
+      nextDueAt,
+      isConfigured: Boolean(getSinglePrimaryGeminiApiKey(env)),
+      keyFingerprintMasked: getMaskedKeyFingerprint(env),
+      checklistSteps: CREDENTIAL_ROTATION_CHECKLIST,
+      rotationHistory: [...rotationHistory]
+    },
+    privacyRuleNotice: CLOUD_PRIVACY_RULE_NOTICE
+  };
+}
+function evaluateGatewayRequestPolicy(params) {
+  const nowMs = params.nowMs ?? Date.now();
+  const cleanModel = (params.modelId || "").trim().replace(/^models\//i, "");
+  if (isProhibitedPaidModel(cleanModel)) {
+    blockedPaidAttempts += 1;
+    appendAudit({
+      actor: params.actor,
+      action: "GATEWAY_REQUEST_BLOCKED",
+      target: cleanModel || "(empty)",
+      outcome: "BLOCKED",
+      detail: "Rejected prohibited paid or non-free model identifier."
+    });
+    return {
+      allowed: false,
+      statusCode: 403,
+      code: "PAID_MODEL_PROHIBITED",
+      error: `Model "${cleanModel}" is prohibited under the Free-Tier AI Only policy. Falling back to Local AI / Database-Only mode.`,
+      fallbackToLocalAi: true
+    };
+  }
+  if (cloudShutoffActive) {
+    appendAudit({
+      actor: params.actor,
+      action: "GATEWAY_REQUEST_BLOCKED",
+      target: cleanModel,
+      outcome: "SHUTOFF",
+      detail: shutoffReason || "Cloud shutoff active."
+    });
+    return {
+      allowed: false,
+      statusCode: 503,
+      code: "CLOUD_SHUTOFF_ACTIVE",
+      error: `${shutoffReason || "Cloud AI shutoff is active."} Continuing with Local AI / Database-Only mode.`,
+      fallbackToLocalAi: true
+    };
+  }
+  const entry = allowlistMap.get(cleanModel);
+  if (!entry || !entry.enabled || !entry.freeTierEligibilityVerified) {
+    blockedUnallowlistedAttempts += 1;
+    appendAudit({
+      actor: params.actor,
+      action: "GATEWAY_REQUEST_BLOCKED",
+      target: cleanModel,
+      outcome: "BLOCKED",
+      detail: "Model is not enabled on the admin-verified free-tier allowlist."
+    });
+    return {
+      allowed: false,
+      statusCode: 403,
+      code: "MODEL_NOT_ALLOWLISTED",
+      error: `Model "${cleanModel}" is blocked because it is not enabled on the admin-verified free-tier allowlist (default disabled). Continuing with Local AI / Database-Only mode.`,
+      fallbackToLocalAi: true
+    };
+  }
+  pruneUsageWindows(nowMs);
+  if (dailyTimestamps.length >= dailyQuotaLimit) {
+    cloudShutoffActive = true;
+    shutoffReason = `Daily free-tier quota limit (${dailyQuotaLimit} RPD) reached \u2014 cloud calls automatically shut off.`;
+    pushAdminNotification("CRITICAL", shutoffReason);
+    appendAudit({
+      actor: "system:quota-guard",
+      action: "AUTO_CLOUD_SHUTOFF",
+      target: cleanModel,
+      outcome: "SHUTOFF",
+      detail: shutoffReason
+    });
+    return {
+      allowed: false,
+      statusCode: 429,
+      code: "FREE_TIER_QUOTA_EXHAUSTED",
+      error: `${shutoffReason} Local AI continues with zero paid fallback.`,
+      fallbackToLocalAi: true
+    };
+  }
+  if (minuteTimestamps.length >= Math.min(globalRpmLimit, entry.rpmLimit)) {
+    return {
+      allowed: false,
+      statusCode: 429,
+      code: "FREE_TIER_QUOTA_EXHAUSTED",
+      error: `Per-minute free-tier quota reached (${minuteTimestamps.length} RPM). Local AI continues with zero paid fallback.`,
+      fallbackToLocalAi: true
+    };
+  }
+  const apiKey = getSinglePrimaryGeminiApiKey(params.env);
+  if (!apiKey) {
+    return {
+      allowed: false,
+      statusCode: 503,
+      code: "MISSING_API_KEY",
+      error: "Server GEMINI_API_KEY is not configured. Continuing with Local AI / Database-Only mode.",
+      fallbackToLocalAi: true
+    };
+  }
+  const scrubbed = scrubSensitiveDataForCloud(params.prompt);
+  privacyRedactionsCount += scrubbed.redactedCount;
+  return {
+    allowed: true,
+    statusCode: 200,
+    code: "ALLOWED",
+    fallbackToLocalAi: false,
+    sanitizedPrompt: scrubbed.sanitizedText,
+    privacyRedactions: scrubbed.redactedCount
+  };
+}
+async function executeFreeTierGatewayPrompt(params) {
+  const policy = evaluateGatewayRequestPolicy({
+    modelId: params.modelId,
+    prompt: params.prompt,
+    actor: params.actor,
+    env: params.env
+  });
+  if (!policy.allowed) {
+    return {
+      ok: false,
+      statusCode: policy.statusCode,
+      code: policy.code,
+      error: policy.error,
+      fallbackToLocalAi: true
+    };
+  }
+  const nowMs = Date.now();
+  minuteTimestamps.push(nowMs);
+  dailyTimestamps.push(nowMs);
+  try {
+    let text2 = "";
+    if (params.customExecutorForTests) {
+      text2 = await params.customExecutorForTests({
+        model: params.modelId,
+        prompt: policy.sanitizedPrompt || ""
+      });
+    } else {
+      const apiKey = getSinglePrimaryGeminiApiKey(params.env);
+      const ai = new GoogleGenAI({ apiKey });
+      const res = await ai.models.generateContent({
+        model: params.modelId,
+        contents: policy.sanitizedPrompt || "",
+        config: params.systemInstruction ? { systemInstruction: params.systemInstruction } : void 0
+      });
+      text2 = res.text || "";
+    }
+    appendAudit({
+      actor: params.actor,
+      action: "GATEWAY_REQUEST_SUCCEEDED",
+      target: params.modelId,
+      outcome: "ALLOWED",
+      detail: `Completed free-tier request (privacyRedactions=${policy.privacyRedactions ?? 0}).`
+    });
+    return {
+      ok: true,
+      statusCode: 200,
+      code: "SUCCESS",
+      reply: text2,
+      model: params.modelId,
+      fallbackToLocalAi: false,
+      privacyRedactions: policy.privacyRedactions
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Upstream free-tier Gemini error";
+    appendAudit({
+      actor: params.actor,
+      action: "GATEWAY_UPSTREAM_FAILED",
+      target: params.modelId,
+      outcome: "BLOCKED",
+      detail: msg.slice(0, 180)
+    });
+    return {
+      ok: false,
+      statusCode: 502,
+      code: "UPSTREAM_FREE_TIER_UNAVAILABLE",
+      error: "Free-tier Gemini gateway unavailable. Continuing with Local AI / Database-Only mode.",
+      fallbackToLocalAi: true
+    };
+  }
+}
 
 // src/server/services/quotaManager.ts
 var DEFAULT_WINDOW_MS = 6e4;
@@ -347,7 +841,7 @@ function computeSoftLimit(hardLimit, ratio) {
 }
 function loadConfiguredGeminiKeysFromEnv(env = process.env) {
   const rawEntries = [];
-  const primary = env.GEMINI_API_KEY?.trim();
+  const primary = env.GEMINI_API_KEY?.trim() || env.GEMEMINI_API_KEY?.trim() || env.GEMINIAPI_KEY?.trim();
   if (primary) {
     rawEntries.push({ key: primary, label: "Primary Key" });
   }
@@ -525,12 +1019,13 @@ var QuotaManager = class {
   getEndpointConfig(endpointId) {
     const found = this.endpoints.find((e) => e.id === endpointId || e.model === endpointId);
     if (found) return found;
+    const dynamicRpmLimit = endpointId === "gemini-2.5-flash-lite" || endpointId === "gemini-3.5-flash-lite" ? 15 : endpointId === "gemini-2.5-flash" || endpointId === "gemini-3.5-flash" ? 10 : 10;
     return {
       id: endpointId,
       model: endpointId,
-      endpoint: endpointId,
+      endpoint: `generativelanguage.googleapis.com/v1beta/models/${endpointId}`,
       provider: "gemini",
-      rpmLimit: 10,
+      rpmLimit: dynamicRpmLimit,
       priority: 99
     };
   }
@@ -896,6 +1391,18 @@ var QuotaManager = class {
 };
 
 // src/server/services/geminiFreeTierRouter.ts
+var GEMINI_SDK_VOICE_PRIORITY_MODELS = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.1-flash-lite"
+];
+var GEMINI_SDK_STANDARD_FALLBACK_MODELS = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-3.5-flash-lite"
+];
 var DEFAULT_429_COOLDOWN_MS = 6e4;
 var MIN_COOLDOWN_MS = 5e3;
 var MAX_COOLDOWN_MS = 18e4;
@@ -907,7 +1414,11 @@ function parseCooldownMs() {
 function getEnvFingerprint() {
   const keyParts = [
     process.env.GEMINI_API_KEY || "",
+    process.env.GEMEMINI_API_KEY || "",
+    process.env.GEMINIAPI_KEY || "",
     process.env.GEMINI_API_KEYS || "",
+    process.env.GEMINI_VOICE_MODEL || "",
+    process.env.GEMINI_SDK_PRIMARY_MODEL || "",
     process.env.GEMINI_HYDROGEN_RPM_SOFT_LIMIT || "",
     process.env.GEMINI_FLASH_LITE_RPM_SOFT_LIMIT || "",
     process.env.GEMINI_KEY_RPM_LIMIT || "",
@@ -947,7 +1458,7 @@ function hasConfiguredGeminiKeys() {
 function getGeminiClientForApiKey(apiKey) {
   let client = clientCacheByKey.get(apiKey);
   if (!client) {
-    client = new GoogleGenAI({
+    client = new GoogleGenAI2({
       apiKey,
       httpOptions: {
         headers: {
@@ -961,6 +1472,31 @@ function getGeminiClientForApiKey(apiKey) {
 }
 function selectFreeTierRoutes(preferredModel, fallbackModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"], nowMs = Date.now()) {
   return getSharedGeminiQuotaManager().acquirePlan(preferredModel, fallbackModels, nowMs);
+}
+function resolveVoicePriorityModelCascade(env = process.env) {
+  const ordered = [];
+  const rawOverride = env.GEMINI_VOICE_MODEL?.trim() || env.GEMINI_SDK_PRIMARY_MODEL?.trim();
+  if (rawOverride) {
+    const resolved = resolveGeminiModelName(rawOverride, "");
+    if (resolved && !isProhibitedPaidModel(resolved)) {
+      ordered.push(resolved);
+    }
+  }
+  for (const model of GEMINI_SDK_VOICE_PRIORITY_MODELS) {
+    if (!ordered.includes(model) && !isProhibitedPaidModel(model)) {
+      ordered.push(model);
+    }
+  }
+  return ordered;
+}
+function selectVoiceSdkPriorityRoutes(nowMs = Date.now(), env = process.env) {
+  const cascade = resolveVoicePriorityModelCascade(env);
+  const [primary, ...fallbacks] = cascade;
+  return getSharedGeminiQuotaManager().acquirePlan(
+    primary || "gemini-2.5-flash",
+    fallbacks,
+    nowMs
+  );
 }
 function recordRouteAttemptStart(route, nowMs = Date.now()) {
   getSharedGeminiQuotaManager().recordAttemptStart({
@@ -3638,499 +4174,6 @@ async function upsertDiagnosticSessionForUid(uid, email, input) {
   } catch (error) {
     console.error("Database diagnostic session upsert failed:", error);
     throw new Error("Database query failed. Please try again later.", { cause: error });
-  }
-}
-
-// src/server/services/geminiFreeTierGateway.ts
-import { GoogleGenAI as GoogleGenAI2 } from "@google/genai";
-
-// src/services/ai/privacyFilter.ts
-var PRIVACY_RULES = [
-  {
-    category: "EMAIL",
-    regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
-    replacement: "[REDACTED_EMAIL]"
-  },
-  {
-    category: "LICENSE_OR_TOKEN",
-    regex: /\b(?:VECL-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}|vecl_(?:trial|admin)_v1\.[A-Za-z0-9._-]+|AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{20,})\b/g,
-    replacement: "[REDACTED_CREDENTIAL]"
-  },
-  {
-    category: "FULL_VIN",
-    regex: /\b[A-HJ-NPR-Z0-9]{17}\b/g,
-    replacement: "[REDACTED_VIN]"
-  },
-  {
-    category: "PHONE",
-    regex: /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}\b/g,
-    replacement: "[REDACTED_PHONE]"
-  },
-  {
-    category: "USER_ID",
-    regex: /\b(?:uid|user_id|userid|customer|owner)\s*[:=]\s*[^\n,;]{2,64}/gi,
-    replacement: "[REDACTED_IDENTIFIER]"
-  }
-];
-function scrubSensitiveDataForCloud(input) {
-  if (!input) {
-    return { sanitizedText: "", redactedCount: 0, redactedCategories: [] };
-  }
-  let sanitizedText = input;
-  let redactedCount = 0;
-  const categories = /* @__PURE__ */ new Set();
-  for (const rule of PRIVACY_RULES) {
-    const matches = sanitizedText.match(rule.regex);
-    if (matches && matches.length > 0) {
-      redactedCount += matches.length;
-      categories.add(rule.category);
-      sanitizedText = sanitizedText.replace(rule.regex, rule.replacement);
-    }
-  }
-  return {
-    sanitizedText,
-    redactedCount,
-    redactedCategories: Array.from(categories)
-  };
-}
-
-// src/server/services/geminiFreeTierGateway.ts
-var PROHIBITED_PAID_MODEL_PATTERNS = [
-  /^(?:gpt-|o[1-9]|chatgpt-|dall-e|whisper|text-embedding)/i,
-  /^(?:claude-|anthropic)/i,
-  /^gemini-omni-1\.2-flash$/i,
-  /^gemini-nano-banana/i,
-  /^gemini-.*-pro(?:$|[-.])/i,
-  /^gemini-ultra/i,
-  /^(?:veo-|imagen-)/i
-];
-var DEFAULT_FREE_TIER_CANDIDATES = [
-  { modelId: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash (Free Tier)", rpmLimit: 10, rpdLimit: 250 },
-  { modelId: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite (Free Tier)", rpmLimit: 15, rpdLimit: 500 },
-  { modelId: "gemini-2.0-flash", displayName: "Gemini 2.0 Flash (Free Tier)", rpmLimit: 10, rpdLimit: 250 },
-  { modelId: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen (Free Tier)", rpmLimit: 8, rpdLimit: 200 },
-  { modelId: "gemini-3.1-flash-lite", displayName: "Gemini 3.1 Flash-Lite (Free Tier)", rpmLimit: 12, rpdLimit: 400 }
-];
-var CREDENTIAL_ROTATION_CHECKLIST = [
-  "1. Create a new restricted Gemini API key in Google AI Studio (billing disabled on project).",
-  "2. Apply API restrictions (Generative Language API only) and server IP/referrer restrictions.",
-  "3. Store the new key in secure backend secret storage (GEMINI_API_KEY) \u2014 never in repo or client code.",
-  "4. Test the new key against an admin-allowlisted free-tier model.",
-  "5. Activate the new key in the server runtime environment.",
-  "6. Monitor error and quota logs for 15 minutes.",
-  "7. Revoke the previous API key in Google AI Studio.",
-  "8. Record the rotation audit entry in the Admin AI Control Center."
-];
-var CLOUD_PRIVACY_RULE_NOTICE = "PRIVACY POLICY (Section 10): Free-tier Gemini inputs may be used by Google to improve its products. AutoElectric Lab Pro strips all user identifiers, personal data, emails, phone numbers, full VINs, and credentials before any cloud request and sends only minimal technical context.";
-function isProhibitedPaidModel(modelId) {
-  const clean = (modelId || "").trim().replace(/^models\//i, "");
-  if (!clean) return true;
-  return PROHIBITED_PAID_MODEL_PATTERNS.some((re) => re.test(clean));
-}
-function createInitialAllowlist() {
-  const map = /* @__PURE__ */ new Map();
-  for (const c of DEFAULT_FREE_TIER_CANDIDATES) {
-    map.set(c.modelId, {
-      modelId: c.modelId,
-      displayName: c.displayName,
-      enabled: false,
-      // STRICT DEFAULT: DISABLED until admin verifies free-tier eligibility
-      freeTierEligibilityVerified: false,
-      verifiedByAdmin: null,
-      verifiedAt: null,
-      verificationNotes: "Disabled by default. Admin must verify free-tier eligibility before enabling.",
-      rpmLimit: c.rpmLimit,
-      rpdLimit: c.rpdLimit
-    });
-  }
-  return map;
-}
-var allowlistMap = createInitialAllowlist();
-var cloudShutoffActive = false;
-var shutoffReason = null;
-var dailyQuotaLimit = 200;
-var globalRpmLimit = 10;
-var minuteTimestamps = [];
-var dailyTimestamps = [];
-var blockedPaidAttempts = 0;
-var blockedUnallowlistedAttempts = 0;
-var privacyRedactionsCount = 0;
-var auditLog = [];
-var adminNotifications = [];
-var credentialRotationIntervalDays = 90;
-var lastKeyRotatedAt = null;
-var rotationHistory = [];
-function appendAudit(entry) {
-  const rec = {
-    id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    ...entry
-  };
-  auditLog.unshift(rec);
-  if (auditLog.length > 500) {
-    auditLog.length = 500;
-  }
-  return rec;
-}
-function pushAdminNotification(severity, message) {
-  adminNotifications.unshift({
-    id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    severity,
-    message
-  });
-  if (adminNotifications.length > 50) {
-    adminNotifications.length = 50;
-  }
-}
-function pruneUsageWindows(nowMs) {
-  const minCutoff = nowMs - 6e4;
-  const dayCutoff = nowMs - 864e5;
-  minuteTimestamps = minuteTimestamps.filter((t) => t > minCutoff);
-  dailyTimestamps = dailyTimestamps.filter((t) => t > dayCutoff);
-}
-function getSinglePrimaryGeminiApiKey(env = process.env) {
-  const raw = env.GEMINI_API_KEY?.trim();
-  if (!raw || raw.length < 12 || /YOUR_|MY_GEMINI|PLACEHOLDER/i.test(raw)) {
-    return null;
-  }
-  return raw;
-}
-function getMaskedKeyFingerprint(env = process.env) {
-  const key = getSinglePrimaryGeminiApiKey(env);
-  if (!key) return "NOT_CONFIGURED";
-  return `***${key.slice(-4)} (server-side only)`;
-}
-function setFreeTierModelAllowlistState(params) {
-  const cleanId = (params.modelId || "").trim().replace(/^models\//i, "");
-  if (!cleanId) {
-    return { ok: false, statusCode: 400, error: "Missing modelId." };
-  }
-  if (isProhibitedPaidModel(cleanId)) {
-    blockedPaidAttempts += 1;
-    appendAudit({
-      actor: params.actor,
-      action: "ALLOWLIST_UPDATE_BLOCKED",
-      target: cleanId,
-      outcome: "BLOCKED",
-      detail: "Prohibited paid/non-free model cannot be allowlisted even by an admin."
-    });
-    return {
-      ok: false,
-      statusCode: 403,
-      error: `Model "${cleanId}" is permanently prohibited under the Free-Tier AI Only policy. Admins cannot override this prohibition.`
-    };
-  }
-  if (params.enabled && !params.freeTierEligibilityVerified) {
-    appendAudit({
-      actor: params.actor,
-      action: "ALLOWLIST_UPDATE_BLOCKED",
-      target: cleanId,
-      outcome: "BLOCKED",
-      detail: "Admin must confirm free-tier eligibility before enabling a model."
-    });
-    return {
-      ok: false,
-      statusCode: 400,
-      error: `Cannot enable "${cleanId}" until free-tier eligibility is explicitly verified.`
-    };
-  }
-  const existing = allowlistMap.get(cleanId);
-  if (!existing) {
-    appendAudit({
-      actor: params.actor,
-      action: "ALLOWLIST_UPDATE_BLOCKED",
-      target: cleanId,
-      outcome: "BLOCKED",
-      detail: "Unknown model eligibility \u2014 blocked by default."
-    });
-    return {
-      ok: false,
-      statusCode: 403,
-      error: `Model "${cleanId}" has unknown free-tier eligibility and is blocked.`
-    };
-  }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const updated = {
-    ...existing,
-    enabled: params.enabled,
-    freeTierEligibilityVerified: params.freeTierEligibilityVerified,
-    verifiedByAdmin: params.freeTierEligibilityVerified ? params.actor : null,
-    verifiedAt: params.freeTierEligibilityVerified ? nowIso : null,
-    verificationNotes: params.verificationNotes?.trim() || (params.enabled ? `Free-tier eligibility verified and enabled by ${params.actor}.` : `Disabled by ${params.actor}.`)
-  };
-  allowlistMap.set(cleanId, updated);
-  appendAudit({
-    actor: params.actor,
-    action: params.enabled ? "ALLOWLIST_MODEL_ENABLED" : "ALLOWLIST_MODEL_DISABLED",
-    target: cleanId,
-    outcome: "UPDATED",
-    detail: updated.verificationNotes
-  });
-  return { ok: true, statusCode: 200, entry: updated };
-}
-function setEmergencyCloudShutoff(params) {
-  cloudShutoffActive = params.active;
-  shutoffReason = params.active ? params.reason?.trim() || "Emergency cloud shutoff activated by administrator." : null;
-  appendAudit({
-    actor: params.actor,
-    action: params.active ? "CLOUD_SHUTOFF_ENABLED" : "CLOUD_SHUTOFF_CLEARED",
-    target: "gemini-free-tier-gateway",
-    outcome: params.active ? "SHUTOFF" : "UPDATED",
-    detail: shutoffReason || "Cloud free-tier gateway re-opened by admin (subject to allowlist)."
-  });
-  if (params.active) {
-    pushAdminNotification("CRITICAL", shutoffReason);
-  }
-}
-function setGatewayQuotaLimits(params) {
-  if (typeof params.dailyQuotaLimit === "number" && params.dailyQuotaLimit >= 1) {
-    dailyQuotaLimit = Math.min(2e3, Math.floor(params.dailyQuotaLimit));
-  }
-  if (typeof params.rpmLimit === "number" && params.rpmLimit >= 1) {
-    globalRpmLimit = Math.min(60, Math.floor(params.rpmLimit));
-  }
-  appendAudit({
-    actor: params.actor,
-    action: "QUOTA_LIMITS_UPDATED",
-    target: "gemini-free-tier-gateway",
-    outcome: "UPDATED",
-    detail: `Updated limits: daily=${dailyQuotaLimit} RPD, rpm=${globalRpmLimit} RPM.`
-  });
-}
-function recordCredentialRotationAudit(params) {
-  if (typeof params.intervalDays === "number" && params.intervalDays >= 7 && params.intervalDays <= 365) {
-    credentialRotationIntervalDays = Math.floor(params.intervalDays);
-  }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  lastKeyRotatedAt = nowIso;
-  rotationHistory.unshift({
-    rotatedAt: nowIso,
-    actor: params.actor,
-    note: params.note.trim() || "Manual key rotation completed per checklist."
-  });
-  appendAudit({
-    actor: params.actor,
-    action: "CREDENTIAL_ROTATION_RECORDED",
-    target: "GEMINI_API_KEY",
-    outcome: "UPDATED",
-    detail: `Key rotation recorded (schedule: ${credentialRotationIntervalDays} days). Raw secret never logged.`
-  });
-  return getGatewayUsageSnapshot().credentialRotation;
-}
-function recordAdminKnowledgeAuditEvent(params) {
-  return appendAudit({
-    actor: params.actor,
-    action: params.action,
-    target: params.targetId,
-    outcome: "UPDATED",
-    detail: params.detail
-  });
-}
-function getGatewayAuditLog() {
-  return [...auditLog];
-}
-function getGatewayUsageSnapshot(env = process.env) {
-  pruneUsageWindows(Date.now());
-  const nextDueAt = lastKeyRotatedAt ? new Date(
-    new Date(lastKeyRotatedAt).getTime() + credentialRotationIntervalDays * 864e5
-  ).toISOString() : null;
-  return {
-    cloudShutoffActive,
-    shutoffReason,
-    totalRequestsToday: dailyTimestamps.length,
-    dailyQuotaLimit,
-    requestsInLastMinute: minuteTimestamps.length,
-    rpmLimit: globalRpmLimit,
-    blockedPaidAttempts,
-    blockedUnallowlistedAttempts,
-    privacyRedactionsCount,
-    adminNotifications: [...adminNotifications],
-    allowlist: Array.from(allowlistMap.values()),
-    credentialRotation: {
-      rotationIntervalDays: credentialRotationIntervalDays,
-      lastRotatedAt: lastKeyRotatedAt,
-      nextDueAt,
-      isConfigured: Boolean(getSinglePrimaryGeminiApiKey(env)),
-      keyFingerprintMasked: getMaskedKeyFingerprint(env),
-      checklistSteps: CREDENTIAL_ROTATION_CHECKLIST,
-      rotationHistory: [...rotationHistory]
-    },
-    privacyRuleNotice: CLOUD_PRIVACY_RULE_NOTICE
-  };
-}
-function evaluateGatewayRequestPolicy(params) {
-  const nowMs = params.nowMs ?? Date.now();
-  const cleanModel = (params.modelId || "").trim().replace(/^models\//i, "");
-  if (isProhibitedPaidModel(cleanModel)) {
-    blockedPaidAttempts += 1;
-    appendAudit({
-      actor: params.actor,
-      action: "GATEWAY_REQUEST_BLOCKED",
-      target: cleanModel || "(empty)",
-      outcome: "BLOCKED",
-      detail: "Rejected prohibited paid or non-free model identifier."
-    });
-    return {
-      allowed: false,
-      statusCode: 403,
-      code: "PAID_MODEL_PROHIBITED",
-      error: `Model "${cleanModel}" is prohibited under the Free-Tier AI Only policy. Falling back to Local AI / Database-Only mode.`,
-      fallbackToLocalAi: true
-    };
-  }
-  if (cloudShutoffActive) {
-    appendAudit({
-      actor: params.actor,
-      action: "GATEWAY_REQUEST_BLOCKED",
-      target: cleanModel,
-      outcome: "SHUTOFF",
-      detail: shutoffReason || "Cloud shutoff active."
-    });
-    return {
-      allowed: false,
-      statusCode: 503,
-      code: "CLOUD_SHUTOFF_ACTIVE",
-      error: `${shutoffReason || "Cloud AI shutoff is active."} Continuing with Local AI / Database-Only mode.`,
-      fallbackToLocalAi: true
-    };
-  }
-  const entry = allowlistMap.get(cleanModel);
-  if (!entry || !entry.enabled || !entry.freeTierEligibilityVerified) {
-    blockedUnallowlistedAttempts += 1;
-    appendAudit({
-      actor: params.actor,
-      action: "GATEWAY_REQUEST_BLOCKED",
-      target: cleanModel,
-      outcome: "BLOCKED",
-      detail: "Model is not enabled on the admin-verified free-tier allowlist."
-    });
-    return {
-      allowed: false,
-      statusCode: 403,
-      code: "MODEL_NOT_ALLOWLISTED",
-      error: `Model "${cleanModel}" is blocked because it is not enabled on the admin-verified free-tier allowlist (default disabled). Continuing with Local AI / Database-Only mode.`,
-      fallbackToLocalAi: true
-    };
-  }
-  pruneUsageWindows(nowMs);
-  if (dailyTimestamps.length >= dailyQuotaLimit) {
-    cloudShutoffActive = true;
-    shutoffReason = `Daily free-tier quota limit (${dailyQuotaLimit} RPD) reached \u2014 cloud calls automatically shut off.`;
-    pushAdminNotification("CRITICAL", shutoffReason);
-    appendAudit({
-      actor: "system:quota-guard",
-      action: "AUTO_CLOUD_SHUTOFF",
-      target: cleanModel,
-      outcome: "SHUTOFF",
-      detail: shutoffReason
-    });
-    return {
-      allowed: false,
-      statusCode: 429,
-      code: "FREE_TIER_QUOTA_EXHAUSTED",
-      error: `${shutoffReason} Local AI continues with zero paid fallback.`,
-      fallbackToLocalAi: true
-    };
-  }
-  if (minuteTimestamps.length >= Math.min(globalRpmLimit, entry.rpmLimit)) {
-    return {
-      allowed: false,
-      statusCode: 429,
-      code: "FREE_TIER_QUOTA_EXHAUSTED",
-      error: `Per-minute free-tier quota reached (${minuteTimestamps.length} RPM). Local AI continues with zero paid fallback.`,
-      fallbackToLocalAi: true
-    };
-  }
-  const apiKey = getSinglePrimaryGeminiApiKey(params.env);
-  if (!apiKey) {
-    return {
-      allowed: false,
-      statusCode: 503,
-      code: "MISSING_API_KEY",
-      error: "Server GEMINI_API_KEY is not configured. Continuing with Local AI / Database-Only mode.",
-      fallbackToLocalAi: true
-    };
-  }
-  const scrubbed = scrubSensitiveDataForCloud(params.prompt);
-  privacyRedactionsCount += scrubbed.redactedCount;
-  return {
-    allowed: true,
-    statusCode: 200,
-    code: "ALLOWED",
-    fallbackToLocalAi: false,
-    sanitizedPrompt: scrubbed.sanitizedText,
-    privacyRedactions: scrubbed.redactedCount
-  };
-}
-async function executeFreeTierGatewayPrompt(params) {
-  const policy = evaluateGatewayRequestPolicy({
-    modelId: params.modelId,
-    prompt: params.prompt,
-    actor: params.actor,
-    env: params.env
-  });
-  if (!policy.allowed) {
-    return {
-      ok: false,
-      statusCode: policy.statusCode,
-      code: policy.code,
-      error: policy.error,
-      fallbackToLocalAi: true
-    };
-  }
-  const nowMs = Date.now();
-  minuteTimestamps.push(nowMs);
-  dailyTimestamps.push(nowMs);
-  try {
-    let text2 = "";
-    if (params.customExecutorForTests) {
-      text2 = await params.customExecutorForTests({
-        model: params.modelId,
-        prompt: policy.sanitizedPrompt || ""
-      });
-    } else {
-      const apiKey = getSinglePrimaryGeminiApiKey(params.env);
-      const ai = new GoogleGenAI2({ apiKey });
-      const res = await ai.models.generateContent({
-        model: params.modelId,
-        contents: policy.sanitizedPrompt || "",
-        config: params.systemInstruction ? { systemInstruction: params.systemInstruction } : void 0
-      });
-      text2 = res.text || "";
-    }
-    appendAudit({
-      actor: params.actor,
-      action: "GATEWAY_REQUEST_SUCCEEDED",
-      target: params.modelId,
-      outcome: "ALLOWED",
-      detail: `Completed free-tier request (privacyRedactions=${policy.privacyRedactions ?? 0}).`
-    });
-    return {
-      ok: true,
-      statusCode: 200,
-      code: "SUCCESS",
-      reply: text2,
-      model: params.modelId,
-      fallbackToLocalAi: false,
-      privacyRedactions: policy.privacyRedactions
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Upstream free-tier Gemini error";
-    appendAudit({
-      actor: params.actor,
-      action: "GATEWAY_UPSTREAM_FAILED",
-      target: params.modelId,
-      outcome: "BLOCKED",
-      detail: msg.slice(0, 180)
-    });
-    return {
-      ok: false,
-      statusCode: 502,
-      code: "UPSTREAM_FREE_TIER_UNAVAILABLE",
-      error: "Free-tier Gemini gateway unavailable. Continuing with Local AI / Database-Only mode.",
-      fallbackToLocalAi: true
-    };
   }
 }
 
@@ -25018,7 +25061,7 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
     smallJsonParser,
     async (req, res) => {
       try {
-        const { messages, role, benchContext } = req.body || {};
+        const { messages, role, benchContext, groundedKnowledge, lang, activeTab } = req.body || {};
         if (!Array.isArray(messages) || messages.length === 0) {
           return res.status(400).json({
             error: "Messages array is required.",
@@ -25041,10 +25084,31 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
             code: "MISSING_API_KEY"
           });
         }
+        const isVoiceInteractive = role === "VOICE_INTERACTIVE";
+        const resolvedLang = lang === "EN" ? "EN" : "TL";
         let targetModel = "gemini-4-hydrogen";
         let thinkingLevel;
         let roleInstruction = "You are a Master Automotive Electronics Engineer and ECU Bench Specialist.";
-        if (role === "DEEP_REASONING") {
+        if (isVoiceInteractive) {
+          const voiceCascade = resolveVoicePriorityModelCascade();
+          targetModel = voiceCascade[0] || "gemini-2.5-flash";
+          roleInstruction = resolvedLang === "TL" ? [
+            "You are the Senior Hands-Free Automotive Electrical Voice Coach for AutoElectric Lab Pro.",
+            "Speak in natural, warm, practical Filipino workshop Taglish (like a veteran master technician mentoring beside the bench).",
+            'STRICT STYLE RULES: Write plain spoken text ONLY (no markdown asterisks, no hashtags, no backticks, no code fences). Keep answers concise, fluent, and directly actionable (2 to 4 crisp spoken sentences, optionally followed by up to 3 short plain lines starting with "- ").',
+            'STRICT BANNED ARCHAIC TAGALOG: NEVER use "sonda", "boltaheng sanggunian", "talatuntunan", "pagpapatunay", "kawad", "kasangkapan", "daluyan", "kuryenteng dumadaloy", "tagapagkontrol", "panukat ng boltahe", "pagsisiyasat", or "pangangasiwa". Use real shop terms: red probe, black probe, 5V VREF, wire, ground, multimeter, ECU, voltage, resistance.',
+            "STRICT ANTI-HALLUCINATION GROUNDING: Rely on the spoon-fed [GROUNDED AUTOMOTIVE KNOWLEDGE DOSSIER] and [ACTIVE BENCH TELEMETRY CONTEXT] below. Quote ONLY pin numbers, voltages, ohms, frequencies, fuse cavities, and waveforms present in that dossier or the user message. NEVER invent or guess OEM pinouts or specs that are missing\u2014honestly tell the technician to verify the exact ECU part number and OEM manual.",
+            "SIMULATION DISCLOSURE: Whenever you mention live bench voltages, currents, faults, or DMM readings from telemetry, clearly remind the user that it is a SIMULATED virtual bench reading.",
+            typeof activeTab === "string" && activeTab.trim() ? `Current active workspace tab: ${activeTab.trim().slice(0, 48)}.` : ""
+          ].filter(Boolean).join("\n") : [
+            "You are the Senior Hands-Free Automotive Electrical Voice Coach for AutoElectric Lab Pro.",
+            "Speak in clear, fluent, confident workshop English tailored for a technician actively holding test probes.",
+            'STRICT STYLE RULES: Write plain spoken text ONLY (no markdown asterisks, no hashtags, no backticks, no tables). Keep answers concise, fluent, and directly actionable (2 to 4 crisp spoken sentences, optionally followed by up to 3 short plain lines starting with "- ").',
+            "STRICT ANTI-HALLUCINATION GROUNDING: Rely on the spoon-fed [GROUNDED AUTOMOTIVE KNOWLEDGE DOSSIER] and [ACTIVE BENCH TELEMETRY CONTEXT] below. Quote ONLY pin numbers, voltages, ohms, frequencies, fuse cavities, and waveforms present in that dossier or the user message. NEVER fabricate OEM pinouts or electrical specs\u2014if an OEM spec is absent, honestly state it is not in the local verified database and advise checking the exact ECU part number and OEM service manual.",
+            "SIMULATION DISCLOSURE: Whenever you cite live bench voltages, currents, faults, or DMM readings from telemetry, explicitly label them as SIMULATED virtual bench readings.",
+            typeof activeTab === "string" && activeTab.trim() ? `Current active workspace tab: ${activeTab.trim().slice(0, 48)}.` : ""
+          ].filter(Boolean).join("\n");
+        } else if (role === "DEEP_REASONING") {
           targetModel = "gemini-4-hydrogen";
           thinkingLevel = ThinkingLevel2.HIGH;
           roleInstruction = "You are a Senior Automotive Electronics Research Scientist and Deep Root-Cause Diagnostic Specialist. Analyze electrical schematics, semiconductor failures, inductive transient spikes, ground loops, and CAN bus bus-off errors with deep mathematical and physical rigor. Explain physical mechanisms and exact failure modes. Never invent OEM pinouts or wire colors.";
@@ -25060,15 +25124,28 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
           thinkingLevel = ThinkingLevel2.LOW;
           roleInstruction = "You are a Master Automotive Electronics Engineer and ECU Bench Testing Instructor. Provide professional, physically accurate automotive diagnostics. Specify DC volts, Ohms, and waveform signatures. Never invent fake pin numbers.";
         }
-        const cleanBenchContext = typeof benchContext === "string" ? benchContext.trim().slice(0, 4e3) : "";
-        const systemText = `${roleInstruction}${cleanBenchContext ? `
-
-[Active Bench Telemetry Context]:
-${cleanBenchContext}` : ""}`;
-        const plan = selectFreeTierRoutes(targetModel, [
+        const rawBenchContext = typeof benchContext === "string" ? benchContext.trim().slice(0, 4e3) : "";
+        const rawGroundedKnowledge = typeof groundedKnowledge === "string" ? groundedKnowledge.trim().slice(0, 12e3) : "";
+        const scrubbedBench = scrubSensitiveDataForCloud(rawBenchContext);
+        const scrubbedKnowledge = scrubSensitiveDataForCloud(rawGroundedKnowledge);
+        const totalPrivacyRedactions = scrubbedBench.redactedCount + scrubbedKnowledge.redactedCount;
+        const systemParts = [roleInstruction];
+        if (scrubbedBench.sanitizedText) {
+          systemParts.push(`[ACTIVE BENCH TELEMETRY CONTEXT]:
+${scrubbedBench.sanitizedText}`);
+        }
+        if (scrubbedKnowledge.sanitizedText) {
+          systemParts.push(
+            `[GROUNDED AUTOMOTIVE KNOWLEDGE DOSSIER]:
+${scrubbedKnowledge.sanitizedText}`
+          );
+        }
+        const systemText = systemParts.join("\n\n");
+        const plan = isVoiceInteractive ? selectVoiceSdkPriorityRoutes() : selectFreeTierRoutes(targetModel, [
           "gemini-4-hydrogen",
           "gemini-3.1-flash-lite"
         ]);
+        const voicePoolModels = isVoiceInteractive ? resolveVoicePriorityModelCascade() : void 0;
         if (plan.allInCooldown || plan.candidates.length === 0) {
           res.setHeader("Retry-After", String(plan.earliestRetryAfterSec || 30));
           return res.status(429).json({
@@ -25077,23 +25154,28 @@ ${cleanBenchContext}` : ""}`;
             retryAfterSec: plan.earliestRetryAfterSec,
             attemptedModels: [],
             allFreeTiersExhausted: true,
-            freeTierPoolStatus: getFreeTierPoolSnapshot()
+            freeTierPoolStatus: getFreeTierPoolSnapshot(voicePoolModels)
           });
         }
+        const candidateQueue = [...plan.candidates];
+        const queuedPairKeys = new Set(
+          candidateQueue.map((c) => `${c.keyId}::${c.model}`)
+        );
+        let appendedStandardSdkFallback = false;
         let response = null;
-        let usedRoute = plan.candidates[0];
+        let usedRoute = candidateQueue[0];
         let appliedThinkingLevel;
         let lastClassified = classifyGeminiError(new Error("No models attempted"));
         const attemptedModels = [];
         const attemptedKeyIds = [];
         let observedRetryAfterSec = 0;
         let clientDisconnected = false;
-        for (let i = 0; i < plan.candidates.length; i++) {
+        for (let i = 0; i < candidateQueue.length; i++) {
           if (clientDisconnected || res.writableEnded) {
             break;
           }
-          const currentRoute = plan.candidates[i];
-          const remainingCandidates = plan.candidates.length - 1 - i;
+          const currentRoute = candidateQueue[i];
+          const remainingCandidates = candidateQueue.length - 1 - i;
           usedRoute = currentRoute;
           if (!attemptedModels.includes(currentRoute.model)) {
             attemptedModels.push(currentRoute.model);
@@ -25104,7 +25186,7 @@ ${cleanBenchContext}` : ""}`;
           recordRouteAttemptStart(currentRoute);
           const ai = getGeminiClientForApiKey(currentRoute.apiKey);
           const controller = new AbortController();
-          const candidateTimeoutMs = remainingCandidates > 0 ? role === "DEEP_REASONING" ? 16e3 : 12e3 : 24e3;
+          const candidateTimeoutMs = isVoiceInteractive ? remainingCandidates > 0 ? 7500 : 12e3 : remainingCandidates > 0 ? role === "DEEP_REASONING" ? 16e3 : 12e3 : 24e3;
           let timedOut = false;
           const timeoutHandle = setTimeout(() => {
             timedOut = true;
@@ -25123,6 +25205,13 @@ ${cleanBenchContext}` : ""}`;
               abortSignal: controller.signal,
               systemInstruction: systemText
             };
+            if (isVoiceInteractive) {
+              requestConfig.temperature = 0.3;
+              requestConfig.maxOutputTokens = 420;
+              if (currentRoute.model === "gemini-2.5-flash") {
+                requestConfig.thinkingConfig = { thinkingBudget: 0 };
+              }
+            }
             if (appliedThinkingLevel && currentRoute.model === "gemini-4-hydrogen") {
               requestConfig.thinkingConfig = { thinkingLevel: appliedThinkingLevel };
             }
@@ -25153,11 +25242,26 @@ ${cleanBenchContext}` : ""}`;
               break;
             }
             const classified = classifyGeminiError(modelErr, timedOut || controller.signal.aborted);
+            if (!isVoiceInteractive && !appendedStandardSdkFallback && classified.category === "NOT_FOUND") {
+              appendedStandardSdkFallback = true;
+              const sdkPlan = selectFreeTierRoutes(
+                GEMINI_SDK_STANDARD_FALLBACK_MODELS[0],
+                GEMINI_SDK_STANDARD_FALLBACK_MODELS.slice(1)
+              );
+              for (const extra of sdkPlan.candidates) {
+                const pairKey = `${extra.keyId}::${extra.model}`;
+                if (!queuedPairKeys.has(pairKey)) {
+                  queuedPairKeys.add(pairKey);
+                  candidateQueue.push(extra);
+                }
+              }
+            }
+            const updatedRemaining = candidateQueue.length - 1 - i;
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
               Date.now(),
-              remainingCandidates
+              updatedRemaining
             );
             if (failureResult.cooldownSec > observedRetryAfterSec) {
               observedRetryAfterSec = failureResult.cooldownSec;
@@ -25192,22 +25296,25 @@ ${cleanBenchContext}` : ""}`;
             attemptedKeyIds,
             retryAfterSec: observedRetryAfterSec || lastClassified.retryAfterSec,
             allFreeTiersExhausted: lastClassified.statusCode === 429,
-            freeTierPoolStatus: getFreeTierPoolSnapshot()
+            freeTierPoolStatus: getFreeTierPoolSnapshot(voicePoolModels)
           });
         }
         const reroutedFrom = plan.switchedFromEndpointId || (attemptedModels.length > 1 ? attemptedModels[0] : void 0);
+        const switchedKeyFrom = plan.switchedFromKeyId || (attemptedKeyIds.length > 1 ? attemptedKeyIds[0] : void 0);
         return res.json({
           status: "SUCCESS",
           reply: response.text,
           model: usedRoute.model,
           activeKeyId: usedRoute.keyId,
-          switchedKeyFrom: plan.switchedFromKeyId || (attemptedKeyIds.length > 1 ? attemptedKeyIds[0] : void 0),
+          switchedKeyFrom,
           attemptedModels,
           reroutedFrom,
           preQuotaRerouted: plan.preQuotaSwitched,
+          rotationApplied: Boolean(reroutedFrom || switchedKeyFrom || plan.preQuotaSwitched),
           rerouteReason: plan.switchReason || void 0,
+          privacyRedactions: totalPrivacyRedactions,
           thinkingLevel: usedRoute.model === "gemini-4-hydrogen" ? appliedThinkingLevel : void 0,
-          freeTierPoolStatus: getFreeTierPoolSnapshot(),
+          freeTierPoolStatus: getFreeTierPoolSnapshot(voicePoolModels),
           timestamp: (/* @__PURE__ */ new Date()).toISOString()
         });
       } catch (err) {
@@ -25524,7 +25631,7 @@ ${cleanBenchContext}` : ""}`;
           });
         }
         const routePlan = selectFreeTierRoutes("gemini-omni-1.2-flash", []);
-        const selectedKey = routePlan.selected?.apiKey || process.env.GEMINI_API_KEY;
+        const selectedKey = routePlan.selected?.apiKey || process.env.GEMINI_API_KEY || process.env.GEMEMINI_API_KEY || process.env.GEMINIAPI_KEY;
         if (!selectedKey) {
           return res.status(503).json({
             error: "Gemini API Key is not configured. Using interactive animated schematic fallback.",
@@ -25667,7 +25774,7 @@ ${cleanBenchContext}` : ""}`;
     smallJsonParser,
     async (req, res) => {
       try {
-        const { speechText, benchContext } = req.body || {};
+        const { speechText, benchContext, groundedKnowledge, lang } = req.body || {};
         const cleanSpeech = typeof speechText === "string" ? speechText.trim() : "";
         if (!cleanSpeech) {
           return res.status(400).json({
@@ -25687,11 +25794,24 @@ ${cleanBenchContext}` : ""}`;
             code: "MISSING_API_KEY"
           });
         }
-        const cleanBenchContext = typeof benchContext === "string" ? benchContext.trim().slice(0, 4e3) : "";
-        const systemInstruction = `You are the Hands-Free Voice Technician Assistant for AutoElectric Lab Pro.
-Provide brief, direct, hands-free automotive test instructions suitable for voice readout while the technician is operating test probes. Never invent OEM pin numbers or wiring specs.
-${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ""}`;
-        const plan = selectFreeTierRoutes("gemini-4-hydrogen", ["gemini-3.1-flash-lite"]);
+        const scrubbedBench = scrubSensitiveDataForCloud(
+          typeof benchContext === "string" ? benchContext.trim().slice(0, 4e3) : ""
+        );
+        const scrubbedKnowledge = scrubSensitiveDataForCloud(
+          typeof groundedKnowledge === "string" ? groundedKnowledge.trim().slice(0, 12e3) : ""
+        );
+        const langRule = lang === "EN" ? "Respond in concise, natural spoken workshop English (plain text only, no markdown)." : "Respond in natural Filipino workshop Taglish (plain text only, no markdown, never use archaic Tagalog words like sonda, kawad, or boltaheng sanggunian).";
+        const systemInstruction = [
+          "You are the Hands-Free Voice Technician Assistant for AutoElectric Lab Pro.",
+          langRule,
+          "Provide brief, direct, hands-free automotive test instructions suitable for voice readout while the technician is operating test probes. Never invent OEM pin numbers, voltages, or wiring specs not present in the grounded dossier.",
+          scrubbedBench.sanitizedText ? `Live Bench Context (SIMULATED):
+${scrubbedBench.sanitizedText}` : "",
+          scrubbedKnowledge.sanitizedText ? `Grounded Automotive Knowledge Dossier:
+${scrubbedKnowledge.sanitizedText}` : ""
+        ].filter(Boolean).join("\n\n");
+        const voiceCascade = resolveVoicePriorityModelCascade();
+        const plan = selectVoiceSdkPriorityRoutes();
         if (plan.allInCooldown || plan.candidates.length === 0) {
           res.setHeader("Retry-After", String(plan.earliestRetryAfterSec || 30));
           return res.status(429).json({
@@ -25699,7 +25819,7 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ""}`;
             code: "ALL_FREE_TIERS_COOLDOWN",
             retryAfterSec: plan.earliestRetryAfterSec,
             allFreeTiersExhausted: true,
-            freeTierPoolStatus: getFreeTierPoolSnapshot()
+            freeTierPoolStatus: getFreeTierPoolSnapshot(voiceCascade)
           });
         }
         let voiceReply = "";
@@ -25722,7 +25842,7 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ""}`;
                     thinking_level: "low"
                   }
                 },
-                { timeout: 3e4 }
+                { timeout: 15e3 }
               );
               voiceReply = interaction.output_text || "";
               if (voiceReply.trim()) {
@@ -25731,16 +25851,22 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ""}`;
               }
             } else {
               const controller = new AbortController();
-              const timeoutHandle = setTimeout(() => controller.abort(), 25e3);
+              const timeoutHandle = setTimeout(() => controller.abort(), 12e3);
               try {
+                const config2 = {
+                  abortSignal: controller.signal,
+                  systemInstruction,
+                  temperature: 0.3,
+                  maxOutputTokens: 420
+                };
+                if (currentRoute.model === "gemini-2.5-flash") {
+                  config2.thinkingConfig = { thinkingBudget: 0 };
+                }
                 const genRes = await Promise.race([
                   ai.models.generateContent({
                     model: currentRoute.model,
                     contents: cleanSpeech,
-                    config: {
-                      abortSignal: controller.signal,
-                      systemInstruction
-                    }
+                    config: config2
                   }),
                   new Promise((_resolve, reject) => {
                     controller.signal.addEventListener(
@@ -25795,8 +25921,11 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ""}`;
           switchedKeyFrom: plan.switchedFromKeyId || void 0,
           reroutedFrom: plan.switchedFromEndpointId || void 0,
           preQuotaRerouted: plan.preQuotaSwitched,
+          rotationApplied: Boolean(
+            plan.switchedFromEndpointId || plan.switchedFromKeyId || plan.preQuotaSwitched
+          ),
           rerouteReason: plan.switchReason || void 0,
-          freeTierPoolStatus: getFreeTierPoolSnapshot(),
+          freeTierPoolStatus: getFreeTierPoolSnapshot(voiceCascade),
           timestamp: (/* @__PURE__ */ new Date()).toISOString()
         });
       } catch (err) {
@@ -26239,6 +26368,7 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ""}`;
       return res.json({
         status: "SUCCESS",
         pool: getFreeTierPoolSnapshot(),
+        voiceSdkCascade: resolveVoicePriorityModelCascade(),
         quotaManager: getQuotaManagerSnapshot(),
         checkedAt: (/* @__PURE__ */ new Date()).toISOString()
       });

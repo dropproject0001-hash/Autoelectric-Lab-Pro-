@@ -5,6 +5,8 @@
 
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { ClassifiedUpstreamError } from './geminiErrorClassifier';
+import { isProhibitedPaidModel } from './geminiFreeTierGateway';
+import { resolveGeminiModelName } from './imageAnalysisNormalizer';
 import {
   buildDefaultGeminiEndpointsFromEnv,
   loadConfiguredGeminiKeysFromEnv,
@@ -13,6 +15,25 @@ import {
   type QuotaCandidateRoute,
   type QuotaManagerSnapshot,
 } from './quotaManager';
+
+/**
+ * Free-tier Gemini API Key SDK model priority cascade for Interactive Voice Coaching.
+ * Always prioritizes official free-tier `@google/genai` SDK models first, then rotates
+ * seamlessly across fallback Flash-Lite and ADK/AI-Studio free-tier tiers as quota is consumed.
+ */
+export const GEMINI_SDK_VOICE_PRIORITY_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+] as const;
+
+export const GEMINI_SDK_STANDARD_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+] as const;
 
 export interface FreeTierModelConfig {
   model: string;
@@ -52,7 +73,11 @@ function parseCooldownMs(): number {
 function getEnvFingerprint(): string {
   const keyParts = [
     process.env.GEMINI_API_KEY || '',
+    process.env.GEMEMINI_API_KEY || '',
+    process.env.GEMINIAPI_KEY || '',
     process.env.GEMINI_API_KEYS || '',
+    process.env.GEMINI_VOICE_MODEL || '',
+    process.env.GEMINI_SDK_PRIMARY_MODEL || '',
     process.env.GEMINI_HYDROGEN_RPM_SOFT_LIMIT || '',
     process.env.GEMINI_FLASH_LITE_RPM_SOFT_LIMIT || '',
     process.env.GEMINI_KEY_RPM_LIMIT || '',
@@ -117,6 +142,50 @@ export function selectFreeTierRoutes(
   nowMs: number = Date.now()
 ): QuotaAcquisitionPlan {
   return getSharedGeminiQuotaManager().acquirePlan(preferredModel, fallbackModels, nowMs);
+}
+
+/**
+ * Resolves the ordered free-tier Gemini API Key SDK model cascade for Voice Interactive mode.
+ * Always prioritizes official free-tier `@google/genai` SDK models first, honors optional
+ * free-tier env override (`GEMINI_VOICE_MODEL` / `GEMINI_SDK_PRIMARY_MODEL`), permanently
+ * blocks paid/non-free models, and retains full multi-tier rotation fallbacks.
+ */
+export function resolveVoicePriorityModelCascade(
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  const ordered: string[] = [];
+  const rawOverride = env.GEMINI_VOICE_MODEL?.trim() || env.GEMINI_SDK_PRIMARY_MODEL?.trim();
+  if (rawOverride) {
+    const resolved = resolveGeminiModelName(rawOverride, '');
+    if (resolved && !isProhibitedPaidModel(resolved)) {
+      ordered.push(resolved);
+    }
+  }
+  for (const model of GEMINI_SDK_VOICE_PRIORITY_MODELS) {
+    if (!ordered.includes(model) && !isProhibitedPaidModel(model)) {
+      ordered.push(model);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Selects ordered `(key, model)` candidates for Voice Interactive SDK-First priority:
+ * 1. Always selects the primary Gemini API Key SDK model first (`gemini-2.5-flash` or env override).
+ * 2. Rotates proactively before quota saturation and reactively across fallback keys & free-tier
+ *    models (`gemini-2.5-flash-lite` -> `gemini-3.5-flash-lite` -> `gemini-4-hydrogen` -> `gemini-3.1-flash-lite`).
+ */
+export function selectVoiceSdkPriorityRoutes(
+  nowMs: number = Date.now(),
+  env: NodeJS.ProcessEnv = process.env
+): QuotaAcquisitionPlan {
+  const cascade = resolveVoicePriorityModelCascade(env);
+  const [primary, ...fallbacks] = cascade;
+  return getSharedGeminiQuotaManager().acquirePlan(
+    primary || 'gemini-2.5-flash',
+    fallbacks,
+    nowMs
+  );
 }
 
 export function recordRouteAttemptStart(

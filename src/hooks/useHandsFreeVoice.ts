@@ -33,9 +33,13 @@ import {
   type VoiceInteractionCacheStats,
 } from '../services/ai/voiceInteractionCache';
 import type { VoiceModalAction } from '../services/ai/systemVoiceKnowledgeBase';
-import { queryAiDiagnosticRouter } from '../services/ai/aiRouter';
-import { runUnifiedAiOrchestrator } from '../services/ai/unifiedAiOrchestrator';
-import { formatOrchestratorResponseForVoice } from '../services/ai/localKnowledgeAdoptionEngine';
+import {
+  executeVoiceInteractiveTurnWithPriority,
+  loadVoiceAiPriorityMode,
+  persistVoiceAiPriorityMode,
+  type VoiceAiPriorityMode,
+  type VoiceEngineExecutionSource,
+} from '../services/ai/voiceGeminiGroundedContext';
 import { microphoneManager } from '../services/ai/microphoneManager';
 import { offlineVoiceAssistant } from '../services/offlineVoiceService';
 import {
@@ -194,6 +198,12 @@ export function useHandsFreeVoice(params: {
     getVoiceInteractionCacheStats()
   );
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [voicePriorityMode, setVoicePriorityModeState] = useState<VoiceAiPriorityMode>(() =>
+    loadVoiceAiPriorityMode()
+  );
+  const [lastEngineSource, setLastEngineSource] =
+    useState<VoiceEngineExecutionSource | null>(null);
+  const [lastRotationNotice, setLastRotationNotice] = useState<string | null>(null);
 
   const isHandsFreeRef = useRef(false);
   const isSpeakingRef = useRef(false);
@@ -202,6 +212,7 @@ export function useHandsFreeVoice(params: {
   const ttsWatchdogRef = useRef<number | null>(null);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const cachedKnowledgeRef = useRef<VerifiedKnowledgeRecord[]>([]);
+  const activeAiAbortRef = useRef<AbortController | null>(null);
 
   const memoryRef = useRef(memory);
   const telemetryRef = useRef(telemetry);
@@ -209,6 +220,7 @@ export function useHandsFreeVoice(params: {
   const langRef = useRef(lang);
   const pinsRef = useRef(pins);
   const nodeVoltagesRef = useRef(nodeVoltages);
+  const voicePriorityModeRef = useRef(voicePriorityMode);
   const onNavigateTabRef = useRef(onNavigateTab);
   const onOpenModalRef = useRef(onOpenModal);
   const onBenchVoiceActionRef = useRef(onBenchVoiceAction);
@@ -226,10 +238,28 @@ export function useHandsFreeVoice(params: {
   langRef.current = lang;
   pinsRef.current = pins;
   nodeVoltagesRef.current = nodeVoltages;
+  voicePriorityModeRef.current = voicePriorityMode;
   onNavigateTabRef.current = onNavigateTab;
   onOpenModalRef.current = onOpenModal;
   onBenchVoiceActionRef.current = onBenchVoiceAction;
   lastTurnRef.current = lastTurn;
+
+  const setVoicePriorityMode = useCallback((mode: VoiceAiPriorityMode) => {
+    voicePriorityModeRef.current = mode;
+    setVoicePriorityModeState(mode);
+    persistVoiceAiPriorityMode(mode);
+  }, []);
+
+  const abortActiveAiRequest = useCallback(() => {
+    if (activeAiAbortRef.current) {
+      try {
+        activeAiAbortRef.current.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      activeAiAbortRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     offlineVoiceAssistant.setSessionMemory(memory);
@@ -443,12 +473,15 @@ export function useHandsFreeVoice(params: {
     (rawTranscript: string, speakReply = true) => {
       const cleaned = rawTranscript.trim();
       if (!cleaned) return;
+      abortActiveAiRequest();
       const reqSeq = ++aiRequestSeqRef.current;
       setLastTranscript(cleaned);
       setInterimTranscript('');
       setStatus('CHINE_CHECK_SA_DB');
 
       const currentLang = langRef.current;
+      const currentPriorityMode = voicePriorityModeRef.current;
+      const isOfflineNow = typeof navigator !== 'undefined' ? !navigator.onLine : false;
 
       // 0. Direct 3D EMS Twin, Sound FX, Ignition, Sync Mode & Guided Tour Voice Commands
       const benchCommand = parseThreeDVoiceCommand(cleaned);
@@ -532,7 +565,10 @@ export function useHandsFreeVoice(params: {
       const classified = classifyVoiceIntent(cleaned, pinsRef.current);
       const isLiveBypass = isLiveTelemetryQuery(cleaned, classified.intent);
 
-      // Fast-path: serve cached general diagnostic / guide interactions from hydrated IndexedDB cache
+      // Fast-path: serve cached general diagnostic / guide interactions from hydrated IndexedDB cache.
+      // In GEMINI_SDK_FIRST mode while online, reuse cached VERIFIED_ONLINE_AI (Gemini SDK) hits
+      // to conserve free-tier quota, while allowing older offline-only LOCAL_VOICE_BRAIN entries to
+      // upgrade to fluent Gemini SDK responses.
       if (!isLiveBypass) {
         const cachedEntry = lookupVoiceInteractionMemorySync({
           query: cleaned,
@@ -541,7 +577,13 @@ export function useHandsFreeVoice(params: {
           intent: classified.intent,
         });
 
-        if (cachedEntry) {
+        const shouldServeCacheEntry =
+          Boolean(cachedEntry) &&
+          (currentPriorityMode === 'LOCAL_FIRST' ||
+            isOfflineNow ||
+            cachedEntry?.sourceOrigin === 'VERIFIED_ONLINE_AI');
+
+        if (cachedEntry && shouldServeCacheEntry) {
           const prevMem = memoryRef.current;
           const updatedMemory: VoiceSessionMemory = {
             ...prevMem,
@@ -615,244 +657,124 @@ export function useHandsFreeVoice(params: {
         cachedKnowledge: cachedKnowledgeRef.current,
       });
 
-      const needsAiIntelligence =
-        !result.navigationAction &&
+      // Execute voice-commanded tab/modal navigation immediately with zero network delay
+      if (result.navigationAction) {
+        lastLiveTurnSourceRef.current = null;
+        setLastEngineSource('LOCAL_VOICE_BRAIN');
+        setLastRotationNotice(null);
+        memoryRef.current = result.updatedMemory;
+        setMemory(result.updatedMemory);
+        setLastTurn(result);
+        setLastTurnCacheMeta({
+          servedFromCache: false,
+          cacheHitCount: 0,
+          bypassedForLiveTelemetry: false,
+        });
+        executeAction(result.navigationAction);
+        if (speakReply) {
+          speakWithEchoShield(result.spokenText);
+        } else {
+          setStatus(isHandsFreeRef.current ? 'NAKIKINIG' : 'STANDBY');
+        }
+        return;
+      }
+
+      const shouldUseGeminiFirstAsync =
+        currentPriorityMode === 'GEMINI_SDK_FIRST' && !isOfflineNow && cleaned.length >= 3;
+      const needsLocalAiEscalation =
         cleaned.length >= 6 &&
         (result.usedClarificationFallback || result.confidence < 0.72);
 
-      if (needsAiIntelligence) {
-        const partialTel = telemetryRef.current;
-        const fullTelemetry: BenchTelemetry = {
-          vehicleLabel: partialTel?.vehicleLabel ?? 'Universal 4-Cyl EFI',
-          ecuProfileLabel: partialTel?.ecuProfileLabel ?? 'Universal 16-Pin EFI ECU',
-          psuEnabled: Boolean(partialTel?.psuEnabled),
-          psuVoltageSetting: Number(partialTel?.psuVoltageSetting ?? 12.6),
-          psuCurrentLimitAmps: Number(partialTel?.psuCurrentLimitAmps ?? 5),
-          psuCurrentDrawAmps: Number(partialTel?.psuCurrentDrawAmps ?? 0),
-          isOcpTripped: Boolean(partialTel?.isOcpTripped),
-          activeDtcs: partialTel?.activeDtcs ?? [],
-          activeFaults: partialTel?.activeFaults ?? [],
-          selectedPin: partialTel?.selectedPin,
-          dmm: partialTel?.dmm ?? {
-            isPowered: true,
-            mode: 'V_DC',
-            displayReading: '0.00',
-            unit: 'V',
-            redProbeLabel: 'Unattached',
-            blackProbeLabel: 'GND',
-          },
-          multimeterToleranceHook: partialTel?.multimeterToleranceHook,
-          pcbOverlayHook: partialTel?.pcbOverlayHook,
-        };
+      if (shouldUseGeminiFirstAsync || needsLocalAiEscalation) {
+        const controller = new AbortController();
+        activeAiAbortRef.current = controller;
 
-        void runUnifiedAiOrchestrator({
+        void executeVoiceInteractiveTurnWithPriority({
           query: cleaned,
           lang: currentLang,
-          allowLocalLlm: true,
-          includeUnverifiedDb: true,
-          isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
-          simulationContext: {
-            ecuName: fullTelemetry.ecuProfileLabel,
-            selectedComponent: fullTelemetry.selectedPin?.label,
-            injectedFaults: fullTelemetry.activeFaults.map(
-              (f) => `${f.pinId}:${f.faultType} (${f.description})`
-            ),
-            activeDtcs: fullTelemetry.activeDtcs.map(
-              (d) => `${d.code} (${d.description})`
-            ),
-            dmmReadingSummary: `${fullTelemetry.dmm.mode}: ${fullTelemetry.dmm.displayReading} ${fullTelemetry.dmm.unit}`,
-            psuSummary: `${fullTelemetry.psuEnabled ? 'ON' : 'OFF'} ${fullTelemetry.psuVoltageSetting}V / ${fullTelemetry.psuCurrentDrawAmps}A`,
-            telemetry: fullTelemetry,
-          },
+          activeTab: activeTabRef.current,
+          memory: memoryRef.current,
+          baselineTurn: result,
+          priorityMode: currentPriorityMode,
+          isOffline: isOfflineNow,
+          telemetry: telemetryRef.current,
+          pins: pinsRef.current,
+          nodeVoltages: nodeVoltagesRef.current,
+          cachedKnowledge: cachedKnowledgeRef.current,
+          signal: controller.signal,
         })
-          .then(async (orchRes) => {
+          .then((outcome) => {
             if (reqSeq !== aiRequestSeqRef.current) return;
-
-            // If Unified Orchestrator (Multi-Store Local DB + Local WebGPU LLM) found grounded evidence,
-            // deliver it immediately without any cloud round-trip!
-            if (!orchRes.hasEvidenceGap) {
-              const prevMem = memoryRef.current;
-              const formatted = formatOrchestratorResponseForVoice({
-                answer: orchRes.answer,
-                evidenceLevel: orchRes.evidenceLevel,
-                executionMode: orchRes.executionMode,
-                sources: orchRes.sources,
-                hasEvidenceGap: orchRes.hasEvidenceGap,
-                lang: currentLang,
-                hasSimulationContext:
-                  (fullTelemetry.activeFaults?.length || 0) > 0 ||
-                  (fullTelemetry.activeDtcs?.length || 0) > 0,
-              });
-
-              const updatedMemory: VoiceSessionMemory = {
-                ...prevMem,
-                lastIntent: 'DTC_OR_COMPONENT_LOOKUP',
-                lastFiveResponses: [...prevMem.lastFiveResponses.slice(-4), formatted.spokenText],
-                activeTab: activeTabRef.current,
-                lang: currentLang,
-              };
-
-              const voiceConfidence =
-                orchRes.evidenceLevel === 'VERIFIED_OEM'
-                  ? 0.96
-                  : orchRes.evidenceLevel === 'TECHNICIAN_CONFIRMED'
-                    ? 0.9
-                    : 0.82;
-
-              const orchTurn: VoiceCoachTurnResult = {
-                intent: 'DTC_OR_COMPONENT_LOOKUP',
-                confidence: voiceConfidence,
-                spokenText: formatted.spokenText,
-                displayText: formatted.displayText,
-                whyTip: formatted.whyTip,
-                nextStepIndex: prevMem.currentStepIndex,
-                matchedSource: formatted.matchedSource,
-                usedClarificationFallback: false,
-                updatedMemory,
-                navigationAction: null,
-                suggestedAction: null,
-                detailsBullets: formatted.detailsBullets,
-                followUpChips: formatted.followUpChips,
-              };
-
-              lastLiveTurnSourceRef.current = isLiveBypass
-                ? { transcript: cleaned, intent: orchTurn.intent }
-                : null;
-              memoryRef.current = updatedMemory;
-              setMemory(updatedMemory);
-              setLastTurn(orchTurn);
-              setLastTurnCacheMeta({
-                servedFromCache: false,
-                cacheHitCount: 0,
-                bypassedForLiveTelemetry: isLiveBypass,
-              });
-
-              if (!isLiveBypass && voiceConfidence >= VOICE_CACHE_MIN_CONFIDENCE) {
-                void saveVoiceInteractionCache({
-                  channel: 'VOICE_COACH',
-                  lang: currentLang,
-                  query: cleaned,
-                  intent: 'DTC_OR_COMPONENT_LOOKUP',
-                  spokenText: orchTurn.spokenText,
-                  displayText: orchTurn.displayText,
-                  whyTip: orchTurn.whyTip,
-                  matchedSource: orchTurn.matchedSource,
-                  detailsBullets: orchTurn.detailsBullets,
-                  followUpChips: orchTurn.followUpChips,
-                  suggestedAction: null,
-                  sourceOrigin: 'LOCAL_VOICE_BRAIN',
-                  confidence: voiceConfidence,
-                }).catch(() => {});
-              }
-
-              if (speakReply) {
-                speakWithEchoShield(orchTurn.spokenText);
-              } else {
-                setStatus(isHandsFreeRef.current ? 'NAKIKINIG' : 'STANDBY');
-              }
-              return;
+            if (activeAiAbortRef.current === controller) {
+              activeAiAbortRef.current = null;
             }
+            const resolvedTurn = outcome.turn;
+            const bypassedLive =
+              isLiveBypass || isLiveTelemetryQuery(cleaned, resolvedTurn.intent);
 
-            // Fallback to diagnostic router only if local multi-store DB reported an evidence gap
-            const aiResult = await queryAiDiagnosticRouter({
-              query: cleaned,
-              lang: currentLang,
-              telemetry: fullTelemetry,
-              timeoutMs: 9500,
-            });
-            if (reqSeq !== aiRequestSeqRef.current) return;
-            const prevMem = memoryRef.current;
-            const rootCard = aiResult.cards.find((c) => c.stepNumber === 2);
-            const verifyCard = aiResult.cards.find((c) => c.stepNumber === 3);
-            const safetyCard = aiResult.cards.find((c) => c.stepNumber === 1);
-
-            const cleanDisplay = (aiResult.conversationalSummary || result.displayText).trim();
-            const spokenClean = cleanDisplay
-              .replace(/[*#`_]+/g, '')
-              .replace(/\s+/g, ' ')
-              .slice(0, 360);
-            const bullets = [rootCard?.body, verifyCard?.body]
-              .map((b) => (b || '').trim())
-              .filter(Boolean);
-
-            const updatedMemory: VoiceSessionMemory = {
-              ...prevMem,
-              lastIntent: 'DTC_OR_COMPONENT_LOOKUP',
-              lastFiveResponses: [...prevMem.lastFiveResponses.slice(-4), spokenClean],
-              activeTab: activeTabRef.current,
-              lang: currentLang,
-            };
-
-            const aiTurn: VoiceCoachTurnResult = {
-              intent: 'DTC_OR_COMPONENT_LOOKUP',
-              confidence: aiResult.confidence,
-              spokenText: spokenClean,
-              displayText: cleanDisplay,
-              whyTip: safetyCard?.body || result.whyTip,
-              nextStepIndex: prevMem.currentStepIndex,
-              matchedSource: `${aiResult.tierLabel} Intelligent Voice Guide`,
-              usedClarificationFallback: false,
-              updatedMemory,
-              navigationAction: null,
-              suggestedAction: null,
-              detailsBullets: bullets.length > 0 ? bullets : undefined,
-              followUpChips:
-                currentLang === 'EN'
-                  ? [
-                      'What is the bench status?',
-                      'Start guided tour',
-                      'Show engine block',
-                      'Focus power & relays',
-                    ]
-                  : [
-                      'Ano reading ngayon?',
-                      'Simulan ang guided tour',
-                      'Ipakita ang engine block',
-                      'Tingnan ang power at relays',
-                    ],
-            };
-
-            lastLiveTurnSourceRef.current = isLiveBypass
-              ? { transcript: cleaned, intent: aiTurn.intent }
+            lastLiveTurnSourceRef.current = isLiveTelemetryTurnIntent(
+              resolvedTurn.intent,
+              cleaned
+            )
+              ? { transcript: cleaned, intent: resolvedTurn.intent }
               : null;
-            memoryRef.current = updatedMemory;
-            setMemory(updatedMemory);
-            setLastTurn(aiTurn);
+
+            memoryRef.current = resolvedTurn.updatedMemory;
+            setMemory(resolvedTurn.updatedMemory);
+            setLastTurn(resolvedTurn);
+            setLastEngineSource(outcome.engineSource);
+            setLastRotationNotice(
+              outcome.fallbackReason ||
+                (outcome.rotationApplied && outcome.modelUsed
+                  ? `Rotated to ${outcome.modelUsed}`
+                  : null)
+            );
             setLastTurnCacheMeta({
-              servedFromCache: Boolean(aiResult.servedFromInteractionCache),
-              cacheHitCount: aiResult.cacheHitCount ?? 0,
-              bypassedForLiveTelemetry: isLiveBypass,
+              servedFromCache: false,
+              cacheHitCount: 0,
+              bypassedForLiveTelemetry: bypassedLive,
             });
 
-            if (!isLiveBypass && aiResult.confidence >= VOICE_CACHE_MIN_CONFIDENCE) {
+            if (
+              !bypassedLive &&
+              !resolvedTurn.usedClarificationFallback &&
+              resolvedTurn.confidence >= VOICE_CACHE_MIN_CONFIDENCE
+            ) {
               void saveVoiceInteractionCache({
                 channel: 'VOICE_COACH',
                 lang: currentLang,
                 query: cleaned,
-                intent: 'DTC_OR_COMPONENT_LOOKUP',
-                spokenText: aiTurn.spokenText,
-                displayText: aiTurn.displayText,
-                whyTip: aiTurn.whyTip,
-                matchedSource: aiTurn.matchedSource,
-                detailsBullets: aiTurn.detailsBullets,
-                followUpChips: aiTurn.followUpChips,
-                suggestedAction: null,
-                sourceOrigin: 'VERIFIED_ONLINE_AI',
-                confidence: aiResult.confidence,
+                intent: resolvedTurn.intent,
+                spokenText: resolvedTurn.spokenText,
+                displayText: resolvedTurn.displayText,
+                whyTip: resolvedTurn.whyTip,
+                matchedSource: resolvedTurn.matchedSource,
+                detailsBullets: resolvedTurn.detailsBullets,
+                followUpChips: resolvedTurn.followUpChips,
+                suggestedAction: resolvedTurn.suggestedAction ?? null,
+                sourceOrigin: outcome.shouldCacheAsOnlineAi
+                  ? 'VERIFIED_ONLINE_AI'
+                  : 'LOCAL_VOICE_BRAIN',
+                confidence: resolvedTurn.confidence,
               }).catch(() => {});
             }
 
             if (speakReply) {
-              speakWithEchoShield(aiTurn.spokenText);
+              speakWithEchoShield(resolvedTurn.spokenText);
             } else {
               setStatus(isHandsFreeRef.current ? 'NAKIKINIG' : 'STANDBY');
             }
           })
           .catch(() => {
             if (reqSeq !== aiRequestSeqRef.current) return;
+            if (activeAiAbortRef.current === controller) {
+              activeAiAbortRef.current = null;
+            }
             lastLiveTurnSourceRef.current = isLiveTelemetryTurnIntent(result.intent, cleaned)
               ? { transcript: cleaned, intent: result.intent }
               : null;
+            setLastEngineSource('LOCAL_VOICE_BRAIN');
+            setLastRotationNotice(null);
             memoryRef.current = result.updatedMemory;
             setMemory(result.updatedMemory);
             setLastTurn(result);
@@ -868,6 +790,8 @@ export function useHandsFreeVoice(params: {
       lastLiveTurnSourceRef.current = isLiveTelemetryTurnIntent(result.intent, cleaned)
         ? { transcript: cleaned, intent: result.intent }
         : null;
+      setLastEngineSource('LOCAL_VOICE_BRAIN');
+      setLastRotationNotice(null);
       memoryRef.current = result.updatedMemory;
       setMemory(result.updatedMemory);
       setLastTurn(result);
@@ -901,18 +825,13 @@ export function useHandsFreeVoice(params: {
         }).catch(() => {});
       }
 
-      // Execute voice-commanded tab/modal navigation immediately
-      if (result.navigationAction) {
-        executeAction(result.navigationAction);
-      }
-
       if (speakReply) {
         speakWithEchoShield(result.spokenText);
       } else {
         setStatus(isHandsFreeRef.current ? 'NAKIKINIG' : 'STANDBY');
       }
     },
-    [executeAction, speakWithEchoShield]
+    [abortActiveAiRequest, executeAction, speakWithEchoShield]
   );
 
   const replayHistoryEntry = useCallback(
@@ -1104,21 +1023,23 @@ export function useHandsFreeVoice(params: {
     isHandsFreeRef.current = false;
     setIsHandsFreeActive(false);
     setInterimTranscript('');
+    abortActiveAiRequest();
     stopRecognitionStrict();
     cancelSpeechStrict();
     setStatus('STANDBY');
-  }, [cancelSpeechStrict, stopRecognitionStrict]);
+  }, [abortActiveAiRequest, cancelSpeechStrict, stopRecognitionStrict]);
 
   /**
    * Instant Barge-In: immediately cancels AI speech mid-sentence and opens mic.
    */
   const bargeInInterrupt = useCallback(() => {
+    abortActiveAiRequest();
     cancelSpeechStrict();
     isHandsFreeRef.current = true;
     setIsHandsFreeActive(true);
     playReadyChime();
     startListeningLoop();
-  }, [cancelSpeechStrict, startListeningLoop]);
+  }, [abortActiveAiRequest, cancelSpeechStrict, startListeningLoop]);
 
   const telemetryReconcileKey = useMemo(() => {
     const nvKey = nodeVoltages
@@ -1205,10 +1126,11 @@ export function useHandsFreeVoice(params: {
   useEffect(() => {
     return () => {
       isHandsFreeRef.current = false;
+      abortActiveAiRequest();
       stopRecognitionStrict();
       cancelSpeechStrict();
     };
-  }, [cancelSpeechStrict, stopRecognitionStrict]);
+  }, [abortActiveAiRequest, cancelSpeechStrict, stopRecognitionStrict]);
 
   return {
     isHandsFreeActive,
@@ -1221,6 +1143,10 @@ export function useHandsFreeVoice(params: {
     recentHistory,
     cacheStats,
     errorNotice,
+    voicePriorityMode,
+    setVoicePriorityMode,
+    lastEngineSource,
+    lastRotationNotice,
     startHandsFree,
     stopHandsFree,
     bargeInInterrupt,

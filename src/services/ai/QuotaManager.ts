@@ -82,6 +82,12 @@ function sanitizeEnvForQuotaLoader(
   if (isPlaceholderSecret(cleaned.GEMINI_API_KEY)) {
     delete cleaned.GEMINI_API_KEY;
   }
+  if (isPlaceholderSecret(cleaned.GEMEMINI_API_KEY)) {
+    delete cleaned.GEMEMINI_API_KEY;
+  }
+  if (isPlaceholderSecret(cleaned.GEMINIAPI_KEY)) {
+    delete cleaned.GEMINIAPI_KEY;
+  }
   for (let i = 1; i <= 10; i += 1) {
     const varName = `GEMINI_API_KEY_${i}`;
     if (isPlaceholderSecret(cleaned[varName])) {

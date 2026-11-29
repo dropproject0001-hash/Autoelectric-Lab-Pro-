@@ -100,6 +100,7 @@ const DEFAULT_FREE_TIER_CANDIDATES: ReadonlyArray<{
 }> = [
   { modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash (Free Tier)', rpmLimit: 10, rpdLimit: 250 },
   { modelId: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash-Lite (Free Tier)', rpmLimit: 15, rpdLimit: 500 },
+  { modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite (Free Tier)', rpmLimit: 15, rpdLimit: 500 },
   { modelId: 'gemini-2.0-flash', displayName: 'Gemini 2.0 Flash (Free Tier)', rpmLimit: 10, rpdLimit: 250 },
   { modelId: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen (Free Tier)', rpmLimit: 8, rpdLimit: 200 },
   { modelId: 'gemini-3.1-flash-lite', displayName: 'Gemini 3.1 Flash-Lite (Free Tier)', rpmLimit: 12, rpdLimit: 400 },
@@ -200,7 +201,10 @@ function pruneUsageWindows(nowMs: number): void {
  * Single primary server-side Gemini API key (never pools extra keys/projects for extra quota).
  */
 export function getSinglePrimaryGeminiApiKey(env: NodeJS.ProcessEnv = process.env): string | null {
-  const raw = env.GEMINI_API_KEY?.trim();
+  const raw =
+    env.GEMINI_API_KEY?.trim() ||
+    env.GEMEMINI_API_KEY?.trim() ||
+    env.GEMINIAPI_KEY?.trim();
   if (!raw || raw.length < 12 || /YOUR_|MY_GEMINI|PLACEHOLDER/i.test(raw)) {
     return null;
   }

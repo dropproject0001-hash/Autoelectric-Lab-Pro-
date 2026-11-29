@@ -197,14 +197,17 @@ export function computeSoftLimit(hardLimit: number, ratio: number): number {
 
 /**
  * Loads one or more Gemini API keys from server environment variables
- * (GEMINI_API_KEY, GEMINI_API_KEY_1..GEMINI_API_KEY_10, GEMINI_API_KEYS).
+ * (GEMINI_API_KEY, fallback GEMEMINI_API_KEY, GEMINI_API_KEY_1..GEMINI_API_KEY_10, GEMINI_API_KEYS).
  * Never logs or exposes raw secret values.
  */
 export function loadConfiguredGeminiKeysFromEnv(
   env: NodeJS.ProcessEnv = process.env
 ): QuotaApiKeyConfig[] {
   const rawEntries: Array<{ key: string; label: string }> = [];
-  const primary = env.GEMINI_API_KEY?.trim();
+  const primary =
+    env.GEMINI_API_KEY?.trim() ||
+    env.GEMEMINI_API_KEY?.trim() ||
+    env.GEMINIAPI_KEY?.trim();
   if (primary) {
     rawEntries.push({ key: primary, label: 'Primary Key' });
   }
@@ -431,12 +434,18 @@ export class QuotaManager {
   private getEndpointConfig(endpointId: string): QuotaEndpointTierConfig {
     const found = this.endpoints.find((e) => e.id === endpointId || e.model === endpointId);
     if (found) return found;
+    const dynamicRpmLimit =
+      endpointId === 'gemini-2.5-flash-lite' || endpointId === 'gemini-3.5-flash-lite'
+        ? 15
+        : endpointId === 'gemini-2.5-flash' || endpointId === 'gemini-3.5-flash'
+          ? 10
+          : 10;
     return {
       id: endpointId,
       model: endpointId,
-      endpoint: endpointId,
+      endpoint: `generativelanguage.googleapis.com/v1beta/models/${endpointId}`,
       provider: 'gemini',
-      rpmLimit: 10,
+      rpmLimit: dynamicRpmLimit,
       priority: 99,
     };
   }

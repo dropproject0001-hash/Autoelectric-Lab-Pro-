@@ -30,6 +30,7 @@ import {
 } from '../db/users.ts';
 import { classifyGeminiError } from './services/geminiErrorClassifier';
 import {
+  GEMINI_SDK_STANDARD_FALLBACK_MODELS,
   getFreeTierPoolSnapshot,
   getGeminiClientForApiKey,
   getQuotaManagerSnapshot,
@@ -38,8 +39,11 @@ import {
   recordRouteFailure,
   recordRouteSuccess,
   resolveAdjustedThinkingLevel,
+  resolveVoicePriorityModelCascade,
   selectFreeTierRoutes,
+  selectVoiceSdkPriorityRoutes,
 } from './services/geminiFreeTierRouter';
+import { scrubSensitiveDataForCloud } from '../services/ai/privacyFilter';
 import {
   executeFreeTierGatewayPrompt,
   getGatewayAuditLog,
@@ -1481,7 +1485,7 @@ Execute Google Search Grounding to retrieve ${
   );
 
   // ==========================================================================
-  // GEMINI MULTI-TURN CHATBOT (Roles: Carbon, Argon, Hydrogen, Flash-Lite)
+  // GEMINI MULTI-TURN CHATBOT (Roles: Voice Interactive SDK-First, Carbon, Argon, Hydrogen, Flash-Lite)
   // ==========================================================================
   app.post(
     '/api/autoelectric/gemini-chat',
@@ -1491,7 +1495,7 @@ Execute Google Search Grounding to retrieve ${
     smallJsonParser,
     async (req: AuthenticatedRequest, res) => {
       try {
-        const { messages, role, benchContext } = req.body || {};
+        const { messages, role, benchContext, groundedKnowledge, lang, activeTab } = req.body || {};
         if (!Array.isArray(messages) || messages.length === 0) {
           return res.status(400).json({
             error: 'Messages array is required.',
@@ -1521,13 +1525,48 @@ Execute Google Search Grounding to retrieve ${
           });
         }
 
-        // Role-based routing using verified free-tier Gemini 4 Hydrogen (with ThinkingLevel) & Flash-Lite
+        const isVoiceInteractive = role === 'VOICE_INTERACTIVE';
+        const resolvedLang = lang === 'EN' ? 'EN' : 'TL';
+
+        // Role-based routing: VOICE_INTERACTIVE always prioritizes Gemini API Key SDK models first
+        // with full multi-key & multi-model quota rotation; diagnostic roles preserve ADK/AI-Studio cascade
+        // with automatic SDK fallback if alias models return 404.
         let targetModel = 'gemini-4-hydrogen';
         let thinkingLevel: ThinkingLevel | undefined;
         let roleInstruction =
           'You are a Master Automotive Electronics Engineer and ECU Bench Specialist.';
 
-        if (role === 'DEEP_REASONING') {
+        if (isVoiceInteractive) {
+          const voiceCascade = resolveVoicePriorityModelCascade();
+          targetModel = voiceCascade[0] || 'gemini-2.5-flash';
+          roleInstruction =
+            resolvedLang === 'TL'
+              ? [
+                  'You are the Senior Hands-Free Automotive Electrical Voice Coach for AutoElectric Lab Pro.',
+                  'Speak in natural, warm, practical Filipino workshop Taglish (like a veteran master technician mentoring beside the bench).',
+                  'STRICT STYLE RULES: Write plain spoken text ONLY (no markdown asterisks, no hashtags, no backticks, no code fences). Keep answers concise, fluent, and directly actionable (2 to 4 crisp spoken sentences, optionally followed by up to 3 short plain lines starting with "- ").',
+                  'STRICT BANNED ARCHAIC TAGALOG: NEVER use "sonda", "boltaheng sanggunian", "talatuntunan", "pagpapatunay", "kawad", "kasangkapan", "daluyan", "kuryenteng dumadaloy", "tagapagkontrol", "panukat ng boltahe", "pagsisiyasat", or "pangangasiwa". Use real shop terms: red probe, black probe, 5V VREF, wire, ground, multimeter, ECU, voltage, resistance.',
+                  'STRICT ANTI-HALLUCINATION GROUNDING: Rely on the spoon-fed [GROUNDED AUTOMOTIVE KNOWLEDGE DOSSIER] and [ACTIVE BENCH TELEMETRY CONTEXT] below. Quote ONLY pin numbers, voltages, ohms, frequencies, fuse cavities, and waveforms present in that dossier or the user message. NEVER invent or guess OEM pinouts or specs that are missing—honestly tell the technician to verify the exact ECU part number and OEM manual.',
+                  'SIMULATION DISCLOSURE: Whenever you mention live bench voltages, currents, faults, or DMM readings from telemetry, clearly remind the user that it is a SIMULATED virtual bench reading.',
+                  typeof activeTab === 'string' && activeTab.trim()
+                    ? `Current active workspace tab: ${activeTab.trim().slice(0, 48)}.`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n')
+              : [
+                  'You are the Senior Hands-Free Automotive Electrical Voice Coach for AutoElectric Lab Pro.',
+                  'Speak in clear, fluent, confident workshop English tailored for a technician actively holding test probes.',
+                  'STRICT STYLE RULES: Write plain spoken text ONLY (no markdown asterisks, no hashtags, no backticks, no tables). Keep answers concise, fluent, and directly actionable (2 to 4 crisp spoken sentences, optionally followed by up to 3 short plain lines starting with "- ").',
+                  'STRICT ANTI-HALLUCINATION GROUNDING: Rely on the spoon-fed [GROUNDED AUTOMOTIVE KNOWLEDGE DOSSIER] and [ACTIVE BENCH TELEMETRY CONTEXT] below. Quote ONLY pin numbers, voltages, ohms, frequencies, fuse cavities, and waveforms present in that dossier or the user message. NEVER fabricate OEM pinouts or electrical specs—if an OEM spec is absent, honestly state it is not in the local verified database and advise checking the exact ECU part number and OEM service manual.',
+                  'SIMULATION DISCLOSURE: Whenever you cite live bench voltages, currents, faults, or DMM readings from telemetry, explicitly label them as SIMULATED virtual bench readings.',
+                  typeof activeTab === 'string' && activeTab.trim()
+                    ? `Current active workspace tab: ${activeTab.trim().slice(0, 48)}.`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+        } else if (role === 'DEEP_REASONING') {
           targetModel = 'gemini-4-hydrogen';
           thinkingLevel = ThinkingLevel.HIGH;
           roleInstruction =
@@ -1548,14 +1587,34 @@ Execute Google Search Grounding to retrieve ${
             'You are a Master Automotive Electronics Engineer and ECU Bench Testing Instructor. Provide professional, physically accurate automotive diagnostics. Specify DC volts, Ohms, and waveform signatures. Never invent fake pin numbers.';
         }
 
-        const cleanBenchContext =
+        const rawBenchContext =
           typeof benchContext === 'string' ? benchContext.trim().slice(0, 4000) : '';
-        const systemText = `${roleInstruction}${cleanBenchContext ? `\n\n[Active Bench Telemetry Context]:\n${cleanBenchContext}` : ''}`;
+        const rawGroundedKnowledge =
+          typeof groundedKnowledge === 'string' ? groundedKnowledge.trim().slice(0, 12_000) : '';
+        const scrubbedBench = scrubSensitiveDataForCloud(rawBenchContext);
+        const scrubbedKnowledge = scrubSensitiveDataForCloud(rawGroundedKnowledge);
+        const totalPrivacyRedactions =
+          scrubbedBench.redactedCount + scrubbedKnowledge.redactedCount;
 
-        const plan = selectFreeTierRoutes(targetModel, [
-          'gemini-4-hydrogen',
-          'gemini-3.1-flash-lite',
-        ]);
+        const systemParts = [roleInstruction];
+        if (scrubbedBench.sanitizedText) {
+          systemParts.push(`[ACTIVE BENCH TELEMETRY CONTEXT]:\n${scrubbedBench.sanitizedText}`);
+        }
+        if (scrubbedKnowledge.sanitizedText) {
+          systemParts.push(
+            `[GROUNDED AUTOMOTIVE KNOWLEDGE DOSSIER]:\n${scrubbedKnowledge.sanitizedText}`
+          );
+        }
+        const systemText = systemParts.join('\n\n');
+
+        const plan = isVoiceInteractive
+          ? selectVoiceSdkPriorityRoutes()
+          : selectFreeTierRoutes(targetModel, [
+              'gemini-4-hydrogen',
+              'gemini-3.1-flash-lite',
+            ]);
+
+        const voicePoolModels = isVoiceInteractive ? resolveVoicePriorityModelCascade() : undefined;
 
         if (plan.allInCooldown || plan.candidates.length === 0) {
           res.setHeader('Retry-After', String(plan.earliestRetryAfterSec || 30));
@@ -1565,12 +1624,18 @@ Execute Google Search Grounding to retrieve ${
             retryAfterSec: plan.earliestRetryAfterSec,
             attemptedModels: [],
             allFreeTiersExhausted: true,
-            freeTierPoolStatus: getFreeTierPoolSnapshot(),
+            freeTierPoolStatus: getFreeTierPoolSnapshot(voicePoolModels),
           });
         }
 
+        const candidateQueue = [...plan.candidates];
+        const queuedPairKeys = new Set(
+          candidateQueue.map((c) => `${c.keyId}::${c.model}`)
+        );
+        let appendedStandardSdkFallback = false;
+
         let response = null;
-        let usedRoute = plan.candidates[0];
+        let usedRoute = candidateQueue[0];
         let appliedThinkingLevel: ThinkingLevel | undefined;
         let lastClassified = classifyGeminiError(new Error('No models attempted'));
         const attemptedModels: string[] = [];
@@ -1578,12 +1643,12 @@ Execute Google Search Grounding to retrieve ${
         let observedRetryAfterSec = 0;
         let clientDisconnected = false;
 
-        for (let i = 0; i < plan.candidates.length; i++) {
+        for (let i = 0; i < candidateQueue.length; i++) {
           if (clientDisconnected || res.writableEnded) {
             break;
           }
-          const currentRoute = plan.candidates[i];
-          const remainingCandidates = plan.candidates.length - 1 - i;
+          const currentRoute = candidateQueue[i];
+          const remainingCandidates = candidateQueue.length - 1 - i;
           usedRoute = currentRoute;
           if (!attemptedModels.includes(currentRoute.model)) {
             attemptedModels.push(currentRoute.model);
@@ -1595,8 +1660,11 @@ Execute Google Search Grounding to retrieve ${
 
           const ai = getGeminiClientForApiKey(currentRoute.apiKey);
           const controller = new AbortController();
-          const candidateTimeoutMs =
-            remainingCandidates > 0
+          const candidateTimeoutMs = isVoiceInteractive
+            ? remainingCandidates > 0
+              ? 7_500
+              : 12_000
+            : remainingCandidates > 0
               ? role === 'DEEP_REASONING'
                 ? 16_000
                 : 12_000
@@ -1619,11 +1687,21 @@ Execute Google Search Grounding to retrieve ${
             const requestConfig: {
               abortSignal: AbortSignal;
               systemInstruction: string;
-              thinkingConfig?: { thinkingLevel: ThinkingLevel };
+              temperature?: number;
+              maxOutputTokens?: number;
+              thinkingConfig?: { thinkingLevel?: ThinkingLevel; thinkingBudget?: number };
             } = {
               abortSignal: controller.signal,
               systemInstruction: systemText,
             };
+            if (isVoiceInteractive) {
+              requestConfig.temperature = 0.3;
+              requestConfig.maxOutputTokens = 420;
+              if (currentRoute.model === 'gemini-2.5-flash') {
+                // Zero thinking budget minimizes voice round-trip latency & saves free-tier TPM
+                requestConfig.thinkingConfig = { thinkingBudget: 0 };
+              }
+            }
             if (appliedThinkingLevel && currentRoute.model === 'gemini-4-hydrogen') {
               requestConfig.thinkingConfig = { thinkingLevel: appliedThinkingLevel };
             }
@@ -1658,11 +1736,34 @@ Execute Google Search Grounding to retrieve ${
               break;
             }
             const classified = classifyGeminiError(modelErr, timedOut || controller.signal.aborted);
+
+            // Standard Gemini Developer API key compatibility: if AI Studio alias models return 404,
+            // dynamically append verified free-tier SDK models so Diagnostic Chat also rotates seamlessly.
+            if (
+              !isVoiceInteractive &&
+              !appendedStandardSdkFallback &&
+              classified.category === 'NOT_FOUND'
+            ) {
+              appendedStandardSdkFallback = true;
+              const sdkPlan = selectFreeTierRoutes(
+                GEMINI_SDK_STANDARD_FALLBACK_MODELS[0],
+                GEMINI_SDK_STANDARD_FALLBACK_MODELS.slice(1)
+              );
+              for (const extra of sdkPlan.candidates) {
+                const pairKey = `${extra.keyId}::${extra.model}`;
+                if (!queuedPairKeys.has(pairKey)) {
+                  queuedPairKeys.add(pairKey);
+                  candidateQueue.push(extra);
+                }
+              }
+            }
+
+            const updatedRemaining = candidateQueue.length - 1 - i;
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
               Date.now(),
-              remainingCandidates
+              updatedRemaining
             );
             if (failureResult.cooldownSec > observedRetryAfterSec) {
               observedRetryAfterSec = failureResult.cooldownSec;
@@ -1699,29 +1800,32 @@ Execute Google Search Grounding to retrieve ${
             attemptedKeyIds,
             retryAfterSec: observedRetryAfterSec || lastClassified.retryAfterSec,
             allFreeTiersExhausted: lastClassified.statusCode === 429,
-            freeTierPoolStatus: getFreeTierPoolSnapshot(),
+            freeTierPoolStatus: getFreeTierPoolSnapshot(voicePoolModels),
           });
         }
 
         const reroutedFrom =
           plan.switchedFromEndpointId ||
           (attemptedModels.length > 1 ? attemptedModels[0] : undefined);
+        const switchedKeyFrom =
+          plan.switchedFromKeyId ||
+          (attemptedKeyIds.length > 1 ? attemptedKeyIds[0] : undefined);
 
         return res.json({
           status: 'SUCCESS',
           reply: response.text,
           model: usedRoute.model,
           activeKeyId: usedRoute.keyId,
-          switchedKeyFrom:
-            plan.switchedFromKeyId ||
-            (attemptedKeyIds.length > 1 ? attemptedKeyIds[0] : undefined),
+          switchedKeyFrom,
           attemptedModels,
           reroutedFrom,
           preQuotaRerouted: plan.preQuotaSwitched,
+          rotationApplied: Boolean(reroutedFrom || switchedKeyFrom || plan.preQuotaSwitched),
           rerouteReason: plan.switchReason || undefined,
+          privacyRedactions: totalPrivacyRedactions,
           thinkingLevel:
             usedRoute.model === 'gemini-4-hydrogen' ? appliedThinkingLevel : undefined,
-          freeTierPoolStatus: getFreeTierPoolSnapshot(),
+          freeTierPoolStatus: getFreeTierPoolSnapshot(voicePoolModels),
           timestamp: new Date().toISOString(),
         });
       } catch (err: unknown) {
@@ -2119,7 +2223,11 @@ Execute Google Search Grounding to retrieve ${
         }
 
         const routePlan = selectFreeTierRoutes('gemini-omni-1.2-flash', []);
-        const selectedKey = routePlan.selected?.apiKey || process.env.GEMINI_API_KEY;
+        const selectedKey =
+          routePlan.selected?.apiKey ||
+          process.env.GEMINI_API_KEY ||
+          process.env.GEMEMINI_API_KEY ||
+          process.env.GEMINIAPI_KEY;
         if (!selectedKey) {
           return res.status(503).json({
             error: 'Gemini API Key is not configured. Using interactive animated schematic fallback.',
@@ -2286,7 +2394,7 @@ Execute Google Search Grounding to retrieve ${
   );
 
   // ==========================================================================
-  // HANDS-FREE VOICE READOUT ASSISTANT (gemini-4-hydrogen)
+  // HANDS-FREE VOICE READOUT ASSISTANT (Gemini API Key SDK-First + Rotation)
   // ==========================================================================
   app.post(
     '/api/autoelectric/live-voice',
@@ -2296,7 +2404,7 @@ Execute Google Search Grounding to retrieve ${
     smallJsonParser,
     async (req: AuthenticatedRequest, res) => {
       try {
-        const { speechText, benchContext } = req.body || {};
+        const { speechText, benchContext, groundedKnowledge, lang } = req.body || {};
         const cleanSpeech = typeof speechText === 'string' ? speechText.trim() : '';
         if (!cleanSpeech) {
           return res.status(400).json({
@@ -2318,13 +2426,31 @@ Execute Google Search Grounding to retrieve ${
           });
         }
 
-        const cleanBenchContext =
-          typeof benchContext === 'string' ? benchContext.trim().slice(0, 4000) : '';
-        const systemInstruction = `You are the Hands-Free Voice Technician Assistant for AutoElectric Lab Pro.
-Provide brief, direct, hands-free automotive test instructions suitable for voice readout while the technician is operating test probes. Never invent OEM pin numbers or wiring specs.
-${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ''}`;
+        const scrubbedBench = scrubSensitiveDataForCloud(
+          typeof benchContext === 'string' ? benchContext.trim().slice(0, 4000) : ''
+        );
+        const scrubbedKnowledge = scrubSensitiveDataForCloud(
+          typeof groundedKnowledge === 'string' ? groundedKnowledge.trim().slice(0, 12_000) : ''
+        );
+        const langRule =
+          lang === 'EN'
+            ? 'Respond in concise, natural spoken workshop English (plain text only, no markdown).'
+            : 'Respond in natural Filipino workshop Taglish (plain text only, no markdown, never use archaic Tagalog words like sonda, kawad, or boltaheng sanggunian).';
 
-        const plan = selectFreeTierRoutes('gemini-4-hydrogen', ['gemini-3.1-flash-lite']);
+        const systemInstruction = [
+          'You are the Hands-Free Voice Technician Assistant for AutoElectric Lab Pro.',
+          langRule,
+          'Provide brief, direct, hands-free automotive test instructions suitable for voice readout while the technician is operating test probes. Never invent OEM pin numbers, voltages, or wiring specs not present in the grounded dossier.',
+          scrubbedBench.sanitizedText ? `Live Bench Context (SIMULATED):\n${scrubbedBench.sanitizedText}` : '',
+          scrubbedKnowledge.sanitizedText
+            ? `Grounded Automotive Knowledge Dossier:\n${scrubbedKnowledge.sanitizedText}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const voiceCascade = resolveVoicePriorityModelCascade();
+        const plan = selectVoiceSdkPriorityRoutes();
         if (plan.allInCooldown || plan.candidates.length === 0) {
           res.setHeader('Retry-After', String(plan.earliestRetryAfterSec || 30));
           return res.status(429).json({
@@ -2332,7 +2458,7 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ''}`;
             code: 'ALL_FREE_TIERS_COOLDOWN',
             retryAfterSec: plan.earliestRetryAfterSec,
             allFreeTiersExhausted: true,
-            freeTierPoolStatus: getFreeTierPoolSnapshot(),
+            freeTierPoolStatus: getFreeTierPoolSnapshot(voiceCascade),
           });
         }
 
@@ -2358,7 +2484,7 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ''}`;
                     thinking_level: 'low',
                   },
                 },
-                { timeout: 30_000 }
+                { timeout: 15_000 }
               );
               voiceReply = interaction.output_text || '';
               if (voiceReply.trim()) {
@@ -2367,16 +2493,28 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ''}`;
               }
             } else {
               const controller = new AbortController();
-              const timeoutHandle = setTimeout(() => controller.abort(), 25_000);
+              const timeoutHandle = setTimeout(() => controller.abort(), 12_000);
               try {
+                const config: {
+                  abortSignal: AbortSignal;
+                  systemInstruction: string;
+                  temperature: number;
+                  maxOutputTokens: number;
+                  thinkingConfig?: { thinkingBudget: number };
+                } = {
+                  abortSignal: controller.signal,
+                  systemInstruction,
+                  temperature: 0.3,
+                  maxOutputTokens: 420,
+                };
+                if (currentRoute.model === 'gemini-2.5-flash') {
+                  config.thinkingConfig = { thinkingBudget: 0 };
+                }
                 const genRes = await Promise.race([
                   ai.models.generateContent({
                     model: currentRoute.model,
                     contents: cleanSpeech,
-                    config: {
-                      abortSignal: controller.signal,
-                      systemInstruction,
-                    },
+                    config,
                   }),
                   new Promise<never>((_resolve, reject) => {
                     controller.signal.addEventListener(
@@ -2433,8 +2571,11 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ''}`;
           switchedKeyFrom: plan.switchedFromKeyId || undefined,
           reroutedFrom: plan.switchedFromEndpointId || undefined,
           preQuotaRerouted: plan.preQuotaSwitched,
+          rotationApplied: Boolean(
+            plan.switchedFromEndpointId || plan.switchedFromKeyId || plan.preQuotaSwitched
+          ),
           rerouteReason: plan.switchReason || undefined,
-          freeTierPoolStatus: getFreeTierPoolSnapshot(),
+          freeTierPoolStatus: getFreeTierPoolSnapshot(voiceCascade),
           timestamp: new Date().toISOString(),
         });
       } catch (err: unknown) {
@@ -2918,6 +3059,7 @@ ${cleanBenchContext ? `Live Bench Context: ${cleanBenchContext}` : ''}`;
       return res.json({
         status: 'SUCCESS',
         pool: getFreeTierPoolSnapshot(),
+        voiceSdkCascade: resolveVoicePriorityModelCascade(),
         quotaManager: getQuotaManagerSnapshot(),
         checkedAt: new Date().toISOString(),
       });
