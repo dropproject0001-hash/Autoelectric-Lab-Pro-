@@ -8,12 +8,12 @@ AutoElectric Lab Pro is an automotive electrical technician software platform en
 
 ## Architecture Overview
 
-- **Frontend & Workstation UI:** React 18, TypeScript, Tailwind CSS, Lucide icons, Motion, Three.js 3D bench twin.
+- **Frontend & Workstation UI:** React 19, TypeScript (strict), Tailwind CSS, Lucide icons, Motion, Three.js 3D bench twin.
 - **Circuit Simulation Engine:** Real-time Modified Nodal Analysis (`MatrixSolver.ts`, `BenchCircuitSolver.ts`) providing mathematically deterministic nodal voltage, current, and impedance calculations with floating-node and singular-matrix protection.
 - **Hardware Abstraction & Safety:** `automotiveSafetyGuard.ts` and `benchHardwareAbstractionLayer.ts` enforcing strict separation between simulation-only training models and physical high-risk OEM ECU bench energizing.
 - **Backend API & Dev Server:** Express + Vite middlewares (`server.ts`, `createApiApp.ts`), mounted with strict HTTP security headers (CSP, HSTS, X-Content-Type-Options, Permissions-Policy).
 - **Authentication & Durable Licensing:**
-  - Firebase Authentication + Admin SDK integration (`gen-lang-client-0822907731` / `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`).
+  - Firebase Authentication + Admin SDK integration (`gen-lang-client-0822907731` / `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`).
   - ECDSA P-256 asymmetric cryptographic offline licenses (`offlineLicenseCrypto.ts`).
   - Single-device timed trial PINs (`trialPinService.ts`) with durable disk persistence configured via `VECL_DATA_DIR`.
   - Immediate server-side admin token revocation via `jti` blacklist and session minimum issued-at timestamps.
@@ -51,7 +51,7 @@ See `.env.example` for all configurable variables:
 ## Development & Testing
 
 ### Prerequisites
-- Node.js 20+
+- Node.js 22.x
 - npm 10+
 
 ### Install Dependencies

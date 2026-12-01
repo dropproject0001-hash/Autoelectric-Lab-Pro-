@@ -241,9 +241,19 @@ const SAFE_PROJECT_ID_PATTERN = /^[a-z0-9-]+$/;
  * Returns a safe, sanitized summary of the active Firebase project, custom Firestore database,
  * current browser hostname, and direct Firebase Console remediation links.
  */
-export function getFirebaseTargetSummary(hostnameOverride?: string): FirebaseTargetSummary {
-  const projectId = resolvedFirebaseConfig.projectId || '';
-  const firestoreDatabaseId = resolvedFirebaseConfig.firestoreDatabaseId || '(default)';
+export function getFirebaseTargetSummary(
+  hostnameOverride?: string,
+  configOverride?: {
+    configured?: boolean;
+    projectId?: string;
+    authDomain?: string;
+    firestoreDatabaseId?: string;
+    storageBucket?: string;
+  }
+): FirebaseTargetSummary {
+  const projectId = (configOverride?.projectId ?? resolvedFirebaseConfig.projectId) || '';
+  const firestoreDatabaseId =
+    (configOverride?.firestoreDatabaseId ?? resolvedFirebaseConfig.firestoreDatabaseId) || '(default)';
   const currentHostname =
     hostnameOverride ||
     (typeof window !== 'undefined' && window.location?.hostname
@@ -253,11 +263,11 @@ export function getFirebaseTargetSummary(hostnameOverride?: string): FirebaseTar
   const safeDbEncoded = encodeURIComponent(firestoreDatabaseId);
 
   return {
-    configured: isFirebaseConfigured,
+    configured: configOverride?.configured ?? isFirebaseConfigured,
     projectId,
-    authDomain: resolvedFirebaseConfig.authDomain || '',
+    authDomain: (configOverride?.authDomain ?? resolvedFirebaseConfig.authDomain) || '',
     firestoreDatabaseId,
-    storageBucket: resolvedFirebaseConfig.storageBucket || '',
+    storageBucket: (configOverride?.storageBucket ?? resolvedFirebaseConfig.storageBucket) || '',
     currentHostname,
     consoleAuthorizedDomainsUrl: hasSafeProject
       ? `https://console.firebase.google.com/project/${projectId}/authentication/settings`

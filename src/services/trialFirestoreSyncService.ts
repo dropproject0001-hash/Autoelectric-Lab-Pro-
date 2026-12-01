@@ -99,12 +99,17 @@ export async function savePersistedTrialSessionToken(token: string | null): Prom
   await idbSetString(KEY_ACTIVE_TRIAL_TOKEN, token);
 }
 
+/**
+ * Security: Master Admin bearer tokens must remain strictly in RAM and NEVER persist in IndexedDB.
+ * Proactively clears any legacy stored admin session token from IndexedDB and returns null.
+ */
 export async function loadPersistedAdminSessionToken(): Promise<string | null> {
-  return idbGetString(KEY_ADMIN_SESSION_TOKEN);
+  await idbSetString(KEY_ADMIN_SESSION_TOKEN, null);
+  return null;
 }
 
-export async function savePersistedAdminSessionToken(token: string | null): Promise<void> {
-  await idbSetString(KEY_ADMIN_SESSION_TOKEN, token);
+export async function savePersistedAdminSessionToken(_token: string | null): Promise<void> {
+  await idbSetString(KEY_ADMIN_SESSION_TOKEN, null);
 }
 
 export function getCachedRegistryVaultToken(): string | null {
@@ -129,17 +134,29 @@ export async function loadPersistedRegistryVaultToken(): Promise<string | null> 
   return null;
 }
 
+export interface SaveRegistryVaultOptions {
+  partial?: boolean;
+}
+
+const MAX_FIRESTORE_VAULT_TOKEN_LENGTH = 240_000;
+
 export async function savePersistedRegistryVaultToken(
   vaultToken: string | null | undefined,
-  trials?: ClientTrialPinRecord[]
+  trials?: ClientTrialPinRecord[],
+  options?: SaveRegistryVaultOptions
 ): Promise<void> {
-  if (!vaultToken || typeof vaultToken !== 'string' || !vaultToken.startsWith('vecl_vault_v1.')) {
+  if (
+    !vaultToken ||
+    typeof vaultToken !== 'string' ||
+    !vaultToken.startsWith('vecl_vault_v1.') ||
+    vaultToken.trim().length > MAX_FIRESTORE_VAULT_TOKEN_LENGTH
+  ) {
     return;
   }
   const clean = vaultToken.trim();
   memoryVaultToken = clean;
   await idbSetString(KEY_REGISTRY_VAULT_TOKEN, clean);
-  await syncRegistryVaultToFirestore(clean, trials);
+  await syncRegistryVaultToFirestore(clean, trials, options);
 }
 
 export async function fetchRegistryVaultFromFirestore(): Promise<string | null> {
@@ -169,13 +186,19 @@ export async function fetchRegistryVaultFromFirestore(): Promise<string | null> 
 
 export async function syncRegistryVaultToFirestore(
   encryptedVaultToken: string,
-  trials?: ClientTrialPinRecord[]
+  trials?: ClientTrialPinRecord[],
+  options?: SaveRegistryVaultOptions
 ): Promise<boolean> {
   const currentUser = firebaseAuth?.currentUser;
   if (!db || !currentUser || !currentUser.emailVerified) {
     return false;
   }
-  if (!encryptedVaultToken || !encryptedVaultToken.startsWith('vecl_vault_v1.')) {
+  // Never truncate an AES-GCM ciphertext: slicing corrupts the authenticated payload permanently.
+  if (
+    !encryptedVaultToken ||
+    !encryptedVaultToken.startsWith('vecl_vault_v1.') ||
+    encryptedVaultToken.length > MAX_FIRESTORE_VAULT_TOKEN_LENGTH
+  ) {
     return false;
   }
 
@@ -184,17 +207,28 @@ export async function syncRegistryVaultToFirestore(
     const vaultRef = doc(db, 'users', uid, 'trialRegistryVaults', 'primary');
     const existingSnap = await getDoc(vaultRef);
     const trialList = Array.isArray(trials) ? trials : [];
-    const trialCount = Math.min(500, trialList.length);
-    const activeCount = Math.min(
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as { trialCount?: number; activeCount?: number } | undefined)
+      : undefined;
+    const computedTrialCount = Math.min(500, trialList.length);
+    const computedActiveCount = Math.min(
       500,
       trialList.filter((t) => t && t.status === 'ACTIVE').length
     );
+    const trialCount =
+      options?.partial && typeof existingData?.trialCount === 'number'
+        ? Math.max(existingData.trialCount, computedTrialCount)
+        : computedTrialCount;
+    const activeCount =
+      options?.partial && typeof existingData?.activeCount === 'number'
+        ? Math.max(0, Math.min(500, existingData.activeCount))
+        : computedActiveCount;
 
     if (!existingSnap.exists()) {
       await setDoc(vaultRef, {
         id: 'primary',
         ownerId: uid,
-        encryptedVaultToken: encryptedVaultToken.slice(0, 240000),
+        encryptedVaultToken,
         trialCount,
         activeCount,
         schemaVersion: 2,
@@ -206,7 +240,7 @@ export async function syncRegistryVaultToFirestore(
       await setDoc(
         vaultRef,
         {
-          encryptedVaultToken: encryptedVaultToken.slice(0, 240000),
+          encryptedVaultToken,
           trialCount,
           activeCount,
           schemaVersion: 2,

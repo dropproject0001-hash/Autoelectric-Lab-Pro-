@@ -9,7 +9,6 @@ import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import type { MasterAdminProof } from './adminMasterPinService';
 import {
-  hydrateRegistryFromVaultToken,
   type PublicTrialPinRecord,
   verifyAdminSessionToken,
   verifyTrialBearerToken,
@@ -540,14 +539,6 @@ export async function requireAuthOrTrialSession(
     typeof req.headers['x-vecl-device-id'] === 'string'
       ? req.headers['x-vecl-device-id'].trim()
       : '';
-
-  const vaultHeader =
-    typeof req.headers['x-vecl-trial-vault'] === 'string'
-      ? req.headers['x-vecl-trial-vault'].trim()
-      : '';
-  if (vaultHeader) {
-    hydrateRegistryFromVaultToken(vaultHeader);
-  }
 
   const verified = await verifyAnyAccessBearerToken(token, deviceIdHeader);
   if (!verified.valid || !verified.authUser) {

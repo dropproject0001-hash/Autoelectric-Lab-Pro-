@@ -10,14 +10,14 @@ import {
 import { firebaseAuth } from '../lib/firebase';
 import {
   fetchRegistryVaultFromFirestore,
-  getCachedRegistryVaultToken,
-  loadPersistedAdminSessionToken,
   loadPersistedRegistryVaultToken,
   loadPersistedTrialSessionToken,
   savePersistedAdminSessionToken,
   savePersistedRegistryVaultToken,
   savePersistedTrialSessionToken,
 } from './trialFirestoreSyncService';
+
+const MAX_ADMIN_VAULT_HEADER_BYTES = 8192;
 
 export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
@@ -199,7 +199,8 @@ export function setAdminPinToken(token: string | null): void {
   const prev = inMemoryAdminToken;
   const next = token && token.trim() ? token.trim() : null;
   inMemoryAdminToken = next;
-  void savePersistedAdminSessionToken(next);
+  // Never persist Master Admin session tokens in IndexedDB/browser storage
+  void savePersistedAdminSessionToken(null);
   if (Boolean(prev) !== Boolean(next)) {
     notifyAdminSessionChanged(Boolean(next));
   }
@@ -214,12 +215,6 @@ export async function getClientBearerToken(forceRefresh = false): Promise<string
   }
   if (inMemoryTrialToken) {
     return inMemoryTrialToken;
-  }
-  if (!inMemoryAdminToken) {
-    const restoredAdmin = await loadPersistedAdminSessionToken();
-    if (restoredAdmin) {
-      inMemoryAdminToken = restoredAdmin;
-    }
   }
   if (inMemoryAdminToken) {
     return inMemoryAdminToken;
@@ -239,11 +234,9 @@ export async function buildUnifiedApiHeaders(
   forceRefresh = false
 ): Promise<Record<string, string>> {
   const bearer = await getClientBearerToken(forceRefresh);
-  const vaultToken = getCachedRegistryVaultToken() || (await loadPersistedRegistryVaultToken());
   return {
     'X-VECL-Device-Id': getOrCreateWorkstationDeviceId(),
     ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
-    ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
     ...extra,
   };
 }
@@ -268,19 +261,11 @@ export async function fetchTrialDeviceStatus(): Promise<TrialDeviceStatusRespons
       inMemoryTrialToken = persistedTrialToken;
     }
   }
-  if (!inMemoryAdminToken) {
-    const persistedAdminToken = await loadPersistedAdminSessionToken();
-    if (persistedAdminToken) {
-      setAdminPinToken(persistedAdminToken);
-    }
-  }
-  const vaultToken = await loadPersistedRegistryVaultToken();
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-VECL-Device-Id': deviceId,
     ...(inMemoryTrialToken ? { Authorization: `Bearer ${inMemoryTrialToken}` } : {}),
-    ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
   };
 
   const res = await fetch('/api/autoelectric/trial/status', {
@@ -293,13 +278,6 @@ export async function fetchTrialDeviceStatus(): Promise<TrialDeviceStatusRespons
   };
   if (!res.ok) {
     throw new Error(data.error || `Unable to check trial status (${res.status})`);
-  }
-
-  if (data.registryVaultToken) {
-    void savePersistedRegistryVaultToken(
-      data.registryVaultToken,
-      data.trial ? [data.trial] : undefined
-    );
   }
 
   if (data.hasAccess && data.trialToken) {
@@ -325,14 +303,12 @@ export async function redeemTrialPinClient(
   serverNowMs: number;
 }> {
   const deviceId = getOrCreateWorkstationDeviceId();
-  const vaultToken = await loadPersistedRegistryVaultToken();
   const res = await fetch('/api/autoelectric/trial/redeem', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-VECL-Device-Id': deviceId,
-      ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
     },
     body: JSON.stringify({
       pin: rawPin.trim(),
@@ -346,7 +322,6 @@ export async function redeemTrialPinClient(
     newlyActivated?: boolean;
     trial?: ClientTrialPinRecord;
     trialToken?: string;
-    registryVaultToken?: string | null;
     serverNowMs?: number;
   };
 
@@ -355,9 +330,6 @@ export async function redeemTrialPinClient(
   }
 
   setActiveTrialToken(data.trialToken);
-  if (data.registryVaultToken) {
-    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
-  }
   return {
     newlyActivated: Boolean(data.newlyActivated),
     trial: data.trial,
@@ -377,14 +349,12 @@ export async function registerSelfServiceTrialClient(params: {
   serverNowMs: number;
 }> {
   const deviceId = getOrCreateWorkstationDeviceId();
-  const vaultToken = await loadPersistedRegistryVaultToken();
   const res = await fetch('/api/autoelectric/trial/register', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-VECL-Device-Id': deviceId,
-      ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
     },
     body: JSON.stringify({
       technicianName: (params.technicianName || '').trim(),
@@ -399,7 +369,6 @@ export async function registerSelfServiceTrialClient(params: {
     trialToken?: string;
     plainPin?: string;
     formattedPin?: string;
-    registryVaultToken?: string | null;
     serverNowMs?: number;
   };
 
@@ -408,9 +377,6 @@ export async function registerSelfServiceTrialClient(params: {
   }
 
   setActiveTrialToken(data.trialToken);
-  if (data.registryVaultToken) {
-    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
-  }
 
   return {
     trial: data.trial,
@@ -541,24 +507,30 @@ export async function logoutAdminSessionClient(): Promise<void> {
   }
 }
 
-async function buildAdminAuthHeaders(): Promise<Record<string, string>> {
+async function resolveAdminVaultToken(): Promise<string | null> {
+  const cloudVault = await fetchRegistryVaultFromFirestore();
+  if (cloudVault) return cloudVault;
+  return loadPersistedRegistryVaultToken();
+}
+
+async function buildAdminAuthHeaders(options?: { includeVaultHeader?: boolean }): Promise<Record<string, string>> {
   if (!inMemoryAdminToken) {
-    const persisted = await loadPersistedAdminSessionToken();
-    if (persisted) {
-      inMemoryAdminToken = persisted;
+    throw new Error('Unlock Administrator Console with the Master Admin PIN first.');
+  }
+  const includeVaultHeader = options?.includeVaultHeader !== false;
+  let vaultHeader: Record<string, string> = {};
+  if (includeVaultHeader) {
+    const vaultToken = await resolveAdminVaultToken();
+    // Cap header size to 8 KB to prevent HTTP 431 Request Header Fields Too Large on Node/Vercel.
+    if (vaultToken && vaultToken.length <= MAX_ADMIN_VAULT_HEADER_BYTES) {
+      vaultHeader = { 'X-VECL-Trial-Vault': vaultToken };
     }
   }
-  if (inMemoryAdminToken) {
-    const cloudVault = await fetchRegistryVaultFromFirestore();
-    const localVault = await loadPersistedRegistryVaultToken();
-    const vaultToken = cloudVault || localVault;
-    return {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${inMemoryAdminToken}`,
-      ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
-    };
-  }
-  throw new Error('Unlock Administrator Console with the Master Admin PIN first.');
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${inMemoryAdminToken}`,
+    ...vaultHeader,
+  };
 }
 
 export async function fetchAdminTrialPinsList(): Promise<{
@@ -567,11 +539,19 @@ export async function fetchAdminTrialPinsList(): Promise<{
   summary: AdminTrialAuditSummary;
   serverNowMs: number;
 }> {
-  const headers = await buildAdminAuthHeaders();
-  const res = await fetch('/api/autoelectric/trial/admin/list', {
-    method: 'GET',
-    headers,
-  });
+  const vaultToken = await resolveAdminVaultToken();
+  const useBodySync = Boolean(vaultToken && vaultToken.length > MAX_ADMIN_VAULT_HEADER_BYTES);
+  const headers = await buildAdminAuthHeaders({ includeVaultHeader: !useBodySync });
+  const res = useBodySync
+    ? await fetch('/api/autoelectric/trial/admin/sync-vault', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ registryVaultToken: vaultToken }),
+      })
+    : await fetch('/api/autoelectric/trial/admin/list', {
+        method: 'GET',
+        headers,
+      });
   const data = (await res.json().catch(() => ({}))) as {
     trials?: ClientTrialPinRecord[];
     auditLog?: ClientTrialAuditEvent[];
@@ -644,7 +624,7 @@ export async function generateAdminTrialPinClient(params: {
     throw new Error(data.error || `Failed to generate trial PIN (${res.status}).`);
   }
   if (data.registryVaultToken) {
-    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial], { partial: true });
   }
   return {
     plainPin: data.plainPin,
@@ -676,7 +656,7 @@ export async function revokeAdminTrialPinClient(
     throw new Error(data.error || `Failed to update trial PIN status (${res.status}).`);
   }
   if (data.registryVaultToken) {
-    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial], { partial: true });
   }
   return data.trial;
 }
@@ -700,7 +680,7 @@ export async function resetAdminTrialDeviceClient(trialId: string): Promise<Clie
     throw new Error(data.error || `Failed to reset device binding (${res.status}).`);
   }
   if (data.registryVaultToken) {
-    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial], { partial: true });
   }
   return data.trial;
 }

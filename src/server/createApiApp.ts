@@ -100,6 +100,7 @@ import {
   getTrialStatusForDevice,
   hydrateRegistryFromVaultToken,
   importHistoricalAuditCsv,
+  MAX_VAULT_HEADER_BYTES,
   redeemTrialPin,
   registerSelfServiceTrialPin,
   resetTrialPinDevice,
@@ -183,6 +184,7 @@ export function createAutoelectricApiApp(): express.Express {
 
   // Route-scoped JSON parsers placed AFTER Firebase Authentication to prevent pre-auth memory exhaustion
   const smallJsonParser = express.json({ limit: '64kb' });
+  const vaultSyncJsonParser = express.json({ limit: '300kb' });
   const csvImportJsonParser = express.json({ limit: '1200kb' });
   // Allow 12mb JSON envelope ONLY on authenticated schematic/PCB image route so 8MB binary images (~10.67MB base64) hit our structured 8MB 413 JSON guard
   const imageJsonParser = express.json({ limit: '12mb' });
@@ -626,7 +628,6 @@ export function createAutoelectricApiApp(): express.Express {
   };
 
   const TRIAL_SESSION_COOKIE_NAME = 'vecl_trial_session';
-  const TRIAL_VAULT_COOKIE_NAME = 'vecl_trial_registry_vault';
 
   const readCookieValue = (req: express.Request, name: string): string | undefined => {
     const rawCookie = req.headers.cookie;
@@ -647,17 +648,18 @@ export function createAutoelectricApiApp(): express.Express {
     return undefined;
   };
 
-  const hydrateTrialRegistryFromRequest = (req: express.Request): void => {
+  /**
+   * Hydrates the in-memory trial registry ONLY from authenticated Master Admin requests.
+   * Caps header-borne tokens to MAX_VAULT_HEADER_BYTES (8 KB) to avoid HTTP 431 header rejections;
+   * larger vaults must use POST /api/autoelectric/trial/admin/sync-vault JSON body.
+   */
+  const hydrateAdminTrialRegistryFromRequest = (req: express.Request): void => {
     const headerVault =
       typeof req.headers['x-vecl-trial-vault'] === 'string'
         ? req.headers['x-vecl-trial-vault'].trim()
         : undefined;
-    const cookieVault = readCookieValue(req, TRIAL_VAULT_COOKIE_NAME);
-    if (headerVault) {
+    if (headerVault && headerVault.length <= MAX_VAULT_HEADER_BYTES) {
       hydrateRegistryFromVaultToken(headerVault);
-    }
-    if (cookieVault && cookieVault !== headerVault) {
-      hydrateRegistryFromVaultToken(cookieVault);
     }
   };
 
@@ -705,8 +707,6 @@ export function createAutoelectricApiApp(): express.Express {
       });
     }
 
-    hydrateTrialRegistryFromRequest(req);
-
     // Read deviceId strictly from request header (never query string) to avoid URL/log leakage
     const deviceId =
       typeof req.headers['x-vecl-device-id'] === 'string'
@@ -730,7 +730,6 @@ export function createAutoelectricApiApp(): express.Express {
         hasAccess: false,
         trial: null,
         trialToken: null,
-        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: Date.now(),
       });
     }
@@ -751,7 +750,6 @@ export function createAutoelectricApiApp(): express.Express {
         hasAccess: false,
         trial: safeAccessState === 'UNLICENSED' ? null : status.trial,
         trialToken: null,
-        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: status.serverNowMs,
       });
     }
@@ -763,12 +761,10 @@ export function createAutoelectricApiApp(): express.Express {
     return res.json({
       status: 'SUCCESS',
       ...status,
-      registryVaultToken: exportEncryptedRegistryVault(),
     });
   });
 
   app.post('/api/autoelectric/trial/redeem', smallJsonParser, async (req, res) => {
-    hydrateTrialRegistryFromRequest(req);
     const { pin, deviceId, deviceLabel } = req.body || {};
     const resolvedDeviceId =
       typeof deviceId === 'string' && deviceId.trim()
@@ -829,7 +825,6 @@ export function createAutoelectricApiApp(): express.Express {
         newlyActivated: result.newlyActivated,
         trial: result.record,
         trialToken: result.trialToken,
-        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: result.serverNowMs,
       });
     } catch (err: unknown) {
@@ -876,7 +871,6 @@ export function createAutoelectricApiApp(): express.Express {
   });
 
   app.post('/api/autoelectric/trial/register', smallJsonParser, async (req, res) => {
-    hydrateTrialRegistryFromRequest(req);
     const { technicianName, bayLabel, deviceId, durationHours } = req.body || {};
 
     // Reject any unauthorized duration requests from non-admins (enforces strict 4-hour rule)
@@ -935,7 +929,6 @@ export function createAutoelectricApiApp(): express.Express {
         trialToken: result.trialToken,
         plainPin: result.plainPin,
         formattedPin: result.formattedPin,
-        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: result.serverNowMs,
       });
     } catch (err: unknown) {
@@ -1166,7 +1159,7 @@ export function createAutoelectricApiApp(): express.Express {
   };
 
   app.get('/api/autoelectric/trial/admin/list', requirePinOrFirebaseAdmin, (req, res) => {
-    hydrateTrialRegistryFromRequest(req);
+    hydrateAdminTrialRegistryFromRequest(req);
     const snapshot = getAdminTrialAuditSnapshot();
     return res.json({
       status: 'SUCCESS',
@@ -1181,9 +1174,9 @@ export function createAutoelectricApiApp(): express.Express {
   app.post(
     '/api/autoelectric/trial/admin/sync-vault',
     requirePinOrFirebaseAdmin,
-    smallJsonParser,
+    vaultSyncJsonParser,
     (req, res) => {
-      hydrateTrialRegistryFromRequest(req);
+      hydrateAdminTrialRegistryFromRequest(req);
       const { registryVaultToken } = req.body || {};
       if (typeof registryVaultToken === 'string' && registryVaultToken.trim()) {
         hydrateRegistryFromVaultToken(registryVaultToken.trim());
@@ -1206,7 +1199,7 @@ export function createAutoelectricApiApp(): express.Express {
     smallJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
-        hydrateTrialRegistryFromRequest(req);
+        hydrateAdminTrialRegistryFromRequest(req);
         const { durationHours, unusedExpiryHours, notes } = req.body || {};
         const created = createTrialPinRecord({
           durationHours: Number(durationHours),
@@ -1235,7 +1228,7 @@ export function createAutoelectricApiApp(): express.Express {
     smallJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
-        hydrateTrialRegistryFromRequest(req);
+        hydrateAdminTrialRegistryFromRequest(req);
         const { trialId, revoked, reason } = req.body || {};
         if (!trialId || typeof trialId !== 'string') {
           return res.status(400).json({ error: 'Missing trialId', code: 'INVALID_REQUEST' });
@@ -1264,7 +1257,7 @@ export function createAutoelectricApiApp(): express.Express {
     smallJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
-        hydrateTrialRegistryFromRequest(req);
+        hydrateAdminTrialRegistryFromRequest(req);
         const { trialId } = req.body || {};
         if (!trialId || typeof trialId !== 'string') {
           return res.status(400).json({ error: 'Missing trialId', code: 'INVALID_REQUEST' });
@@ -1288,7 +1281,7 @@ export function createAutoelectricApiApp(): express.Express {
     csvImportJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
-        hydrateTrialRegistryFromRequest(req);
+        hydrateAdminTrialRegistryFromRequest(req);
         const { csvContent, filename } = req.body || {};
         if (typeof csvContent !== 'string' || !csvContent.trim()) {
           return res.status(400).json({

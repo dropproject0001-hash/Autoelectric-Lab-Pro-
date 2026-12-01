@@ -169,6 +169,19 @@ async function main() {
     };
     walkSrc(path.join(root, 'src'));
     checkFile(path.join(root, 'server.ts'));
+
+    // Also guard root template & config files and forbid malformed ". env" files
+    assert.equal(
+      fs.existsSync(path.join(root, '. env')),
+      false,
+      'Malformed space-prefixed ". env" file must not exist in repository root'
+    );
+    for (const rootFile of ['.env.example', 'vercel.json', 'firebase.json', 'README.md']) {
+      const fullRoot = path.join(root, rootFile);
+      if (fs.existsSync(fullRoot)) {
+        checkFile(fullRoot);
+      }
+    }
   });
 
   // 3. Micro-Task 1 Proof: 5 Bilingual Interactive Quick Guides & Control Bar
