@@ -136,18 +136,29 @@ const CAMERA_PRESETS: Record<
   HARNESS_ACTUATORS: { pos: [4.2, 6.0, 4.6], target: [1.6, 0.75, -1.6] },
 };
 
+let cachedSoftwareWebGLResult: boolean | null = null;
+
 function detectSoftwareWebGL(): boolean {
-  if (typeof document === 'undefined') return true;
+  if (cachedSoftwareWebGLResult !== null) return cachedSoftwareWebGLResult;
+  if (typeof document === 'undefined') {
+    cachedSoftwareWebGLResult = true;
+    return true;
+  }
   try {
     const probeCanvas = document.createElement('canvas');
     const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
-    if (!gl) return true;
+    if (!gl) {
+      cachedSoftwareWebGLResult = true;
+      return true;
+    }
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param) || '');
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    cachedSoftwareWebGLResult = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    return cachedSoftwareWebGLResult;
   } catch {
+    cachedSoftwareWebGLResult = true;
     return true;
   }
 }
@@ -179,6 +190,7 @@ export class BenchSceneManager {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private envTexture: THREE.Texture | null;
   private textures: BenchTextureBundle;
   private dynamicNameplateTex: THREE.CanvasTexture | null = null;
@@ -186,6 +198,7 @@ export class BenchSceneManager {
   private maxAniso = 1;
   private registry: DisposableRegistry;
   private rig: EcuBenchRig;
+  private engineBlockBasePos: THREE.Vector3;
   private callbacks: SceneCallbacks;
 
   private wireGroup: THREE.Group;
@@ -220,6 +233,7 @@ export class BenchSceneManager {
   private disposed = false;
   private rafId = 0;
   private timerId: number | null = null;
+  private activeGlSync: WebGLSync | null = null;
   private renderBusy = false;
   private renderDirty = false;
   private lastFrameTs = performance.now();
@@ -286,12 +300,14 @@ export class BenchSceneManager {
       try {
         const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
         const roomEnv = new RoomEnvironment();
-        generatedEnv = pmremGenerator.fromScene(roomEnv, 0.04).texture;
+        this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+        generatedEnv = this.envRenderTarget.texture;
         this.scene.environment = generatedEnv;
         roomEnv.dispose();
         pmremGenerator.dispose();
       } catch {
         // Fallback safely to 3-point studio lighting if PMREM float target is unsupported
+        this.envRenderTarget = null;
         generatedEnv = null;
       }
     }
@@ -351,6 +367,10 @@ export class BenchSceneManager {
     this.maxAniso = this.isSoftwareGl ? 1 : Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     this.textures = createBenchTextures(this.maxAniso, initialTelemetry.emsProfile ?? null);
     this.rig = buildEcuBenchRig(this.textures, this.registry, this.isSoftwareGl);
+    this.engineBlockBasePos = this.rig.engineBlockGroup.position.clone();
+    const initialShowBlock = Boolean(initialTelemetry.showEngineBlock);
+    this.rig.engineBlockGroup.visible = initialShowBlock;
+    this.rig.standaloneCrankBase.visible = !initialShowBlock;
     this.scene.add(this.rig.root);
 
     if (initialTelemetry.emsProfile) {
@@ -365,6 +385,9 @@ export class BenchSceneManager {
     this.raycaster.layers.set(1);
 
     this.syncWiresGeometry(initialTelemetry.wires);
+    this.lastWireSignature = initialTelemetry.wires
+      .map((w) => `${w.id}:${w.sourcePinId}->${w.targetPinId}:${w.isCut ? 1 : 0}:${w.color}`)
+      .join('|');
     this.applyTelemetryVisuals(0);
     this.syncProbeLeads(initialTelemetry.multimeter);
 
@@ -406,6 +429,7 @@ export class BenchSceneManager {
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
+        if (this.disposed) return;
         const entry = entries[0];
         if (!entry) return;
         const rawW = Math.floor(entry.contentRect.width);
@@ -1309,18 +1333,18 @@ export class BenchSceneManager {
     }
     bubblesMesh.instanceMatrix.needsUpdate = true;
 
-    // 14. Subtle Realistic Harmonic 4-Cylinder Engine Block Vibration (Idle / Rev / Misfire)
+    // 14. Subtle Realistic Harmonic 4-Cylinder Engine Block Vibration (relative to rig's actual base offset)
     if (this.rig.engineBlockGroup.visible && isRunning) {
       const misfireCount = cylinders.filter((c) => c.isInjectorFaulted || c.isCoilFaulted).length;
       const vibAmp = 0.005 + misfireCount * 0.0035;
       const freq = Math.min(48, Math.max(14, (liveRpm / 60) * 1.1));
       this.rig.engineBlockGroup.position.set(
-        -5.6 + Math.sin(this.elapsedSim * freq) * vibAmp,
-        Math.cos(this.elapsedSim * freq * 1.5) * (vibAmp * 0.65),
-        -0.3 + Math.sin(this.elapsedSim * freq * 0.85) * (vibAmp * 0.5)
+        this.engineBlockBasePos.x + Math.sin(this.elapsedSim * freq) * vibAmp,
+        this.engineBlockBasePos.y + Math.cos(this.elapsedSim * freq * 1.5) * (vibAmp * 0.65),
+        this.engineBlockBasePos.z + Math.sin(this.elapsedSim * freq * 0.85) * (vibAmp * 0.5)
       );
     } else {
-      this.rig.engineBlockGroup.position.set(-5.6, 0, -0.3);
+      this.rig.engineBlockGroup.position.copy(this.engineBlockBasePos);
     }
   }
 
@@ -1429,11 +1453,17 @@ export class BenchSceneManager {
     try {
       const gl = this.renderer.getContext() as WebGL2RenderingContext;
       if (gl && typeof gl.fenceSync === 'function') {
+        if (this.activeGlSync) {
+          gl.deleteSync(this.activeGlSync);
+          this.activeGlSync = null;
+        }
         const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        this.activeGlSync = sync;
         gl.flush();
         const poll = () => {
           if (this.disposed) {
             if (sync) gl.deleteSync(sync);
+            if (this.activeGlSync === sync) this.activeGlSync = null;
             return;
           }
           const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
@@ -1441,6 +1471,7 @@ export class BenchSceneManager {
             scheduleTimer(poll, 16);
           } else {
             if (sync) gl.deleteSync(sync);
+            if (this.activeGlSync === sync) this.activeGlSync = null;
             scheduleTimer(cb, 220);
           }
         };
@@ -1547,6 +1578,15 @@ export class BenchSceneManager {
       clearTimeout(this.timerId);
       this.timerId = null;
     }
+    if (this.activeGlSync) {
+      try {
+        const gl = this.renderer.getContext() as WebGL2RenderingContext;
+        gl?.deleteSync?.(this.activeGlSync);
+      } catch {
+        // Ignore cleanup failure on lost context
+      }
+      this.activeGlSync = null;
+    }
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointermove', this.boundHandlers.onPointerMove);
@@ -1576,10 +1616,25 @@ export class BenchSceneManager {
       this.dynamicNameplateTex = null;
     }
 
+    // Dispose GPU instance buffers on InstancedMeshes before tearing down renderer
+    this.scene.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+      }
+    });
+
     this.registry.disposeAll();
     this.textures.dispose();
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
     this.envTexture?.dispose();
+    this.envTexture = null;
     this.renderer.dispose();
+    try {
+      this.renderer.forceContextLoss();
+    } catch {
+      // Ignore if context already lost
+    }
 
     if (canvas.parentElement === this.container) {
       this.container.removeChild(canvas);

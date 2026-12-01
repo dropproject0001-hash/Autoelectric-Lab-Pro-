@@ -31,20 +31,34 @@ export const requireAuth = async (
     try {
       const adminAuth = await getAdminAuth();
       const decodedToken = await adminAuth.verifyIdToken(token);
+      if (decodedToken.email && decodedToken.email_verified !== true) {
+        return res.status(403).json({ error: 'Forbidden: Verified email address required' });
+      }
       req.user = decodedToken;
       return next();
     } catch (adminErr) {
-      const code = adminErr && typeof adminErr === 'object' && 'code' in adminErr ? String(adminErr.code) : '';
-      if (code === 'ERR_REQUIRE_ESM' || code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') {
-        const verified = await verifyFirebaseIdToken(token);
-        req.user = {
-          uid: verified.uid,
-          email: verified.email ?? undefined,
-          email_verified: verified.emailVerified,
-        };
-        return next();
+      const code =
+        adminErr && typeof adminErr === 'object' && 'code' in adminErr ? String(adminErr.code) : '';
+      // Only treat explicit token invalidity from Firebase Admin as terminal;
+      // any SDK initialization / ADC / ESM failure falls back to public JWKS verification.
+      const isTerminalTokenRejection =
+        code === 'auth/id-token-expired' ||
+        code === 'auth/id-token-revoked' ||
+        code === 'auth/argument-error' ||
+        code === 'auth/user-disabled';
+      if (isTerminalTokenRejection) {
+        throw adminErr;
       }
-      throw adminErr;
+      const verified = await verifyFirebaseIdToken(token);
+      if (verified.email && verified.emailVerified !== true) {
+        return res.status(403).json({ error: 'Forbidden: Verified email address required' });
+      }
+      req.user = {
+        uid: verified.uid,
+        email: verified.email ?? undefined,
+        email_verified: verified.emailVerified,
+      };
+      return next();
     }
   } catch (error) {
     console.error('Error verifying Firebase ID token:', error);

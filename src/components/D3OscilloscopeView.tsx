@@ -3,17 +3,13 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import {
   Activity,
   Pause,
   Play,
-  Zap,
   GitCompare,
-  ArrowLeftRight,
-  Sliders,
-  Download,
   Sparkles,
 } from 'lucide-react';
 import { EcuPin, InjectedFault } from '../types/ecu';
@@ -157,21 +153,27 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
 
     if (signalMode === 'CKP_CMP') {
       const samples = [];
+      let vMin = Infinity;
+      let vMax = -Infinity;
       for (let i = 0; i < sampleCount; i++) {
         const relMs = (i / (sampleCount - 1)) * winSpanMs;
         const tMs = winStartMs + relMs;
         const tSec = simTimeSec + tMs / 1000;
         const ckpV = SignalGenerator.getCrankshaftVrSignal(tSec, rpm, ckpSignalLost);
-        const cmpV = SignalGenerator.getCamshaftHallSignal(tSec, rpm, camPhaseOffsetDeg) * 5.0;
+        // getCamshaftHallSignal() already outputs physical 0.0V / 5.0V levels (do not multiply by 5)
+        const cmpV = SignalGenerator.getCamshaftHallSignal(tSec, rpm, camPhaseOffsetDeg);
+        if (ckpV < vMin) vMin = ckpV;
+        if (ckpV > vMax) vMax = ckpV;
         samples.push({ timeMs: tMs, ch1: ckpV, ch2: cmpV, diff: ckpV - cmpV });
       }
+      const peakAmp = ckpSignalLost ? 0 : Math.min(18.0, 1.2 + (rpm / 1000.0) * 1.8);
       return {
         samples,
         stats: {
-          vMin: -15,
-          vMax: 18,
-          vpp: 33,
-          freqHz: (rpm / 60) * 30,
+          vMin: ckpSignalLost ? 0 : Number.isFinite(vMin) ? vMin : -peakAmp,
+          vMax: ckpSignalLost ? 5 : Number.isFinite(vMax) ? vMax : peakAmp,
+          vpp: ckpSignalLost ? 0 : peakAmp * 2,
+          freqHz: ckpSignalLost ? 0 : (rpm / 60) * 60,
         },
       };
     }
@@ -420,7 +422,11 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
     const ratioX = getPlotRatioX(e.clientX);
     const effectiveMode: ScopeDragInteractionMode =
       e.shiftKey || e.button === 1 ? 'PAN' : interactionMode;
-    container.setPointerCapture(e.pointerId);
+    try {
+      container.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/non-active pointer capture errors
+    }
     pointerDragRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -459,8 +465,12 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
   const handleSvgPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const container = containerRef.current;
     const drag = pointerDragRef.current;
-    if (drag?.active && container?.hasPointerCapture(e.pointerId)) {
-      container.releasePointerCapture(e.pointerId);
+    if (drag?.active && container?.hasPointerCapture?.(e.pointerId)) {
+      try {
+        container.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore already-released pointer capture
+      }
     }
     if (drag?.active && drag.mode === 'ZOOM_BOX' && dragSelection) {
       const span = Math.abs(dragSelection.currentRatio - dragSelection.startRatio);
@@ -474,6 +484,21 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
     pointerDragRef.current = null;
     setDragSelection(null);
   };
+
+  const svgScopeId = useId().replace(/:/g, '');
+  const gradientId = `d3ScopeGradient-${svgScopeId}`;
+  const clipPathId = `d3ScopePlotClip-${svgScopeId}`;
+  const [containerResizeTick, setContainerResizeTick] = useState(0);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setContainerResizeTick((t) => t + 1);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Render D3 SVG plot
   useEffect(() => {
@@ -493,7 +518,7 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
     const defs = svg.append('defs');
     const grad = defs
       .append('linearGradient')
-      .attr('id', 'd3ScopeGradient')
+      .attr('id', gradientId)
       .attr('x1', '0%')
       .attr('y1', '0%')
       .attr('x2', '0%')
@@ -503,7 +528,7 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
 
     defs
       .append('clipPath')
-      .attr('id', 'd3ScopePlotClip')
+      .attr('id', clipPathId)
       .append('rect')
       .attr('x', 0)
       .attr('y', 0)
@@ -613,7 +638,7 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
     const data = waveformData.samples;
     if (data.length === 0) return;
 
-    const plotLayer = g.append('g').attr('clip-path', 'url(#d3ScopePlotClip)');
+    const plotLayer = g.append('g').attr('clip-path', `url(#${clipPathId})`);
 
     // Line and Area generators
     const lineCh1 = d3
@@ -639,7 +664,7 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
     plotLayer
       .append('path')
       .datum(data)
-      .attr('fill', 'url(#d3ScopeGradient)')
+      .attr('fill', `url(#${gradientId})`)
       .attr('d', areaCh1);
 
     // CH1 Trace (Phosphor Green)
@@ -663,7 +688,7 @@ export const D3OscilloscopeView: React.FC<D3OscilloscopeViewProps> = ({
         .attr('d', lineCh2)
         .style('filter', 'drop-shadow(0 0 3px rgba(245, 158, 11, 0.5))');
     }
-  }, [waveformData, visibleWindow, voltDiv, zoomViewport, isPowerOn, signalMode]);
+  }, [waveformData, visibleWindow, voltDiv, zoomViewport, isPowerOn, signalMode, gradientId, clipPathId, containerResizeTick]);
 
   const formatFreq = (hz: number) => {
     if (hz <= 0) return '0.0 Hz';

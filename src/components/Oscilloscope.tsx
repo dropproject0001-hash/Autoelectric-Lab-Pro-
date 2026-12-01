@@ -3,13 +3,19 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowLeftRight, ArrowUpDown, GitCompare, Layers, Pause, Play, Zap } from 'lucide-react';
 import { EcuPin, InjectedFault } from '../types/ecu';
 import { SignalGenerator } from '../simulation/signals/SignalGenerator';
 import { RackCornerScrews, RotaryEncoderDial } from './HardwareControls';
 import { OscilloscopeZoomControls } from './OscilloscopeZoomControls';
-import { OemOscilloscopeReferenceDrawer } from './OemOscilloscopeReferenceDrawer';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const OemOscilloscopeReferenceDrawer = lazyWithRetry(() =>
+  import('./OemOscilloscopeReferenceDrawer').then((m) => ({
+    default: m.OemOscilloscopeReferenceDrawer,
+  }))
+);
 import {
   DEFAULT_SCOPE_ZOOM,
   ScopeDragInteractionMode,
@@ -436,6 +442,8 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     zoomViewport,
     isAutoScale,
     triggerLevelV,
+    triggerSource,
+    triggerMode,
     phosphorEnabled,
   });
 
@@ -473,10 +481,13 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     zoomViewport,
     isAutoScale,
     triggerLevelV,
+    triggerSource,
+    triggerMode,
     phosphorEnabled,
   };
 
   const drawFrameRef = useRef<(() => void) | null>(null);
+  const lastTriggeredSimTimeRef = useRef<number | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -583,7 +594,110 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
       if (p.isRunning) {
         simTimeRef.current = (simTimeRef.current + 0.0004 * p.timeDiv * p.simulationSpeed) % 60;
       }
-      const simTime = simTimeRef.current;
+      const rawSimTime = simTimeRef.current;
+      const baseSpanSec = Math.max(0.0005, p.baseWindowMs / 1000);
+      const triggerScanSteps = 48;
+      let triggeredStartSec: number | null = null;
+
+      // Rising-edge trigger scanner on selected triggerSource (CH1 or CH2)
+      const scanRisingEdge = (sampleAt: (tSec: number) => number): number | null => {
+        const searchStart = rawSimTime - baseSpanSec;
+        const dt = baseSpanSec / triggerScanSteps;
+        let prevV = sampleAt(searchStart);
+        for (let s = 1; s <= triggerScanSteps; s++) {
+          const tNow = searchStart + s * dt;
+          const currV = sampleAt(tNow);
+          if (prevV < p.triggerLevelV && currV >= p.triggerLevelV) {
+            const frac =
+              currV !== prevV ? Math.max(0, Math.min(1, (p.triggerLevelV - prevV) / (currV - prevV))) : 0;
+            const exactCross = tNow - dt + frac * dt;
+            return exactCross - baseSpanSec * 0.25;
+          }
+          prevV = currV;
+        }
+        return null;
+      };
+
+      if (p.activeSignal === 'DUAL_PIN' && p.ch1Pin && p.ch2Pin) {
+        const trigSearchStart = rawSimTime - baseSpanSec;
+        const trigStats = SignalGenerator.sampleDualPinIntoBuffers({
+          ch1PinId: p.ch1Pin.id,
+          ch1MnaVoltage: p.ch1MnaVoltage,
+          ch1FaultType: p.ch1FaultType,
+          ch2PinId: p.ch2Pin.id,
+          ch2MnaVoltage: p.ch2MnaVoltage,
+          ch2FaultType: p.ch2FaultType,
+          isPowerOn: p.isPowerOn,
+          isEcuAwake: p.isEcuAwake,
+          ckpSignalLost: p.ckpSignalLost,
+          hasCanFault: p.hasCanFault,
+          hasInjectorFault: p.hasInjectorFault,
+          isInjectorFiring: p.isInjectorFiring,
+          rpm: p.activeRpm,
+          tStartSec: trigSearchStart,
+          windowMs: p.baseWindowMs,
+          sampleCount: triggerScanSteps + 1,
+          ch1Out: dualCh1Buf,
+          ch2Out: dualCh2Buf,
+        });
+        const srcBuf = p.triggerSource === 'CH2' ? dualCh2Buf : dualCh1Buf;
+        const dt = baseSpanSec / Math.max(1, trigStats.count - 1);
+        for (let s = 1; s < trigStats.count; s++) {
+          if (srcBuf[s - 1] < p.triggerLevelV && srcBuf[s] >= p.triggerLevelV) {
+            const exactCross = trigSearchStart + s * dt;
+            triggeredStartSec = exactCross - baseSpanSec * 0.25;
+            break;
+          }
+        }
+      } else if (p.activeSignal === 'CAN_BUS') {
+        triggeredStartSec = scanRisingEdge((tSec) => {
+          if (!p.isCanBusHealthy) return p.triggerSource === 'CH2' ? p.canLMnaV : p.canHMnaV;
+          const sig = SignalGenerator.getCanBusSignals(tSec, false);
+          return p.triggerSource === 'CH2' ? sig.canLow : sig.canHigh;
+        });
+      } else if (p.activeSignal === 'CRANK_CKP') {
+        triggeredStartSec = scanRisingEdge((tSec) =>
+          p.triggerSource === 'CH2'
+            ? SignalGenerator.getCamshaftHallSignal(tSec, p.activeRpm, p.camPhaseOffsetDeg)
+            : SignalGenerator.getCrankshaftVrSignal(tSec, p.activeRpm, p.ckpSignalLost)
+        );
+      } else if (p.activeSignal === 'INJECTOR_PWM') {
+        const injHardFault =
+          !p.isEcuAwake ||
+          p.ckpSignalLost ||
+          p.hasInjectorFault ||
+          p.injPinFault === 'SHORT_TO_GND' ||
+          p.injPinFault === 'SHORT_TO_VBAT' ||
+          p.injPinFault === 'OPEN_CIRCUIT';
+        triggeredStartSec = scanRisingEdge((tSec) =>
+          p.isInjectorFiring && !injHardFault
+            ? SignalGenerator.getInjectorWaveform(tSec, false, p.injMnaV, p.activeRpm)
+            : p.injMnaV
+        );
+      } else if (p.activeSignal === 'O2_LAMBDA') {
+        triggeredStartSec = scanRisingEdge((tSec) =>
+          Math.min(1.1, Math.max(0.05, p.o2MnaV + 0.35 * Math.sin(tSec * 2 * Math.PI * 1.25)))
+        );
+      } else if (p.activeSignal === 'GPT_BENCH') {
+        triggeredStartSec = scanRisingEdge((tSec) => {
+          const sig = SignalGenerator.getGptBenchSignals(tSec);
+          return p.triggerSource === 'CH2' ? sig.gpt2V : sig.gpt1V;
+        });
+      }
+
+      let simTime = rawSimTime;
+      let waitingForTrigger = false;
+      if (triggeredStartSec !== null) {
+        simTime = triggeredStartSec;
+        lastTriggeredSimTimeRef.current = triggeredStartSec;
+        if (p.triggerMode === 'Single' && p.isRunning) {
+          setIsRunning(false);
+        }
+      } else if (p.triggerMode === 'Normal' || p.triggerMode === 'Single') {
+        waitingForTrigger = true;
+        simTime = lastTriggeredSimTimeRef.current ?? rawSimTime;
+      }
+
       const zWindow = getVisibleTimeWindowMs(p.baseWindowMs, p.zoomViewport, 10);
       const tVisibleStartSec = simTime + zWindow.startMs / 1000;
       const tVisibleSpanSec = zWindow.spanMs / 1000;
@@ -592,6 +706,19 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
       const projectY = (rawY: number) =>
         height / 2 + (rawY - height / 2) * zoomY + panYPx;
       const pxDenom = Math.max(1, width - 1);
+
+      if (waitingForTrigger) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
+        ctx.font = 'bold 9.5px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(
+          `WAIT TRIG (${p.triggerSource} ${p.triggerMode.toUpperCase()} @ ${p.triggerLevelV.toFixed(1)}V)`,
+          width - 8,
+          14
+        );
+        ctx.restore();
+      }
 
       // Hardware-authentic 1.15px fine-beam stroke with optional 2.3px @ 20% tight phosphor halo
       const strokeFineBeam = (color: string, buildPath: () => void) => {
@@ -1025,6 +1152,8 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     zoomViewport,
     isAutoScale,
     triggerLevelV,
+    triggerSource,
+    triggerMode,
     phosphorEnabled,
   ]);
 
@@ -1065,7 +1194,11 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     const effectiveMode: ScopeDragInteractionMode =
       e.shiftKey || e.button === 1 ? 'PAN' : interactionMode;
 
-    container.setPointerCapture(e.pointerId);
+    try {
+      container.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/non-active pointer capture errors
+    }
     crtPointerRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -1105,8 +1238,12 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
   const handleCrtPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const container = containerRef.current;
     const drag = crtPointerRef.current;
-    if (drag?.active && container?.hasPointerCapture(e.pointerId)) {
-      container.releasePointerCapture(e.pointerId);
+    if (drag?.active && container?.hasPointerCapture?.(e.pointerId)) {
+      try {
+        container.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore already-released pointer capture
+      }
     }
 
     if (drag?.active && drag.mode === 'ZOOM_BOX' && dragSelection) {
@@ -1618,22 +1755,26 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
         </div>
       </div>
 
-      {/* Slide-Over OEM Reference Waveforms Drawer (118 PicoAuto Guided Tests + Integrated Sliding Hands-Free AI Voice Controller) */}
-      <OemOscilloscopeReferenceDrawer
-        isOpen={isOemDrawerOpen}
-        onClose={() => setIsOemDrawerOpen(false)}
-        scopeState={{
-          voltDiv,
-          timeDiv,
-          rpm: activeRpm,
-          isRunning,
-          phosphorEnabled,
-        }}
-        onSetVoltDiv={setVoltDiv}
-        onSetTimeDiv={setTimeDiv}
-        onToggleRun={setIsRunning}
-        onTogglePhosphor={setPhosphorEnabled}
-      />
+      {/* Slide-Over OEM Reference Waveforms Drawer (lazy-loaded when opened) */}
+      {isOemDrawerOpen && (
+        <Suspense fallback={null}>
+          <OemOscilloscopeReferenceDrawer
+            isOpen={isOemDrawerOpen}
+            onClose={() => setIsOemDrawerOpen(false)}
+            scopeState={{
+              voltDiv,
+              timeDiv,
+              rpm: activeRpm,
+              isRunning,
+              phosphorEnabled,
+            }}
+            onSetVoltDiv={setVoltDiv}
+            onSetTimeDiv={setTimeDiv}
+            onToggleRun={setIsRunning}
+            onTogglePhosphor={setPhosphorEnabled}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

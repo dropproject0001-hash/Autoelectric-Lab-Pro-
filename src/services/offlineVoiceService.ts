@@ -496,9 +496,23 @@ interface SpeechRecognitionErrorEventLike {
   message?: string;
 }
 
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  maxAlternatives?: number;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+}
+
 interface IWindowWithSpeech extends Window {
-  SpeechRecognition?: new () => any;
-  webkitSpeechRecognition?: new () => any;
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 }
 
 function mapRecognitionError(errorCode: string | undefined): string | null {
@@ -526,7 +540,7 @@ function mapRecognitionError(errorCode: string | undefined): string | null {
  * FloatingLabNavigator and HandsFreeVoiceCoach.
  */
 class OfflineVoiceAssistantService {
-  private recognition: any = null;
+  private recognition: SpeechRecognitionLike | null = null;
   private synthesis: SpeechSynthesis | null = null;
   private listeners: Set<VoiceStateListener> = new Set();
   private historyListeners: Set<VoiceHistoryListener> = new Set();
@@ -543,9 +557,12 @@ class OfflineVoiceAssistantService {
   );
   private pendingAction: PendingVoiceAction | null = null;
   private isListening = false;
+  private isListeningDesired = false;
   private isSpeaking = false;
   private shouldRestartOnEnd = false;
   private selectedVoice: SpeechSynthesisVoice | null = null;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private speakingWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private interimTranscript = '';
   private lastTranscript = '';
   private lastStepCompleteChimeAt: number | null = null;
@@ -554,6 +571,7 @@ class OfflineVoiceAssistantService {
   private activeResultCallback: ((spokenText: string, meta?: VoiceResultMetadata) => void) | null = null;
   private activeInterimCallback: ((interimText: string) => void) | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private invalidStateRestartTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -684,21 +702,36 @@ class OfflineVoiceAssistantService {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+    if (this.invalidStateRestartTimer !== null) {
+      clearTimeout(this.invalidStateRestartTimer);
+      this.invalidStateRestartTimer = null;
+    }
+  }
+
+  private clearSpeakingWatchdog() {
+    if (this.speakingWatchdogTimer !== null) {
+      clearTimeout(this.speakingWatchdogTimer);
+      this.speakingWatchdogTimer = null;
+    }
   }
 
   private safeStartRecognition() {
-    if (!this.recognition) return;
+    if (!this.recognition || !this.isListeningDesired) return;
     try {
       this.recognition.continuous = this.continuousMode;
       this.recognition.interimResults = true;
       this.recognition.start();
-    } catch (e: any) {
-      if (e?.name === 'InvalidStateError') {
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name === 'InvalidStateError') {
         try {
           this.recognition.stop();
-          setTimeout(() => {
+          if (this.invalidStateRestartTimer !== null) {
+            clearTimeout(this.invalidStateRestartTimer);
+          }
+          this.invalidStateRestartTimer = setTimeout(() => {
+            this.invalidStateRestartTimer = null;
             try {
-              if (this.shouldRestartOnEnd || !this.continuousMode) {
+              if (this.recognition && this.isListeningDesired && !this.isSpeaking) {
                 this.recognition.continuous = this.continuousMode;
                 this.recognition.interimResults = true;
                 this.recognition.start();
@@ -713,6 +746,7 @@ class OfflineVoiceAssistantService {
       } else {
         this.lastError = 'Unable to start browser speech recognition.';
         this.shouldRestartOnEnd = false;
+        this.isListeningDesired = false;
         this.emitState();
       }
     }
@@ -897,16 +931,22 @@ class OfflineVoiceAssistantService {
 
   private emitState() {
     const s = this.getState();
-    this.listeners.forEach((fn) => fn(s));
+    this.listeners.forEach((fn) => {
+      try {
+        fn(s);
+      } catch {
+        // Isolate listener failures so other subscribers still receive state updates
+      }
+    });
   }
 
   public getCommandHistory(): VoiceCommandLogEntry[] {
-    return this.commandHistory;
+    return [...this.commandHistory];
   }
 
   public subscribeHistory(listener: VoiceHistoryListener): () => void {
     this.historyListeners.add(listener);
-    listener(this.commandHistory);
+    listener([...this.commandHistory]);
     return () => {
       this.historyListeners.delete(listener);
     };
@@ -914,7 +954,13 @@ class OfflineVoiceAssistantService {
 
   private emitHistory() {
     const snapshot = [...this.commandHistory];
-    this.historyListeners.forEach((fn) => fn(snapshot));
+    this.historyListeners.forEach((fn) => {
+      try {
+        fn(snapshot);
+      } catch {
+        // Isolate subscriber errors
+      }
+    });
   }
 
   public addCommandLog(
@@ -1074,6 +1120,7 @@ class OfflineVoiceAssistantService {
     this.interimTranscript = '';
     this.activeResultCallback = onResult;
     this.activeInterimCallback = options?.onInterim || null;
+    this.isListeningDesired = true;
     this.shouldRestartOnEnd = this.continuousMode;
     this.emitState();
 
@@ -1082,6 +1129,7 @@ class OfflineVoiceAssistantService {
 
   public stopListening() {
     this.clearRestartTimer();
+    this.isListeningDesired = false;
     this.shouldRestartOnEnd = false;
     this.activeResultCallback = null;
     this.activeInterimCallback = null;
@@ -1151,8 +1199,19 @@ class OfflineVoiceAssistantService {
     const sentences = clean.split(/(?<=[.?!])\s+/).filter(Boolean);
     const spokenSlice = sentences.slice(0, 3).join(' ').slice(0, 320);
 
+    // Pause active speech recognition so the assistant does not capture its own TTS audio
+    if (this.recognition && this.isListening) {
+      this.clearRestartTimer();
+      try {
+        this.recognition.stop();
+      } catch {
+        // Ignore stop error if recognition already transitioned
+      }
+    }
+
     try {
       const utterance = new SpeechSynthesisUtterance(spokenSlice);
+      this.activeUtterance = utterance;
       utterance.lang = this.language === 'TL' ? 'tl-PH' : 'en-US';
       if (this.selectedVoice) {
         utterance.voice = this.selectedVoice;
@@ -1160,39 +1219,72 @@ class OfflineVoiceAssistantService {
       utterance.rate = 1.05;
       utterance.pitch = 1.0;
 
-      utterance.onstart = () => {
-        this.isSpeaking = true;
-        this.emitState();
-      };
-
       const finishSpeaking = () => {
         if (this.synthesis?.speaking || this.synthesis?.pending) {
           return;
         }
+        this.clearSpeakingWatchdog();
+        this.activeUtterance = null;
         this.isSpeaking = false;
         this.emitState();
-        if (this.shouldRestartOnEnd && this.continuousMode && !this.isListening && this.activeResultCallback) {
+        if (
+          this.isListeningDesired &&
+          this.shouldRestartOnEnd &&
+          this.continuousMode &&
+          !this.isListening &&
+          this.activeResultCallback
+        ) {
           this.clearRestartTimer();
           this.restartTimer = setTimeout(() => {
-            if (this.shouldRestartOnEnd && this.continuousMode && !this.isSpeaking) {
+            if (this.isListeningDesired && this.shouldRestartOnEnd && this.continuousMode && !this.isSpeaking) {
               this.safeStartRecognition();
             }
           }, 220);
         }
       };
 
+      utterance.onstart = () => {
+        this.isSpeaking = true;
+        this.emitState();
+      };
       utterance.onend = finishSpeaking;
       utterance.onerror = finishSpeaking;
+
+      this.isSpeaking = true;
+      this.emitState();
+      this.clearSpeakingWatchdog();
+      // Watchdog prevents stuck isSpeaking=true if Chromium drops onend
+      this.speakingWatchdogTimer = setTimeout(() => {
+        this.speakingWatchdogTimer = null;
+        if (this.isSpeaking && !this.synthesis?.speaking) {
+          this.activeUtterance = null;
+          this.isSpeaking = false;
+          this.emitState();
+          if (
+            this.isListeningDesired &&
+            this.shouldRestartOnEnd &&
+            this.continuousMode &&
+            !this.isListening &&
+            this.activeResultCallback
+          ) {
+            this.safeStartRecognition();
+          }
+        }
+      }, 30_000);
 
       this.synthesis.speak(utterance);
     } catch (e) {
       console.warn('Speech synthesis speak error:', e);
+      this.clearSpeakingWatchdog();
+      this.activeUtterance = null;
       this.isSpeaking = false;
       this.emitState();
     }
   }
 
   public stopSpeaking() {
+    this.clearSpeakingWatchdog();
+    this.activeUtterance = null;
     if (this.synthesis) {
       try {
         this.synthesis.cancel();

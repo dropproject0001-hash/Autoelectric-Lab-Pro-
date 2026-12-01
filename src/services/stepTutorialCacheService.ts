@@ -87,23 +87,27 @@ export async function getCachedStepTutorial(
   const db = await openTutorialDb();
   if (!db) return null;
 
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.get(cacheKey);
-      req.onsuccess = () => {
-        const result = (req.result as CachedStepTutorialEntry | undefined) ?? null;
-        if (result) {
-          memoryCache.set(cacheKey, result);
-        }
-        resolve(result);
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+  try {
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.get(cacheKey);
+        req.onsuccess = () => {
+          const result = (req.result as CachedStepTutorialEntry | undefined) ?? null;
+          if (result) {
+            memoryCache.set(cacheKey, result);
+          }
+          resolve(result);
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function saveCachedStepTutorial(
@@ -115,17 +119,22 @@ export async function saveCachedStepTutorial(
   const db = await openTutorialDb();
   if (!db) return;
 
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.put(entry);
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  try {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put(entry);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function listCachedKeysForModule(
@@ -147,32 +156,36 @@ export async function listCachedKeysForModule(
   const db = await openTutorialDb();
   if (!db) return out;
 
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        const items = Array.isArray(req.result)
-          ? (req.result as CachedStepTutorialEntry[])
-          : [];
-        for (const item of items) {
-          memoryCache.set(item.cacheKey, item);
-          if (
-            item.moduleId === moduleId &&
-            item.narrationStyle === narrationStyle &&
-            item.durationSec === durationSec
-          ) {
-            out[item.stepId] = item;
+  try {
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const items = Array.isArray(req.result)
+            ? (req.result as CachedStepTutorialEntry[])
+            : [];
+          for (const item of items) {
+            memoryCache.set(item.cacheKey, item);
+            if (
+              item.moduleId === moduleId &&
+              item.narrationStyle === narrationStyle &&
+              item.durationSec === durationSec
+            ) {
+              out[item.stepId] = item;
+            }
           }
-        }
+          resolve(out);
+        };
+        req.onerror = () => resolve(out);
+      } catch {
         resolve(out);
-      };
-      req.onerror = () => resolve(out);
-    } catch {
-      resolve(out);
-    }
-  });
+      }
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function clearStepTutorialCacheForModule(moduleId?: string): Promise<void> {
@@ -190,33 +203,37 @@ export async function clearStepTutorialCacheForModule(moduleId?: string): Promis
   const db = await openTutorialDb();
   if (!db) return;
 
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      if (!moduleId) {
-        const clearReq = store.clear();
-        clearReq.onsuccess = () => resolve();
-        clearReq.onerror = () => resolve();
-        return;
-      }
-      const getReq = store.getAll();
-      getReq.onsuccess = () => {
-        const items = Array.isArray(getReq.result)
-          ? (getReq.result as CachedStepTutorialEntry[])
-          : [];
-        for (const item of items) {
-          if (item.moduleId === moduleId) {
-            store.delete(item.cacheKey);
-          }
+  try {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+        if (!moduleId) {
+          store.clear();
+          return;
         }
+        const getReq = store.getAll();
+        getReq.onsuccess = () => {
+          const items = Array.isArray(getReq.result)
+            ? (getReq.result as CachedStepTutorialEntry[])
+            : [];
+          for (const item of items) {
+            if (item.moduleId === moduleId) {
+              store.delete(item.cacheKey);
+            }
+          }
+        };
+        getReq.onerror = () => resolve();
+      } catch {
         resolve();
-      };
-      getReq.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+      }
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function loadOrGenerateStepTutorial(params: {

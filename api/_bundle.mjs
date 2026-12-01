@@ -375,7 +375,6 @@ var DEFAULT_FREE_TIER_CANDIDATES = [
   { modelId: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash (Free Tier)", rpmLimit: 10, rpdLimit: 250 },
   { modelId: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite (Free Tier)", rpmLimit: 15, rpdLimit: 500 },
   { modelId: "gemini-3.5-flash-lite", displayName: "Gemini 3.5 Flash-Lite (Free Tier)", rpmLimit: 15, rpdLimit: 500 },
-  { modelId: "gemini-2.0-flash", displayName: "Gemini 2.0 Flash (Free Tier)", rpmLimit: 10, rpdLimit: 250 },
   { modelId: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen (Free Tier)", rpmLimit: 8, rpdLimit: 200 },
   { modelId: "gemini-3.1-flash-lite", displayName: "Gemini 3.1 Flash-Lite (Free Tier)", rpmLimit: 12, rpdLimit: 400 }
 ];
@@ -428,6 +427,26 @@ var adminNotifications = [];
 var credentialRotationIntervalDays = 90;
 var lastKeyRotatedAt = null;
 var rotationHistory = [];
+var gatewayClientCache = /* @__PURE__ */ new Map();
+var GATEWAY_UPSTREAM_TIMEOUT_MS = 25e3;
+function isEmergencyCloudShutoffActive() {
+  return cloudShutoffActive;
+}
+function getEmergencyCloudShutoffReason() {
+  return shutoffReason;
+}
+function getCachedGatewayClient(apiKey) {
+  let client = gatewayClientCache.get(apiKey);
+  if (!client) {
+    if (gatewayClientCache.size >= 16) {
+      const oldestKey = gatewayClientCache.keys().next().value;
+      if (oldestKey) gatewayClientCache.delete(oldestKey);
+    }
+    client = new GoogleGenAI({ apiKey });
+    gatewayClientCache.set(apiKey, client);
+  }
+  return client;
+}
 function appendAudit(entry) {
   const rec = {
     id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -577,6 +596,9 @@ function recordCredentialRotationAudit(params) {
     actor: params.actor,
     note: params.note.trim() || "Manual key rotation completed per checklist."
   });
+  if (rotationHistory.length > 200) {
+    rotationHistory.length = 200;
+  }
   appendAudit({
     actor: params.actor,
     action: "CREDENTIAL_ROTATION_RECORDED",
@@ -750,6 +772,14 @@ async function executeFreeTierGatewayPrompt(params) {
   const nowMs = Date.now();
   minuteTimestamps.push(nowMs);
   dailyTimestamps.push(nowMs);
+  let scrubbedSystemInstruction;
+  let totalRedactions = policy.privacyRedactions ?? 0;
+  if (params.systemInstruction) {
+    const scrubbedSys = scrubSensitiveDataForCloud(params.systemInstruction);
+    scrubbedSystemInstruction = scrubbedSys.sanitizedText;
+    privacyRedactionsCount += scrubbedSys.redactedCount;
+    totalRedactions += scrubbedSys.redactedCount;
+  }
   try {
     let text2 = "";
     if (params.customExecutorForTests) {
@@ -759,20 +789,34 @@ async function executeFreeTierGatewayPrompt(params) {
       });
     } else {
       const apiKey = getSinglePrimaryGeminiApiKey(params.env);
-      const ai = new GoogleGenAI({ apiKey });
-      const res = await ai.models.generateContent({
+      const ai = getCachedGatewayClient(apiKey);
+      let timeoutId = null;
+      const sdkPromise = ai.models.generateContent({
         model: params.modelId,
         contents: policy.sanitizedPrompt || "",
-        config: params.systemInstruction ? { systemInstruction: params.systemInstruction } : void 0
+        config: scrubbedSystemInstruction ? { systemInstruction: scrubbedSystemInstruction } : void 0
       });
-      text2 = res.text || "";
+      sdkPromise.catch(() => {
+      });
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error("UPSTREAM_TIMEOUT: Free-tier Gemini gateway timed out")),
+          GATEWAY_UPSTREAM_TIMEOUT_MS
+        );
+      });
+      try {
+        const res = await Promise.race([sdkPromise, timeoutPromise]);
+        text2 = res.text || "";
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+      }
     }
     appendAudit({
       actor: params.actor,
       action: "GATEWAY_REQUEST_SUCCEEDED",
       target: params.modelId,
       outcome: "ALLOWED",
-      detail: `Completed free-tier request (privacyRedactions=${policy.privacyRedactions ?? 0}).`
+      detail: `Completed free-tier request (privacyRedactions=${totalRedactions}).`
     });
     return {
       ok: true,
@@ -781,10 +825,17 @@ async function executeFreeTierGatewayPrompt(params) {
       reply: text2,
       model: params.modelId,
       fallbackToLocalAi: false,
-      privacyRedactions: policy.privacyRedactions
+      privacyRedactions: totalRedactions
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Upstream free-tier Gemini error";
+    const isQuotaError = /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
+    if (!isQuotaError) {
+      const minIdx = minuteTimestamps.lastIndexOf(nowMs);
+      if (minIdx !== -1) minuteTimestamps.splice(minIdx, 1);
+      const dayIdx = dailyTimestamps.lastIndexOf(nowMs);
+      if (dayIdx !== -1) dailyTimestamps.splice(dayIdx, 1);
+    }
     appendAudit({
       actor: params.actor,
       action: "GATEWAY_UPSTREAM_FAILED",
@@ -949,6 +1000,14 @@ var QuotaManager = class {
         rpmLimit: k.rpmLimit ?? 15,
         priority: k.priority ?? idx + 1
       }));
+      const validKeyIds = new Set(this.keys.map((k) => k.id));
+      for (const kId of this.keyBuckets.keys()) {
+        if (!validKeyIds.has(kId)) this.keyBuckets.delete(kId);
+      }
+      for (const pKey of this.pairBuckets.keys()) {
+        const keyPart = pKey.split("::")[0];
+        if (!validKeyIds.has(keyPart)) this.pairBuckets.delete(pKey);
+      }
     }
     if (config2.endpoints !== void 0) {
       this.endpoints = config2.endpoints.map((e, idx) => ({
@@ -957,6 +1016,14 @@ var QuotaManager = class {
         endpoint: e.endpoint || e.id,
         priority: e.priority ?? idx + 1
       }));
+      const validEndpointIds = new Set(this.endpoints.map((e) => e.id));
+      for (const epId of this.endpointBuckets.keys()) {
+        if (!validEndpointIds.has(epId)) this.endpointBuckets.delete(epId);
+      }
+      for (const pKey of this.pairBuckets.keys()) {
+        const epPart = pKey.split("::")[1];
+        if (!validEndpointIds.has(epPart)) this.pairBuckets.delete(pKey);
+      }
     }
     if (config2.switchThresholdRatio !== void 0) {
       this.switchThresholdRatio = clamp(config2.switchThresholdRatio, 0.1, 0.99);
@@ -1458,6 +1525,10 @@ function hasConfiguredGeminiKeys() {
 function getGeminiClientForApiKey(apiKey) {
   let client = clientCacheByKey.get(apiKey);
   if (!client) {
+    if (clientCacheByKey.size >= 32) {
+      const oldestKey = clientCacheByKey.keys().next().value;
+      if (oldestKey) clientCacheByKey.delete(oldestKey);
+    }
     client = new GoogleGenAI2({
       apiKey,
       httpOptions: {
@@ -1581,8 +1652,19 @@ function createGeminiImageAnalysisProvider() {
       const isMacroCrop = Boolean(
         input.regionBox && (input.regionBox.xmin !== void 0 || input.regionBox.ymin !== void 0)
       );
+      if (isEmergencyCloudShutoffActive()) {
+        throw new ImageAnalysisProviderError(
+          getEmergencyCloudShutoffReason() || "Cloud AI shutoff is active. Local CV remains available.",
+          503,
+          "gemini",
+          "UPSTREAM_ERROR"
+        );
+      }
       const promptText = buildPcbPromptText(input.documentName, isMacroCrop);
-      const plan = selectFreeTierRoutes(preferredModel, ["gemini-3.1-flash-lite"]);
+      const plan = selectFreeTierRoutes(preferredModel, [
+        "gemini-3.1-flash-lite",
+        ...GEMINI_SDK_STANDARD_FALLBACK_MODELS
+      ]);
       if (plan.allInCooldown || plan.candidates.length === 0) {
         throw new ImageAnalysisProviderError(
           `Free-tier Gemini Vision pool is cooling down (retry in ~${plan.earliestRetryAfterSec}s). Local CV remains active.`,
@@ -1731,6 +1813,8 @@ function createGeminiImageAnalysisProvider() {
                 required: ["analysisSummary", "components", "nets"]
               }
             }
+          });
+          generatePromise.catch(() => {
           });
           const timeoutPromise = new Promise((_resolve, reject) => {
             controller.signal.addEventListener(
@@ -2079,7 +2163,7 @@ function getHmacSecret() {
     }
     fs.mkdirSync(path.dirname(keyPath), { recursive: true });
     const generated = crypto.randomBytes(32).toString("hex");
-    const tmpKeyPath = `${keyPath}.${process.pid}.tmp`;
+    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
     fs.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
     fs.renameSync(tmpKeyPath, keyPath);
     cachedHmacSecret = generated;
@@ -2115,7 +2199,7 @@ function persistTrialStoreToDisk(nowMs = Date.now()) {
       })),
       adminSessionMinIssuedAtMs
     };
-    const tmpPath = `${filePath}.${process.pid}.${nowMs}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${nowMs}.${crypto.randomBytes(6).toString("hex")}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -2205,6 +2289,11 @@ function checkRateBucket(buckets, key, windowMs, maxAttempts, nowMs = Date.now()
       } else if (active.length !== times.length) {
         buckets.set(k, active);
       }
+    }
+    while (buckets.size > 1e4) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === void 0) break;
+      buckets.delete(oldestKey);
     }
   }
   return { allowed: true };
@@ -4224,22 +4313,26 @@ async function requireAuthOrTrialSession(req, res, next) {
   }
   const token = authHeader.slice("Bearer ".length).trim();
   const deviceIdHeader = typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
-  const verified = await verifyAnyAccessBearerToken(token, deviceIdHeader);
-  if (!verified.valid || !verified.authUser) {
-    res.status(verified.statusCode || 401).json({
-      error: verified.error || "Authentication required.",
-      code: verified.code || "INVALID_TOKEN"
-    });
-    return;
+  try {
+    const verified = await verifyAnyAccessBearerToken(token, deviceIdHeader);
+    if (!verified.valid || !verified.authUser) {
+      res.status(verified.statusCode || 401).json({
+        error: verified.error || "Authentication required.",
+        code: verified.code || "INVALID_TOKEN"
+      });
+      return;
+    }
+    req.authUser = verified.authUser;
+    if (verified.trialAccess) {
+      req.trialAccess = verified.trialAccess;
+    }
+    if (verified.isPinAdmin) {
+      req.isPinAdmin = true;
+    }
+    next();
+  } catch (err) {
+    next(err);
   }
-  req.authUser = verified.authUser;
-  if (verified.trialAccess) {
-    req.trialAccess = verified.trialAccess;
-  }
-  if (verified.isPinAdmin) {
-    req.isPinAdmin = true;
-  }
-  next();
 }
 
 // src/server/services/connectionHealthService.ts
@@ -4392,20 +4485,27 @@ var requireAuth = async (req, res, next) => {
     try {
       const adminAuth = await getAdminAuth();
       const decodedToken = await adminAuth.verifyIdToken(token);
+      if (decodedToken.email && decodedToken.email_verified !== true) {
+        return res.status(403).json({ error: "Forbidden: Verified email address required" });
+      }
       req.user = decodedToken;
       return next();
     } catch (adminErr) {
       const code = adminErr && typeof adminErr === "object" && "code" in adminErr ? String(adminErr.code) : "";
-      if (code === "ERR_REQUIRE_ESM" || code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND") {
-        const verified = await verifyFirebaseIdToken(token);
-        req.user = {
-          uid: verified.uid,
-          email: verified.email ?? void 0,
-          email_verified: verified.emailVerified
-        };
-        return next();
+      const isTerminalTokenRejection = code === "auth/id-token-expired" || code === "auth/id-token-revoked" || code === "auth/argument-error" || code === "auth/user-disabled";
+      if (isTerminalTokenRejection) {
+        throw adminErr;
       }
-      throw adminErr;
+      const verified = await verifyFirebaseIdToken(token);
+      if (verified.email && verified.emailVerified !== true) {
+        return res.status(403).json({ error: "Forbidden: Verified email address required" });
+      }
+      req.user = {
+        uid: verified.uid,
+        email: verified.email ?? void 0,
+        email_verified: verified.emailVerified
+      };
+      return next();
     }
   } catch (error) {
     console.error("Error verifying Firebase ID token:", error);
@@ -4481,8 +4581,11 @@ function resolveSslConfig() {
 var createPool = () => {
   if (!global._postgresPool) {
     const ssl = resolveSslConfig();
+    const parsedPort = Number(process.env.SQL_PORT || 5432);
+    const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 5432;
     global._postgresPool = new Pool({
       host: process.env.SQL_HOST,
+      port,
       user: process.env.SQL_USER,
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
@@ -21156,7 +21259,7 @@ var MAX_DIMENSION_PX = 12e3;
 var MAX_PIXELS = 48e6;
 function readPngDimensions(buf) {
   if (buf.length < 24) return null;
-  if (buf[0] !== 137 || buf[1] !== 80 || buf[2] !== 78 || buf[3] !== 71 || buf[4] !== 13 || buf[5] !== 10 || buf[6] !== 26 || buf[7] !== 10) {
+  if (buf[0] !== 137 || buf[1] !== 80 || buf[2] !== 78 || buf[3] !== 71 || buf[4] !== 13 || buf[5] !== 10 || buf[6] !== 26 || buf[7] !== 10 || buf[12] !== 73 || buf[13] !== 72 || buf[14] !== 68 || buf[15] !== 82) {
     return null;
   }
   const width = buf.readUInt32BE(16);
@@ -21171,6 +21274,10 @@ function readJpegDimensions(buf) {
       offset += 1;
       continue;
     }
+    while (offset + 1 < buf.length && buf[offset + 1] === 255) {
+      offset += 1;
+    }
+    if (offset + 1 >= buf.length) break;
     const marker = buf[offset + 1];
     if (marker >= 192 && marker <= 195 || marker >= 197 && marker <= 199 || marker >= 201 && marker <= 203 || marker >= 205 && marker <= 207) {
       if (offset + 8 >= buf.length) return null;
@@ -21223,7 +21330,7 @@ function validateImagePayload(imageBase64, mimeType) {
       error: `Unsupported image MIME type "${cleanMime}". Allowed: JPEG, PNG, WebP.`
     };
   }
-  const stripped = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "").trim();
+  const stripped = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+(?:;[^;,]+)*;base64,/i, "").trim();
   if (!stripped || stripped.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(stripped)) {
     return {
       ok: false,
@@ -21258,14 +21365,19 @@ function validateImagePayload(imageBase64, mimeType) {
     };
   }
   const dims = pngDims ?? (isJpeg ? readJpegDimensions(buf) : readWebpDimensions(buf));
-  if (dims) {
-    if (dims.width <= 0 || dims.height <= 0 || dims.width > MAX_DIMENSION_PX || dims.height > MAX_DIMENSION_PX || dims.width * dims.height > MAX_PIXELS) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: `Image dimensions (${dims.width}\xD7${dims.height}) exceed safe processing limits.`
-      };
-    }
+  if (!dims) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: "IMAGE_DIMENSIONS_UNREADABLE: Unable to read image header dimensions."
+    };
+  }
+  if (dims.width <= 0 || dims.height <= 0 || dims.width > MAX_DIMENSION_PX || dims.height > MAX_DIMENSION_PX || dims.width * dims.height > MAX_PIXELS) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Image dimensions (${dims.width}\xD7${dims.height}) exceed safe processing limits.`
+    };
   }
   const normalizedMimeType = pngDims ? "image/png" : isWebp ? "image/webp" : "image/jpeg";
   return {
@@ -21358,9 +21470,10 @@ function pruneCache(map, now) {
       map.delete(k);
     }
   }
-  if (map.size > MAX_CACHE_ENTRIES) {
+  while (map.size > MAX_CACHE_ENTRIES) {
     const firstKey = map.keys().next().value;
-    if (firstKey !== void 0) map.delete(firstKey);
+    if (firstKey === void 0) break;
+    map.delete(firstKey);
   }
 }
 function normalizeVin(rawVin) {
@@ -21779,13 +21892,24 @@ async function fetchNhtsaRecallsAndComplaints(make, model, modelYear) {
     if (err instanceof NhtsaUpstreamError) throw err;
     throw new NhtsaUpstreamError("Unable to reach NHTSA Recalls & Complaints API.", 502, true);
   }
-  const recalls = recallsSettled.status === "fulfilled" ? parseNhtsaRecallsPayload(recallsSettled.value) : [];
-  const parsedComplaints = complaintsSettled.status === "fulfilled" ? parseNhtsaComplaintsPayload(complaintsSettled.value) : { items: [], totalCount: 0 };
+  const recallsFailed = recallsSettled.status === "rejected";
+  const complaintsFailed = complaintsSettled.status === "rejected";
+  const recalls = !recallsFailed ? parseNhtsaRecallsPayload(recallsSettled.value) : hit?.value.recalls ?? [];
+  const parsedComplaints = !complaintsFailed ? parseNhtsaComplaintsPayload(complaintsSettled.value) : hit ? { items: hit.value.complaints, totalCount: hit.value.complaintCount } : { items: [], totalCount: 0 };
   const entryValue = {
     recalls,
     complaints: parsedComplaints.items,
     complaintCount: parsedComplaints.totalCount
   };
+  if (recallsFailed || complaintsFailed) {
+    return {
+      ...entryValue,
+      cached: Boolean(hit && recallsFailed),
+      stale: true,
+      fetchedAt: new Date(hit && recallsFailed ? hit.fetchedAtMs : now).toISOString(),
+      expiresAt: new Date(now).toISOString()
+    };
+  }
   pruneCache(recallsCache, now);
   const expiresAtMs = now + ttlMs;
   recallsCache.set(cacheKey, { value: entryValue, fetchedAtMs: now, expiresAtMs });
@@ -22138,6 +22262,18 @@ function recordFailedAttempt(ipKey, nowMs) {
   const ipList = (ipFailureBuckets.get(ipKey) || []).filter((t) => t > ipWindowStart);
   ipList.push(nowMs);
   ipFailureBuckets.set(ipKey, ipList);
+  if (ipFailureBuckets.size > 1e4) {
+    for (const [k, times] of ipFailureBuckets.entries()) {
+      if (times.every((t) => t <= ipWindowStart)) {
+        ipFailureBuckets.delete(k);
+      }
+    }
+    while (ipFailureBuckets.size > 1e4) {
+      const oldestKey = ipFailureBuckets.keys().next().value;
+      if (oldestKey === void 0) break;
+      ipFailureBuckets.delete(oldestKey);
+    }
+  }
 }
 function mintMasterAdminProof(nowMs) {
   const proof = Object.freeze({
@@ -22453,7 +22589,7 @@ function getHmacSecret2() {
     }
     fs3.mkdirSync(path4.dirname(keyPath), { recursive: true });
     const generated = crypto4.randomBytes(32).toString("hex");
-    const tmpKeyPath = `${keyPath}.${process.pid}.tmp`;
+    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto4.randomBytes(6).toString("hex")}.tmp`;
     fs3.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
     fs3.renameSync(tmpKeyPath, keyPath);
     cachedGeneratedHmacSecret = generated;
@@ -22476,7 +22612,7 @@ function persistLicenseStoreToDisk() {
       activeLicenseIdByUid: Object.fromEntries(activeLicenseIdByUid.entries()),
       verifiedAdminUids: Array.from(verifiedAdminUids.values())
     };
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto4.randomBytes(6).toString("hex")}.tmp`;
     fs3.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -22672,6 +22808,17 @@ function checkRedeemRateLimit(key, nowMs = Date.now()) {
   }
   list.push(nowMs);
   redeemAttemptsByKey.set(key, list);
+  if (redeemAttemptsByKey.size > 1e4) {
+    for (const [k, times] of redeemAttemptsByKey.entries()) {
+      const active = times.filter((t) => t > windowStart);
+      if (active.length === 0) redeemAttemptsByKey.delete(k);
+    }
+    while (redeemAttemptsByKey.size > 1e4) {
+      const oldestKey = redeemAttemptsByKey.keys().next().value;
+      if (oldestKey === void 0) break;
+      redeemAttemptsByKey.delete(oldestKey);
+    }
+  }
   return { allowed: true };
 }
 async function redeemLicenseCode(params) {
@@ -22992,7 +23139,7 @@ function persistLedgerToDisk() {
       updatedAtMs: Date.now(),
       issuedLedger: issuedLedger.slice(0, 200)
     };
-    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
     fs4.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -23056,7 +23203,7 @@ function getOrInitializeServerSigningKeys() {
   try {
     const privateKeyJwk = privateKey.export({ format: "jwk" });
     fs4.mkdirSync(path5.dirname(keyFilePath), { recursive: true });
-    const tmpKeyPath = `${keyFilePath}.${process.pid}.tmp`;
+    const tmpKeyPath = `${keyFilePath}.${process.pid}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
     fs4.writeFileSync(tmpKeyPath, JSON.stringify(privateKeyJwk), {
       encoding: "utf8",
       mode: 384
@@ -24352,6 +24499,7 @@ function createAutoelectricApiApp() {
   const userBuckets = /* @__PURE__ */ new Map();
   const ipBuckets = /* @__PURE__ */ new Map();
   let activeAiRequests = 0;
+  const MAX_RATE_BUCKETS = 1e4;
   const pruneBuckets = (buckets, windowStart) => {
     if (buckets.size > 128) {
       for (const [key, list] of buckets.entries()) {
@@ -24362,42 +24510,43 @@ function createAutoelectricApiApp() {
           buckets.set(key, active);
         }
       }
+      while (buckets.size > MAX_RATE_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === void 0) break;
+        buckets.delete(oldestKey);
+      }
     }
   };
-  const checkBucket = (buckets, key, max, now) => {
+  const peekBucket = (buckets, key, max, now) => {
     const windowStart = now - rateLimitWindowMs;
     const timestamps = (buckets.get(key) || []).filter((t) => t > windowStart);
     if (timestamps.length >= max) {
       buckets.set(key, timestamps);
       const oldest = timestamps[0];
       const retryAfterSec = Math.max(1, Math.ceil((oldest + rateLimitWindowMs - now) / 1e3));
-      return { allowed: false, retryAfterSec };
+      return { allowed: false, retryAfterSec, timestamps, windowStart };
     }
+    return { allowed: true, timestamps, windowStart };
+  };
+  const commitBucket = (buckets, key, timestamps, now, windowStart) => {
     timestamps.push(now);
     buckets.set(key, timestamps);
     pruneBuckets(buckets, windowStart);
+  };
+  const checkBucket = (buckets, key, max, now) => {
+    const peek = peekBucket(buckets, key, max, now);
+    if (!peek.allowed) {
+      return { allowed: false, retryAfterSec: peek.retryAfterSec };
+    }
+    commitBucket(buckets, key, peek.timestamps, now, peek.windowStart);
     return { allowed: true };
   };
   const aiRateAndConcurrencyGuard = (req, res, next) => {
-    const now = Date.now();
-    const uidKey = req.authUser?.uid ? `uid:${req.authUser.uid}` : null;
-    const ipKey = `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
-    if (uidKey) {
-      const userCheck = checkBucket(userBuckets, uidKey, userRateLimitMax, now);
-      if (!userCheck.allowed) {
-        res.setHeader("Retry-After", String(userCheck.retryAfterSec));
-        return res.status(429).json({
-          error: `Per-user AI rate limit exceeded (max ${userRateLimitMax}/minute). Retry in ${userCheck.retryAfterSec}s.`,
-          code: "USER_RATE_LIMITED"
-        });
-      }
-    }
-    const ipCheck = checkBucket(ipBuckets, ipKey, ipRateLimitMax, now);
-    if (!ipCheck.allowed) {
-      res.setHeader("Retry-After", String(ipCheck.retryAfterSec));
-      return res.status(429).json({
-        error: `IP rate limit exceeded (max ${ipRateLimitMax}/minute). Retry in ${ipCheck.retryAfterSec}s.`,
-        code: "IP_RATE_LIMITED"
+    if (isEmergencyCloudShutoffActive() && req.path !== "/api/autoelectric/ai/gateway") {
+      return res.status(503).json({
+        error: `${getEmergencyCloudShutoffReason() || "Cloud AI shutoff is active."} Continuing with Local AI / Database-Only mode.`,
+        code: "CLOUD_SHUTOFF_ACTIVE",
+        fallbackToLocalAi: true
       });
     }
     if (activeAiRequests >= maxConcurrentAiRequests) {
@@ -24407,6 +24556,29 @@ function createAutoelectricApiApp() {
         code: "SERVER_BUSY"
       });
     }
+    const now = Date.now();
+    const uidKey = req.authUser?.uid ? `uid:${req.authUser.uid}` : null;
+    const ipKey = `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
+    const userPeek = uidKey ? peekBucket(userBuckets, uidKey, userRateLimitMax, now) : null;
+    if (userPeek && !userPeek.allowed) {
+      res.setHeader("Retry-After", String(userPeek.retryAfterSec));
+      return res.status(429).json({
+        error: `Per-user AI rate limit exceeded (max ${userRateLimitMax}/minute). Retry in ${userPeek.retryAfterSec}s.`,
+        code: "USER_RATE_LIMITED"
+      });
+    }
+    const ipPeek = peekBucket(ipBuckets, ipKey, ipRateLimitMax, now);
+    if (!ipPeek.allowed) {
+      res.setHeader("Retry-After", String(ipPeek.retryAfterSec));
+      return res.status(429).json({
+        error: `IP rate limit exceeded (max ${ipRateLimitMax}/minute). Retry in ${ipPeek.retryAfterSec}s.`,
+        code: "IP_RATE_LIMITED"
+      });
+    }
+    if (uidKey && userPeek) {
+      commitBucket(userBuckets, uidKey, userPeek.timestamps, now, userPeek.windowStart);
+    }
+    commitBucket(ipBuckets, ipKey, ipPeek.timestamps, now, ipPeek.windowStart);
     activeAiRequests += 1;
     let released = false;
     const release = () => {
@@ -24425,24 +24597,82 @@ function createAutoelectricApiApp() {
     const now = Date.now();
     const uidKey = req.authUser?.uid ? `uid:${req.authUser.uid}` : null;
     const ipKey = `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
-    if (uidKey) {
-      const userCheck = checkBucket(nhtsaUserBuckets, uidKey, 30, now);
-      if (!userCheck.allowed) {
-        res.setHeader("Retry-After", String(userCheck.retryAfterSec));
-        return res.status(429).json({
-          error: `Per-user NHTSA lookup rate limit exceeded (max 30/minute). Retry in ${userCheck.retryAfterSec}s.`,
-          code: "USER_RATE_LIMITED"
-        });
-      }
-    }
-    const ipCheck = checkBucket(nhtsaIpBuckets, ipKey, 60, now);
-    if (!ipCheck.allowed) {
-      res.setHeader("Retry-After", String(ipCheck.retryAfterSec));
+    const userPeek = uidKey ? peekBucket(nhtsaUserBuckets, uidKey, 30, now) : null;
+    if (userPeek && !userPeek.allowed) {
+      res.setHeader("Retry-After", String(userPeek.retryAfterSec));
       return res.status(429).json({
-        error: `IP NHTSA lookup rate limit exceeded (max 60/minute). Retry in ${ipCheck.retryAfterSec}s.`,
+        error: `Per-user NHTSA lookup rate limit exceeded (max 30/minute). Retry in ${userPeek.retryAfterSec}s.`,
+        code: "USER_RATE_LIMITED"
+      });
+    }
+    const ipPeek = peekBucket(nhtsaIpBuckets, ipKey, 60, now);
+    if (!ipPeek.allowed) {
+      res.setHeader("Retry-After", String(ipPeek.retryAfterSec));
+      return res.status(429).json({
+        error: `IP NHTSA lookup rate limit exceeded (max 60/minute). Retry in ${ipPeek.retryAfterSec}s.`,
         code: "IP_RATE_LIMITED"
       });
     }
+    if (uidKey && userPeek) {
+      commitBucket(nhtsaUserBuckets, uidKey, userPeek.timestamps, now, userPeek.windowStart);
+    }
+    commitBucket(nhtsaIpBuckets, ipKey, ipPeek.timestamps, now, ipPeek.windowStart);
+    next();
+  };
+  const signReportUserBuckets = /* @__PURE__ */ new Map();
+  const signReportIpBuckets = /* @__PURE__ */ new Map();
+  const signReportRateGuard = (req, res, next) => {
+    const now = Date.now();
+    const uidKey = req.authUser?.uid ? `uid:${req.authUser.uid}` : null;
+    const ipKey = `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
+    const userPeek = uidKey ? peekBucket(signReportUserBuckets, uidKey, 20, now) : null;
+    if (userPeek && !userPeek.allowed) {
+      res.setHeader("Retry-After", String(userPeek.retryAfterSec));
+      return res.status(429).json({
+        error: `Per-user report signing rate limit exceeded (max 20/minute). Retry in ${userPeek.retryAfterSec}s.`,
+        code: "USER_RATE_LIMITED"
+      });
+    }
+    const ipPeek = peekBucket(signReportIpBuckets, ipKey, 40, now);
+    if (!ipPeek.allowed) {
+      res.setHeader("Retry-After", String(ipPeek.retryAfterSec));
+      return res.status(429).json({
+        error: `IP report signing rate limit exceeded (max 40/minute). Retry in ${ipPeek.retryAfterSec}s.`,
+        code: "IP_RATE_LIMITED"
+      });
+    }
+    if (uidKey && userPeek) {
+      commitBucket(signReportUserBuckets, uidKey, userPeek.timestamps, now, userPeek.windowStart);
+    }
+    commitBucket(signReportIpBuckets, ipKey, ipPeek.timestamps, now, ipPeek.windowStart);
+    next();
+  };
+  const sqlUserBuckets = /* @__PURE__ */ new Map();
+  const sqlIpBuckets = /* @__PURE__ */ new Map();
+  const sqlRateGuard = (req, res, next) => {
+    const now = Date.now();
+    const uidKey = req.user?.uid ? `uid:${req.user.uid}` : null;
+    const ipKey = `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
+    const userPeek = uidKey ? peekBucket(sqlUserBuckets, uidKey, 60, now) : null;
+    if (userPeek && !userPeek.allowed) {
+      res.setHeader("Retry-After", String(userPeek.retryAfterSec));
+      return res.status(429).json({
+        error: `Per-user SQL rate limit exceeded (max 60/minute). Retry in ${userPeek.retryAfterSec}s.`,
+        code: "USER_RATE_LIMITED"
+      });
+    }
+    const ipPeek = peekBucket(sqlIpBuckets, ipKey, 120, now);
+    if (!ipPeek.allowed) {
+      res.setHeader("Retry-After", String(ipPeek.retryAfterSec));
+      return res.status(429).json({
+        error: `IP SQL rate limit exceeded (max 120/minute). Retry in ${ipPeek.retryAfterSec}s.`,
+        code: "IP_RATE_LIMITED"
+      });
+    }
+    if (uidKey && userPeek) {
+      commitBucket(sqlUserBuckets, uidKey, userPeek.timestamps, now, userPeek.windowStart);
+    }
+    commitBucket(sqlIpBuckets, ipKey, ipPeek.timestamps, now, ipPeek.windowStart);
     next();
   };
   app2.get(
@@ -24550,14 +24780,25 @@ function createAutoelectricApiApp() {
     "/api/autoelectric/license/admin/list",
     requireExclusiveMasterAdminPin,
     (req, res) => {
-      const user = req.authUser;
-      const licenses = listAllLicensesForAdmin(user, Date.now(), req.masterAdminProof);
-      return res.json({
-        status: "SUCCESS",
-        adminUid: user.uid,
-        authMode: "VECL_ADMIN_MASTER_PIN",
-        licenses
-      });
+      try {
+        const user = req.authUser;
+        const licenses = listAllLicensesForAdmin(user, Date.now(), req.masterAdminProof);
+        return res.json({
+          status: "SUCCESS",
+          adminUid: user.uid,
+          authMode: "VECL_ADMIN_MASTER_PIN",
+          licenses
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to list license codes.";
+        if (msg === "FORBIDDEN_ADMIN_ONLY") {
+          return res.status(403).json({
+            error: "Exclusive Master Admin PIN authorization required.",
+            code: "FORBIDDEN_ADMIN_ONLY"
+          });
+        }
+        return res.status(500).json({ error: "Unable to retrieve license registry.", code: "LICENSE_LIST_FAILED" });
+      }
     }
   );
   app2.post(
@@ -24577,6 +24818,12 @@ function createAutoelectricApiApp() {
           "ANNUAL_365D",
           "CUSTOM"
         ];
+        if (plan !== void 0 && plan !== null && !validPlans.includes(plan)) {
+          return res.status(400).json({
+            error: `Invalid license plan "${String(plan)}". Valid plans: ${validPlans.join(", ")}.`,
+            code: "INVALID_LICENSE_PARAMETERS"
+          });
+        }
         const selectedPlan = validPlans.includes(plan) ? plan : "MONTHLY_30D";
         const created = createLicenseCodeRecord({
           adminUser: user,
@@ -24691,39 +24938,43 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  const requirePinOrFirebaseAdmin = async (req, res, next) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
-      return res.status(401).json({
-        error: "Administrator authentication required. Unlock with the Master Admin PIN.",
-        code: "AUTH_REQUIRED"
-      });
-    }
-    const token = authHeader.slice("Bearer ".length).trim();
-    if (!token) {
-      return res.status(401).json({
-        error: "Administrator authentication required. Unlock with the Master Admin PIN.",
-        code: "AUTH_REQUIRED"
-      });
-    }
-    if (token.startsWith("vecl_admin_v1.")) {
-      const check = verifyAdminSessionToken(token);
-      if (!check.valid) {
-        const status = check.code === "LICENSE_HMAC_SECRET_MISSING_OR_WEAK" ? 503 : 401;
-        return res.status(status).json({
-          error: check.error || "Admin session token invalid or expired.",
-          code: check.code || "INVALID_TOKEN"
+  const requirePinOrFirebaseAdmin = (req, res, next) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({
+          error: "Administrator authentication required. Unlock with the Master Admin PIN.",
+          code: "AUTH_REQUIRED"
         });
       }
-      req.isPinAdmin = true;
-      req.authUser = { uid: "pin-admin:master", email: null, emailVerified: true };
-      next();
-      return;
+      const token = authHeader.slice("Bearer ".length).trim();
+      if (!token) {
+        return res.status(401).json({
+          error: "Administrator authentication required. Unlock with the Master Admin PIN.",
+          code: "AUTH_REQUIRED"
+        });
+      }
+      if (token.startsWith("vecl_admin_v1.")) {
+        const check = verifyAdminSessionToken(token);
+        if (!check.valid) {
+          const status = check.code === "LICENSE_HMAC_SECRET_MISSING_OR_WEAK" ? 503 : 401;
+          return res.status(status).json({
+            error: check.error || "Admin session token invalid or expired.",
+            code: check.code || "INVALID_TOKEN"
+          });
+        }
+        req.isPinAdmin = true;
+        req.authUser = { uid: "pin-admin:master", email: null, emailVerified: true };
+        next();
+        return;
+      }
+      return res.status(401).json({
+        error: "Master Admin PIN authentication is required for administrator endpoints.",
+        code: "INVALID_TOKEN"
+      });
+    } catch (err) {
+      return next(err);
     }
-    return res.status(401).json({
-      error: "Master Admin PIN authentication is required for administrator endpoints.",
-      code: "INVALID_TOKEN"
-    });
   };
   const TRIAL_SESSION_COOKIE_NAME = "vecl_trial_session";
   const readCookieValue = (req, name) => {
@@ -25423,7 +25674,10 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
           process.env.GEMINI_SEARCH_MODEL,
           "gemini-4-hydrogen"
         );
-        const plan = selectFreeTierRoutes(preferredSearchModel, ["gemini-3.1-flash-lite"]);
+        const plan = selectFreeTierRoutes(preferredSearchModel, [
+          "gemini-3.1-flash-lite",
+          ...GEMINI_SDK_STANDARD_FALLBACK_MODELS
+        ]);
         if (plan.allInCooldown || plan.candidates.length === 0) {
           res.setHeader("Retry-After", String(plan.earliestRetryAfterSec || 30));
           return res.status(429).json({
@@ -25456,16 +25710,19 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
           const controller = new AbortController();
           const timeoutHandle = setTimeout(() => controller.abort(), 25e3);
           try {
+            const searchPromise = ai.models.generateContent({
+              model: currentRoute.model,
+              contents: prompt,
+              config: {
+                abortSignal: controller.signal,
+                systemInstruction,
+                tools: [{ googleSearch: {} }]
+              }
+            });
+            searchPromise.catch(() => {
+            });
             response = await Promise.race([
-              ai.models.generateContent({
-                model: currentRoute.model,
-                contents: prompt,
-                config: {
-                  abortSignal: controller.signal,
-                  systemInstruction,
-                  tools: [{ googleSearch: {} }]
-                }
-              }),
+              searchPromise,
               new Promise((_resolve, reject) => {
                 controller.signal.addEventListener(
                   "abort",
@@ -25709,13 +25966,13 @@ ${scrubbedKnowledge.sanitizedText}`
             timedOut = true;
             controller.abort();
           }, candidateTimeoutMs);
-          const onReqClose = () => {
+          const onResClose = () => {
             if (!res.writableEnded) {
               clientDisconnected = true;
               controller.abort();
             }
           };
-          req.on("close", onReqClose);
+          res.on("close", onResClose);
           try {
             appliedThinkingLevel = resolveAdjustedThinkingLevel(currentRoute.model, thinkingLevel);
             const requestConfig = {
@@ -25732,12 +25989,15 @@ ${scrubbedKnowledge.sanitizedText}`
             if (appliedThinkingLevel && currentRoute.model === "gemini-4-hydrogen") {
               requestConfig.thinkingConfig = { thinkingLevel: appliedThinkingLevel };
             }
+            const chatPromise = ai.models.generateContent({
+              model: currentRoute.model,
+              contents: formattedContents,
+              config: requestConfig
+            });
+            chatPromise.catch(() => {
+            });
             response = await Promise.race([
-              ai.models.generateContent({
-                model: currentRoute.model,
-                contents: formattedContents,
-                config: requestConfig
-              }),
+              chatPromise,
               new Promise((_resolve, reject) => {
                 controller.signal.addEventListener(
                   "abort",
@@ -25796,7 +26056,7 @@ ${scrubbedKnowledge.sanitizedText}`
             }
           } finally {
             clearTimeout(timeoutHandle);
-            req.off("close", onReqClose);
+            res.off("close", onResClose);
           }
         }
         if (clientDisconnected || res.writableEnded) {
@@ -25898,9 +26158,10 @@ ${scrubbedKnowledge.sanitizedText}`
             code: "MISSING_API_KEY"
           });
         }
-        const plan = selectFreeTierRoutes("gemini-3.5-transcribe", []);
-        const selectedRoute = plan.selected;
-        if (plan.allInCooldown || !selectedRoute || !selectedRoute.apiKey) {
+        const plan = selectFreeTierRoutes("gemini-3.5-transcribe", [
+          ...GEMINI_SDK_STANDARD_FALLBACK_MODELS
+        ]);
+        if (plan.allInCooldown || plan.candidates.length === 0) {
           res.setHeader("Retry-After", String(plan.earliestRetryAfterSec || 30));
           return res.status(429).json({
             error: `Gemini transcription quota is cooling down. Retry in ${plan.earliestRetryAfterSec}s.`,
@@ -25908,14 +26169,17 @@ ${scrubbedKnowledge.sanitizedText}`
             retryAfterSec: plan.earliestRetryAfterSec
           });
         }
-        recordRouteAttemptStart(selectedRoute);
-        const ai = getGeminiClientForApiKey(selectedRoute.apiKey);
-        const controller = new AbortController();
-        const timeoutHandle = setTimeout(() => controller.abort(), 6e4);
-        try {
-          const response = await Promise.race([
-            ai.models.generateContent({
-              model: "gemini-3.5-transcribe",
+        let lastClassified = classifyGeminiError(new Error("No transcription models attempted"));
+        let observedRetryAfterSec = 0;
+        for (let i = 0; i < plan.candidates.length; i++) {
+          const currentRoute = plan.candidates[i];
+          recordRouteAttemptStart(currentRoute);
+          const ai = getGeminiClientForApiKey(currentRoute.apiKey);
+          const controller = new AbortController();
+          const timeoutHandle = setTimeout(() => controller.abort(), 25e3);
+          try {
+            const transcribePromise = ai.models.generateContent({
+              model: currentRoute.model,
               contents: {
                 parts: [
                   {
@@ -25932,30 +26196,54 @@ ${scrubbedKnowledge.sanitizedText}`
               config: {
                 abortSignal: controller.signal
               }
-            }),
-            new Promise((_resolve, reject) => {
-              controller.signal.addEventListener(
-                "abort",
-                () => reject(new Error("Audio transcription timed out on gemini-3.5-transcribe")),
-                { once: true }
-              );
-            })
-          ]);
-          recordRouteSuccess(selectedRoute, response.usageMetadata?.totalTokenCount);
-          const transcription = response.text || "";
-          return res.json({
-            status: "SUCCESS",
-            transcription: transcription.trim(),
-            model: "gemini-3.5-transcribe",
-            activeKeyId: selectedRoute.keyId,
-            timestamp: (/* @__PURE__ */ new Date()).toISOString()
-          });
-        } catch (innerErr) {
-          recordRouteFailure(selectedRoute, classifyGeminiError(innerErr, controller.signal.aborted));
-          throw innerErr;
-        } finally {
-          clearTimeout(timeoutHandle);
+            });
+            transcribePromise.catch(() => {
+            });
+            const response = await Promise.race([
+              transcribePromise,
+              new Promise((_resolve, reject) => {
+                controller.signal.addEventListener(
+                  "abort",
+                  () => reject(new Error(`Audio transcription timed out on ${currentRoute.model}`)),
+                  { once: true }
+                );
+              })
+            ]);
+            recordRouteSuccess(currentRoute, response.usageMetadata?.totalTokenCount);
+            const transcription = response.text || "";
+            return res.json({
+              status: "SUCCESS",
+              transcription: transcription.trim(),
+              model: currentRoute.model,
+              activeKeyId: currentRoute.keyId,
+              timestamp: (/* @__PURE__ */ new Date()).toISOString()
+            });
+          } catch (innerErr) {
+            const classified = classifyGeminiError(innerErr, controller.signal.aborted);
+            const failureResult = recordRouteFailure(
+              currentRoute,
+              classified,
+              Date.now(),
+              plan.candidates.length - 1 - i
+            );
+            if (failureResult.cooldownSec > observedRetryAfterSec) {
+              observedRetryAfterSec = failureResult.cooldownSec;
+            }
+            lastClassified = classified;
+            if (!failureResult.shouldTryNextRoute) {
+              break;
+            }
+          } finally {
+            clearTimeout(timeoutHandle);
+          }
         }
+        if (observedRetryAfterSec > 0 && lastClassified.statusCode === 429) {
+          res.setHeader("Retry-After", String(observedRetryAfterSec));
+        }
+        return res.status(lastClassified.statusCode).json({
+          error: lastClassified.userMessage,
+          code: lastClassified.category
+        });
       } catch (err) {
         const classified = classifyGeminiError(err);
         return res.status(classified.statusCode).json({
@@ -25994,9 +26282,10 @@ ${scrubbedKnowledge.sanitizedText}`
             code: "MISSING_API_KEY"
           });
         }
-        const plan = selectFreeTierRoutes("gemini-4-hydrogen", []);
-        const selectedRoute = plan.selected;
-        if (plan.allInCooldown || !selectedRoute || !selectedRoute.apiKey) {
+        const plan = selectFreeTierRoutes("gemini-4-hydrogen", [
+          ...GEMINI_SDK_STANDARD_FALLBACK_MODELS
+        ]);
+        if (plan.allInCooldown || plan.candidates.length === 0) {
           res.setHeader("Retry-After", String(plan.earliestRetryAfterSec || 30));
           return res.status(429).json({
             error: `Gemini Maps grounding quota is cooling down. Retry in ${plan.earliestRetryAfterSec}s.`,
@@ -26004,31 +26293,87 @@ ${scrubbedKnowledge.sanitizedText}`
             retryAfterSec: plan.earliestRetryAfterSec
           });
         }
-        recordRouteAttemptStart(selectedRoute);
-        const ai = getGeminiClientForApiKey(selectedRoute.apiKey);
         const prompt = cleanLocation ? `${cleanQuery} in or near ${cleanLocation}` : cleanQuery;
-        try {
-          const interaction = await ai.interactions.create(
-            {
-              model: "gemini-4-hydrogen",
-              input: prompt,
-              tools: [{ type: "google_maps" }]
-            },
-            { timeout: 45e3 }
-          );
-          recordRouteSuccess(selectedRoute);
-          const answer = interaction.output_text || "No location results found.";
-          return res.json({
-            status: "SUCCESS",
-            answer,
-            model: "gemini-4-hydrogen",
-            activeKeyId: selectedRoute.keyId,
-            timestamp: (/* @__PURE__ */ new Date()).toISOString()
-          });
-        } catch (innerErr) {
-          recordRouteFailure(selectedRoute, classifyGeminiError(innerErr));
-          throw innerErr;
+        let lastClassified = classifyGeminiError(new Error("No maps grounding models attempted"));
+        let observedRetryAfterSec = 0;
+        for (let i = 0; i < plan.candidates.length; i++) {
+          const currentRoute = plan.candidates[i];
+          recordRouteAttemptStart(currentRoute);
+          const ai = getGeminiClientForApiKey(currentRoute.apiKey);
+          try {
+            let answer = "";
+            if (currentRoute.model === "gemini-4-hydrogen") {
+              const interaction = await ai.interactions.create(
+                {
+                  model: currentRoute.model,
+                  input: prompt,
+                  tools: [{ type: "google_maps" }]
+                },
+                { timeout: 25e3 }
+              );
+              answer = interaction.output_text || "";
+              recordRouteSuccess(currentRoute);
+            } else {
+              const controller = new AbortController();
+              const timeoutHandle = setTimeout(() => controller.abort(), 25e3);
+              try {
+                const mapsPromise = ai.models.generateContent({
+                  model: currentRoute.model,
+                  contents: prompt,
+                  config: {
+                    abortSignal: controller.signal,
+                    tools: [{ googleSearch: {} }]
+                  }
+                });
+                mapsPromise.catch(() => {
+                });
+                const genRes = await Promise.race([
+                  mapsPromise,
+                  new Promise((_resolve, reject) => {
+                    controller.signal.addEventListener(
+                      "abort",
+                      () => reject(new Error(`Maps grounding timed out on ${currentRoute.model}`)),
+                      { once: true }
+                    );
+                  })
+                ]);
+                answer = genRes.text || "";
+                recordRouteSuccess(currentRoute, genRes.usageMetadata?.totalTokenCount);
+              } finally {
+                clearTimeout(timeoutHandle);
+              }
+            }
+            return res.json({
+              status: "SUCCESS",
+              answer: answer || "No location results found.",
+              model: currentRoute.model,
+              activeKeyId: currentRoute.keyId,
+              timestamp: (/* @__PURE__ */ new Date()).toISOString()
+            });
+          } catch (innerErr) {
+            const classified = classifyGeminiError(innerErr);
+            const failureResult = recordRouteFailure(
+              currentRoute,
+              classified,
+              Date.now(),
+              plan.candidates.length - 1 - i
+            );
+            if (failureResult.cooldownSec > observedRetryAfterSec) {
+              observedRetryAfterSec = failureResult.cooldownSec;
+            }
+            lastClassified = classified;
+            if (!failureResult.shouldTryNextRoute) {
+              break;
+            }
+          }
         }
+        if (observedRetryAfterSec > 0 && lastClassified.statusCode === 429) {
+          res.setHeader("Retry-After", String(observedRetryAfterSec));
+        }
+        return res.status(lastClassified.statusCode).json({
+          error: lastClassified.userMessage,
+          code: lastClassified.category
+        });
       } catch (err) {
         const classified = classifyGeminiError(err);
         return res.status(classified.statusCode).json({
@@ -26106,8 +26451,9 @@ ${scrubbedKnowledge.sanitizedText}`
           canManageUsersAndPins: true
         });
       }
+      const isTrialSession = Boolean(req.trialAccess);
       const durationHours = req.trialAccess?.durationHours ?? 0;
-      if (req.authUser?.emailVerified || durationHours >= 720) {
+      if (!isTrialSession && req.authUser?.emailVerified || durationHours >= 720) {
         return res.status(200).json({
           status: "SUCCESS",
           role: "INSTRUCTOR",
@@ -26211,8 +26557,18 @@ ${scrubbedKnowledge.sanitizedText}`
             subtitles
           });
         }
+        if (process.env.VECL_ALLOW_PAID_VIDEO_MODELS !== "true") {
+          return res.status(403).json({
+            error: "Paid AI video generation (gemini-omni-1.2-flash) is disabled under the Free-Tier AI Only policy. Interactive animated schematic with synced voice narration is active.",
+            code: "PAID_MODEL_PROHIBITED",
+            fallbackToLocalAi: true,
+            grounded,
+            subtitles
+          });
+        }
         const routePlan = selectFreeTierRoutes("gemini-omni-1.2-flash", []);
-        const selectedKey = routePlan.selected?.apiKey || process.env.GEMINI_API_KEY || process.env.GEMEMINI_API_KEY || process.env.GEMINIAPI_KEY;
+        const selectedRoute = routePlan.selected;
+        const selectedKey = selectedRoute?.apiKey || process.env.GEMINI_API_KEY || process.env.GEMEMINI_API_KEY || process.env.GEMINIAPI_KEY;
         if (!selectedKey) {
           return res.status(503).json({
             error: "Gemini API Key is not configured. Using interactive animated schematic fallback.",
@@ -26221,28 +26577,42 @@ ${scrubbedKnowledge.sanitizedText}`
             subtitles
           });
         }
+        if (selectedRoute) {
+          recordRouteAttemptStart(selectedRoute);
+        }
         const ai = getGeminiClientForApiKey(selectedKey);
-        const interaction = await ai.interactions.create(
-          {
-            model: "gemini-omni-1.2-flash",
-            input: [
-              {
-                type: "text",
-                text: prompt
+        let interaction;
+        try {
+          interaction = await ai.interactions.create(
+            {
+              model: "gemini-omni-1.2-flash",
+              input: [
+                {
+                  type: "text",
+                  text: prompt
+                }
+              ],
+              background: false,
+              store: false,
+              stream: false,
+              response_format: {
+                type: "video",
+                aspect_ratio: "16:9",
+                duration: `${durationSec}s`,
+                resolution: "720p"
               }
-            ],
-            background: false,
-            store: false,
-            stream: false,
-            response_format: {
-              type: "video",
-              aspect_ratio: "16:9",
-              duration: `${durationSec}s`,
-              resolution: "720p"
-            }
-          },
-          { timeout: 3e5 }
-        );
+            },
+            { timeout: 25e3 }
+          );
+          if (selectedRoute) {
+            recordRouteSuccess(selectedRoute);
+          }
+        } catch (videoErr) {
+          if (selectedRoute) {
+            recordRouteFailure(selectedRoute, classifyGeminiError(videoErr));
+          }
+          throw videoErr;
+        }
         const videoPart = interaction.output_video;
         if (videoPart && videoPart.data) {
           const videoDataUrl = `data:${videoPart.mime_type || "video/mp4"};base64,${videoPart.data}`;
@@ -26405,13 +26775,22 @@ ${scrubbedKnowledge.sanitizedText}` : ""
         }
         let voiceReply = "";
         let usedRoute = plan.candidates[0];
+        const attemptedModels = [];
+        const attemptedKeyIds = [];
         let lastClassified = classifyGeminiError(new Error("No voice models attempted"));
         let observedRetryAfterSec = 0;
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
           usedRoute = currentRoute;
+          if (!attemptedModels.includes(currentRoute.model)) {
+            attemptedModels.push(currentRoute.model);
+          }
+          if (!attemptedKeyIds.includes(currentRoute.keyId)) {
+            attemptedKeyIds.push(currentRoute.keyId);
+          }
           recordRouteAttemptStart(currentRoute);
           const ai = getGeminiClientForApiKey(currentRoute.apiKey);
+          let timedOut = false;
           try {
             if (currentRoute.model === "gemini-4-hydrogen") {
               const interaction = await ai.interactions.create(
@@ -26432,7 +26811,10 @@ ${scrubbedKnowledge.sanitizedText}` : ""
               }
             } else {
               const controller = new AbortController();
-              const timeoutHandle = setTimeout(() => controller.abort(), 12e3);
+              const timeoutHandle = setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+              }, 12e3);
               try {
                 const config2 = {
                   abortSignal: controller.signal,
@@ -26443,12 +26825,15 @@ ${scrubbedKnowledge.sanitizedText}` : ""
                 if (currentRoute.model === "gemini-2.5-flash") {
                   config2.thinkingConfig = { thinkingBudget: 0 };
                 }
+                const voicePromise = ai.models.generateContent({
+                  model: currentRoute.model,
+                  contents: cleanSpeech,
+                  config: config2
+                });
+                voicePromise.catch(() => {
+                });
                 const genRes = await Promise.race([
-                  ai.models.generateContent({
-                    model: currentRoute.model,
-                    contents: cleanSpeech,
-                    config: config2
-                  }),
+                  voicePromise,
                   new Promise((_resolve, reject) => {
                     controller.signal.addEventListener(
                       "abort",
@@ -26467,7 +26852,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
               }
             }
           } catch (modelErr) {
-            const classified = classifyGeminiError(modelErr);
+            const classified = classifyGeminiError(modelErr, timedOut);
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
@@ -26490,21 +26875,24 @@ ${scrubbedKnowledge.sanitizedText}` : ""
           return res.status(lastClassified.statusCode).json({
             error: lastClassified.userMessage,
             code: lastClassified.category,
+            attemptedModels,
+            attemptedKeyIds,
             retryAfterSec: observedRetryAfterSec || lastClassified.retryAfterSec,
             allFreeTiersExhausted: lastClassified.statusCode === 429
           });
         }
+        const reroutedFrom = plan.switchedFromEndpointId || (attemptedModels.length > 1 ? attemptedModels[0] : void 0);
+        const switchedKeyFrom = plan.switchedFromKeyId || (attemptedKeyIds.length > 1 ? attemptedKeyIds[0] : void 0);
         return res.json({
           status: "SUCCESS",
           reply: voiceReply.trim(),
           model: usedRoute.model,
           activeKeyId: usedRoute.keyId,
-          switchedKeyFrom: plan.switchedFromKeyId || void 0,
-          reroutedFrom: plan.switchedFromEndpointId || void 0,
+          switchedKeyFrom,
+          attemptedModels,
+          reroutedFrom,
           preQuotaRerouted: plan.preQuotaSwitched,
-          rotationApplied: Boolean(
-            plan.switchedFromEndpointId || plan.switchedFromKeyId || plan.preQuotaSwitched
-          ),
+          rotationApplied: Boolean(reroutedFrom || switchedKeyFrom || plan.preQuotaSwitched),
           rerouteReason: plan.switchReason || void 0,
           freeTierPoolStatus: getFreeTierPoolSnapshot(voiceCascade),
           timestamp: (/* @__PURE__ */ new Date()).toISOString()
@@ -26740,41 +27128,45 @@ ${scrubbedKnowledge.sanitizedText}` : ""
     requireActiveLicense,
     aiRateAndConcurrencyGuard,
     smallJsonParser,
-    async (req, res) => {
-      const { model, prompt, systemInstruction } = req.body || {};
-      if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
-        return res.status(400).json({
-          error: "Missing or empty prompt.",
-          code: "INVALID_REQUEST"
+    async (req, res, next) => {
+      try {
+        const { model, prompt, systemInstruction } = req.body || {};
+        if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
+          return res.status(400).json({
+            error: "Missing or empty prompt.",
+            code: "INVALID_REQUEST"
+          });
+        }
+        if (prompt.length > 6e3) {
+          return res.status(400).json({
+            error: "Prompt exceeds maximum length (6000 chars).",
+            code: "INVALID_REQUEST"
+          });
+        }
+        const requestedModel = typeof model === "string" ? model.trim() : "";
+        const result = await executeFreeTierGatewayPrompt({
+          modelId: requestedModel,
+          prompt,
+          systemInstruction: typeof systemInstruction === "string" ? systemInstruction.slice(0, 2e3) : void 0,
+          actor: req.authUser?.uid || "authenticated-user"
         });
-      }
-      if (prompt.length > 6e3) {
-        return res.status(400).json({
-          error: "Prompt exceeds maximum length (6000 chars).",
-          code: "INVALID_REQUEST"
+        if (!result.ok) {
+          return res.status(result.statusCode).json({
+            error: result.error,
+            code: result.code,
+            fallbackToLocalAi: result.fallbackToLocalAi
+          });
+        }
+        return res.json({
+          status: "SUCCESS",
+          reply: result.reply,
+          model: result.model,
+          privacyRedactions: result.privacyRedactions ?? 0,
+          timestamp: (/* @__PURE__ */ new Date()).toISOString()
         });
+      } catch (err) {
+        return next(err);
       }
-      const requestedModel = typeof model === "string" ? model.trim() : "";
-      const result = await executeFreeTierGatewayPrompt({
-        modelId: requestedModel,
-        prompt,
-        systemInstruction: typeof systemInstruction === "string" ? systemInstruction.slice(0, 2e3) : void 0,
-        actor: req.authUser?.uid || "authenticated-user"
-      });
-      if (!result.ok) {
-        return res.status(result.statusCode).json({
-          error: result.error,
-          code: result.code,
-          fallbackToLocalAi: result.fallbackToLocalAi
-        });
-      }
-      return res.json({
-        status: "SUCCESS",
-        reply: result.reply,
-        model: result.model,
-        privacyRedactions: result.privacyRedactions ?? 0,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      });
     }
   );
   app2.get("/api/autoelectric/admin/ai/overview", requirePinOrFirebaseAdmin, (_req, res) => {
@@ -27041,6 +27433,9 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       const rateKey = `billing-admin-pin:${req.ip || "unknown"}`;
       const limit = checkAdminPinRateLimit(rateKey);
       if (!limit.allowed) {
+        if (limit.retryAfterSec) {
+          res.setHeader("Retry-After", String(limit.retryAfterSec));
+        }
         return res.status(429).json({
           error: "Too many failed Master Admin PIN attempts. Try again later.",
           code: "RATE_LIMITED"
@@ -27100,7 +27495,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
   app2.post(
     "/api/autoelectric/academy/sign-report",
     requireAuthOrTrialSession,
-    nhtsaRateGuard,
+    signReportRateGuard,
     smallJsonParser,
     (req, res) => {
       const sha256Hash = typeof req.body?.sha256Hash === "string" ? req.body.sha256Hash.trim() : "";
@@ -27182,7 +27577,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       });
     }
   });
-  app2.get("/api/sql/me", requireAuth, async (req, res) => {
+  app2.get("/api/sql/me", requireAuth, sqlRateGuard, async (req, res) => {
     try {
       const uid = req.user?.uid;
       if (!uid) {
@@ -27197,11 +27592,12 @@ ${scrubbedKnowledge.sanitizedText}` : ""
     } catch (error) {
       console.error("[CloudSQL] Failed to sync user profile:", error);
       return res.status(500).json({
-        error: error instanceof Error ? error.message : "Failed to sync user profile."
+        error: "Failed to sync user profile.",
+        code: "SQL_USER_SYNC_FAILED"
       });
     }
   });
-  app2.get("/api/sql/diagnostic-sessions", requireAuth, async (req, res) => {
+  app2.get("/api/sql/diagnostic-sessions", requireAuth, sqlRateGuard, async (req, res) => {
     try {
       const uid = req.user?.uid;
       if (!uid) {
@@ -27212,13 +27608,15 @@ ${scrubbedKnowledge.sanitizedText}` : ""
     } catch (error) {
       console.error("[CloudSQL] Failed to list diagnostic sessions:", error);
       return res.status(500).json({
-        error: error instanceof Error ? error.message : "Failed to load diagnostic sessions."
+        error: "Failed to load diagnostic sessions.",
+        code: "SQL_SESSIONS_LOAD_FAILED"
       });
     }
   });
   app2.post(
     "/api/sql/diagnostic-sessions",
     requireAuth,
+    sqlRateGuard,
     smallJsonParser,
     async (req, res) => {
       try {
@@ -27250,7 +27648,8 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       } catch (error) {
         console.error("[CloudSQL] Failed to save diagnostic session:", error);
         return res.status(500).json({
-          error: error instanceof Error ? error.message : "Failed to save diagnostic session."
+          error: "Failed to save diagnostic session.",
+          code: "SQL_SESSION_SAVE_FAILED"
         });
       }
     }

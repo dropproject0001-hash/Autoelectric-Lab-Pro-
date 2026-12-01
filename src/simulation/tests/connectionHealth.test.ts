@@ -106,7 +106,8 @@ async function main() {
     // Ephemeral mock PostgreSQL SSLRequest responder ('N' byte = SSL not enabled, valid PG v3 wire response)
     const mockPgServer = net.createServer((socket) => {
       socket.once('data', (chunk) => {
-        if (chunk.length === 8 && chunk.readInt32BE(0) === 8 && chunk.readInt32BE(4) === 80877103) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (buf.length === 8 && buf.readInt32BE(0) === 8 && buf.readInt32BE(4) === 80877103) {
           socket.write(Buffer.from('N', 'ascii'));
         }
         socket.end();

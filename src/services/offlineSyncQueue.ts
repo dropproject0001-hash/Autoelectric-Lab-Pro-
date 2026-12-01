@@ -128,6 +128,7 @@ const SYNC_LEASE_TIMEOUT_MS = 120_000;
 
 let indexedDbDegraded = false;
 let indexedDbDegradedReason: string | null = null;
+let indexedDbRetryAfterMs = 0;
 
 // In-memory fallback for Node/test environments or restricted/Incognito IndexedDB
 const memoryQueue = new Map<string, OfflineMutationRecord>();
@@ -186,7 +187,17 @@ export function subscribeSyncStatus(
 }
 
 function hasIndexedDb(): boolean {
-  return !indexedDbDegraded && typeof indexedDB !== 'undefined' && indexedDB !== null;
+  if (typeof indexedDB === 'undefined' || indexedDB === null) return false;
+  if (indexedDbDegraded) {
+    if (indexedDbRetryAfterMs > 0 && Date.now() >= indexedDbRetryAfterMs) {
+      indexedDbDegraded = false;
+      indexedDbDegradedReason = null;
+      indexedDbRetryAfterMs = 0;
+      return true;
+    }
+    return false;
+  }
+  return true;
 }
 
 function generateMutationId(): string {
@@ -314,8 +325,12 @@ async function openOfflineDbWithFallback(): Promise<IDBDatabase | null> {
   try {
     return await openOfflineDb();
   } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const isTransientBlock = /blocked|another open|versionchange/i.test(reason);
     indexedDbDegraded = true;
-    indexedDbDegradedReason = err instanceof Error ? err.message : String(err);
+    indexedDbDegradedReason = reason;
+    // Allow automatic recovery from transient tab-blocking after 30s instead of latching forever
+    indexedDbRetryAfterMs = isTransientBlock ? Date.now() + 30_000 : 0;
     return null;
   }
 }
@@ -601,7 +616,7 @@ export function classifySyncError(err: unknown): SyncErrorCategory {
     msg.includes('auth/id-token-expired') ||
     msg.includes('token expired') ||
     msg.includes('unauthorized') ||
-    msg.includes('401')
+    /(?:http|status|error|code)\s*[:=]?\s*401\b|\b401\s+(?:unauthorized|unauthenticated)/i.test(msg)
   ) {
     return 'AUTH';
   }
@@ -631,9 +646,9 @@ export function classifySyncError(err: unknown): SyncErrorCategory {
     status === 429 ||
     code.includes('internal') ||
     code.includes('resource-exhausted') ||
-    msg.includes('500') ||
-    msg.includes('502') ||
-    msg.includes('503') ||
+    /(?:http|status|error|code|unavailable|gateway|internal)\s*[:=]?\s*(?:500|502|503|504)\b|\b(?:500|502|503|504)\s+(?:internal|bad gateway|service unavailable|gateway)/i.test(
+      msg
+    ) ||
     msg.includes('rate limit')
   ) {
     return 'SERVER';
@@ -1399,6 +1414,7 @@ export async function resetOfflineQueueForTests(): Promise<void> {
   activeFlushPromisesByUid.clear();
   indexedDbDegraded = false;
   indexedDbDegradedReason = null;
+  indexedDbRetryAfterMs = 0;
   currentSyncState = {
     state: 'IDLE',
     pendingCount: 0,

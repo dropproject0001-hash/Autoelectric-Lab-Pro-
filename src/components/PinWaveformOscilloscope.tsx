@@ -431,7 +431,11 @@ export const PinWaveformOscilloscope: React.FC<PinWaveformOscilloscopeProps> = R
     const effectiveMode: ScopeDragInteractionMode =
       e.shiftKey || e.button === 1 ? 'PAN' : interactionMode;
 
-    container.setPointerCapture(e.pointerId);
+    try {
+      container.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/non-active pointer capture errors
+    }
     chartPointerRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -466,8 +470,12 @@ export const PinWaveformOscilloscope: React.FC<PinWaveformOscilloscopeProps> = R
   const handleChartPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const container = chartContainerRef.current;
     const drag = chartPointerRef.current;
-    if (drag?.active && container?.hasPointerCapture(e.pointerId)) {
-      container.releasePointerCapture(e.pointerId);
+    if (drag?.active && container?.hasPointerCapture?.(e.pointerId)) {
+      try {
+        container.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore already-released pointer capture
+      }
     }
     if (drag?.active && drag.mode === 'ZOOM_BOX' && dragSelection) {
       const span = Math.abs(dragSelection.currentRatio - dragSelection.startRatio);

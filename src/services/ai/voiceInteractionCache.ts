@@ -207,26 +207,31 @@ export function buildVoiceCacheEntryId(
 
 async function putEntryInIndexedDb(entry: VoiceInteractionCacheEntry): Promise<void> {
   if (!hasIndexedDb()) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openVoiceInteractionCacheDb();
+    db = await openVoiceInteractionCacheDb();
+    const database = db;
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readwrite');
+      const tx = database.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readwrite');
       tx.objectStore(VOICE_INTERACTION_CACHE_STORE_NAME).put(entry);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Voice cache IndexedDB write failed'));
     });
-    db.close();
   } catch {
     // Graceful degradation to in-memory fallback in private/restricted browsers
+  } finally {
+    db?.close();
   }
 }
 
 async function deleteEntryIdsFromIndexedDb(ids: string[]): Promise<void> {
   if (!ids.length || !hasIndexedDb()) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openVoiceInteractionCacheDb();
+    db = await openVoiceInteractionCacheDb();
+    const database = db;
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readwrite');
+      const tx = database.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readwrite');
       const store = tx.objectStore(VOICE_INTERACTION_CACHE_STORE_NAME);
       for (const id of ids) {
         store.delete(id);
@@ -234,9 +239,10 @@ async function deleteEntryIdsFromIndexedDb(ids: string[]): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Voice cache IndexedDB delete failed'));
     });
-    db.close();
   } catch {
     // Non-fatal in restricted storage environments
+  } finally {
+    db?.close();
   }
 }
 
@@ -244,15 +250,16 @@ async function readAllEntriesFromIndexedDb(): Promise<VoiceInteractionCacheEntry
   if (!hasIndexedDb()) {
     return Array.from(memoryCacheStore.values());
   }
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openVoiceInteractionCacheDb();
+    db = await openVoiceInteractionCacheDb();
+    const database = db;
     const rows = await new Promise<VoiceInteractionCacheEntry[]>((resolve, reject) => {
-      const tx = db.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readonly');
+      const tx = database.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readonly');
       const req = tx.objectStore(VOICE_INTERACTION_CACHE_STORE_NAME).getAll();
       req.onsuccess = () => resolve((req.result as VoiceInteractionCacheEntry[]) || []);
       req.onerror = () => reject(req.error || new Error('Voice cache IndexedDB read failed'));
     });
-    db.close();
     for (const row of rows) {
       if (row && typeof row.id === 'string') {
         const existing = memoryCacheStore.get(row.id);
@@ -264,6 +271,8 @@ async function readAllEntriesFromIndexedDb(): Promise<VoiceInteractionCacheEntry
     return Array.from(memoryCacheStore.values());
   } catch {
     return Array.from(memoryCacheStore.values());
+  } finally {
+    db?.close();
   }
 }
 
@@ -538,17 +547,20 @@ export async function clearVoiceInteractionCache(): Promise<void> {
   sessionApiCallsSaved = 0;
 
   if (hasIndexedDb()) {
+    let db: IDBDatabase | null = null;
     try {
-      const db = await openVoiceInteractionCacheDb();
+      db = await openVoiceInteractionCacheDb();
+      const database = db;
       await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readwrite');
+        const tx = database.transaction(VOICE_INTERACTION_CACHE_STORE_NAME, 'readwrite');
         tx.objectStore(VOICE_INTERACTION_CACHE_STORE_NAME).clear();
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
-      db.close();
     } catch {
       // Ignore clear errors in private/restricted browsers
+    } finally {
+      db?.close();
     }
   }
 

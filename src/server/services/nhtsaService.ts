@@ -183,9 +183,10 @@ function pruneCache<T>(map: Map<string, CacheEntry<T>>, now: number): void {
       map.delete(k);
     }
   }
-  if (map.size > MAX_CACHE_ENTRIES) {
+  while (map.size > MAX_CACHE_ENTRIES) {
     const firstKey = map.keys().next().value;
-    if (firstKey !== undefined) map.delete(firstKey);
+    if (firstKey === undefined) break;
+    map.delete(firstKey);
   }
 }
 
@@ -668,11 +669,16 @@ export async function fetchNhtsaRecallsAndComplaints(
     throw new NhtsaUpstreamError('Unable to reach NHTSA Recalls & Complaints API.', 502, true);
   }
 
-  const recalls =
-    recallsSettled.status === 'fulfilled' ? parseNhtsaRecallsPayload(recallsSettled.value) : [];
-  const parsedComplaints =
-    complaintsSettled.status === 'fulfilled'
-      ? parseNhtsaComplaintsPayload(complaintsSettled.value)
+  const recallsFailed = recallsSettled.status === 'rejected';
+  const complaintsFailed = complaintsSettled.status === 'rejected';
+
+  const recalls = !recallsFailed
+    ? parseNhtsaRecallsPayload(recallsSettled.value)
+    : hit?.value.recalls ?? [];
+  const parsedComplaints = !complaintsFailed
+    ? parseNhtsaComplaintsPayload(complaintsSettled.value)
+    : hit
+      ? { items: hit.value.complaints, totalCount: hit.value.complaintCount }
       : { items: [], totalCount: 0 };
 
   const entryValue = {
@@ -680,6 +686,17 @@ export async function fetchNhtsaRecallsAndComplaints(
     complaints: parsedComplaints.items,
     complaintCount: parsedComplaints.totalCount,
   };
+
+  // Never poison the fresh recall cache when either upstream NHTSA endpoint failed.
+  if (recallsFailed || complaintsFailed) {
+    return {
+      ...entryValue,
+      cached: Boolean(hit && recallsFailed),
+      stale: true,
+      fetchedAt: new Date(hit && recallsFailed ? hit.fetchedAtMs : now).toISOString(),
+      expiresAt: new Date(now).toISOString(),
+    };
+  }
 
   pruneCache(recallsCache, now);
   const expiresAtMs = now + ttlMs;

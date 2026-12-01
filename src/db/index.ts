@@ -26,8 +26,11 @@ function resolveSslConfig(): boolean | { rejectUnauthorized: boolean } | undefin
 export const createPool = () => {
   if (!global._postgresPool) {
     const ssl = resolveSslConfig();
+    const parsedPort = Number(process.env.SQL_PORT || 5432);
+    const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 5432;
     global._postgresPool = new Pool({
       host: process.env.SQL_HOST,
+      port,
       user: process.env.SQL_USER,
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,

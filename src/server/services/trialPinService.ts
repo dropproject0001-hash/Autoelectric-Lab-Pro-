@@ -361,7 +361,7 @@ function getHmacSecret(): string {
     }
     fs.mkdirSync(path.dirname(keyPath), { recursive: true });
     const generated = crypto.randomBytes(32).toString('hex');
-    const tmpKeyPath = `${keyPath}.${process.pid}.tmp`;
+    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     fs.writeFileSync(tmpKeyPath, generated, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpKeyPath, keyPath);
     cachedHmacSecret = generated;
@@ -399,7 +399,7 @@ function persistTrialStoreToDisk(nowMs = Date.now()): void {
       })),
       adminSessionMinIssuedAtMs,
     };
-    const tmpPath = `${filePath}.${process.pid}.${nowMs}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${nowMs}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: 'utf8',
       mode: 0o600,
@@ -543,6 +543,11 @@ function checkRateBucket(
       } else if (active.length !== times.length) {
         buckets.set(k, active);
       }
+    }
+    while (buckets.size > 10_000) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
     }
   }
   return { allowed: true };

@@ -24,7 +24,7 @@ export interface ImageValidationFailure {
 
 function readPngDimensions(buf: Buffer): { width: number; height: number } | null {
   if (buf.length < 24) return null;
-  // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+  // PNG signature: 89 50 4E 47 0D 0A 1A 0A followed by IHDR chunk type at bytes 12..15
   if (
     buf[0] !== 0x89 ||
     buf[1] !== 0x50 ||
@@ -33,7 +33,11 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } | nul
     buf[4] !== 0x0d ||
     buf[5] !== 0x0a ||
     buf[6] !== 0x1a ||
-    buf[7] !== 0x0a
+    buf[7] !== 0x0a ||
+    buf[12] !== 0x49 ||
+    buf[13] !== 0x48 ||
+    buf[14] !== 0x44 ||
+    buf[15] !== 0x52
   ) {
     return null;
   }
@@ -50,6 +54,11 @@ function readJpegDimensions(buf: Buffer): { width: number; height: number } | nu
       offset += 1;
       continue;
     }
+    // Skip any repeated 0xFF fill bytes permitted by ITU-T T.81 before marker code
+    while (offset + 1 < buf.length && buf[offset + 1] === 0xff) {
+      offset += 1;
+    }
+    if (offset + 1 >= buf.length) break;
     const marker = buf[offset + 1];
     // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
     if (
@@ -119,7 +128,9 @@ export function validateImagePayload(
     };
   }
 
-  const stripped = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').trim();
+  const stripped = imageBase64
+    .replace(/^data:image\/[a-zA-Z0-9.+-]+(?:;[^;,]+)*;base64,/i, '')
+    .trim();
   if (!stripped || stripped.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(stripped)) {
     return {
       ok: false,
@@ -159,20 +170,25 @@ export function validateImagePayload(
   }
 
   const dims = pngDims ?? (isJpeg ? readJpegDimensions(buf) : readWebpDimensions(buf));
-  if (dims) {
-    if (
-      dims.width <= 0 ||
-      dims.height <= 0 ||
-      dims.width > MAX_DIMENSION_PX ||
-      dims.height > MAX_DIMENSION_PX ||
-      dims.width * dims.height > MAX_PIXELS
-    ) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: `Image dimensions (${dims.width}×${dims.height}) exceed safe processing limits.`,
-      };
-    }
+  if (!dims) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'IMAGE_DIMENSIONS_UNREADABLE: Unable to read image header dimensions.',
+    };
+  }
+  if (
+    dims.width <= 0 ||
+    dims.height <= 0 ||
+    dims.width > MAX_DIMENSION_PX ||
+    dims.height > MAX_DIMENSION_PX ||
+    dims.width * dims.height > MAX_PIXELS
+  ) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Image dimensions (${dims.width}×${dims.height}) exceed safe processing limits.`,
+    };
   }
 
   const normalizedMimeType = pngDims

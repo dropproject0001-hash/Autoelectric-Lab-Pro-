@@ -74,11 +74,13 @@ interface TrialAccessContextValue {
   registerSelfServiceTrial: (params: {
     technicianName: string;
     bayLabel?: string;
+    deferEntry?: boolean;
   }) => Promise<{
     trial: ClientTrialPinRecord;
     plainPin: string;
     formattedPin: string;
   }>;
+  confirmPendingTrialEntry: () => void;
   refreshAccessStatus: () => Promise<void>;
   markAdminSessionActive: (active: boolean) => void;
   enterBenchAsAdmin: () => void;
@@ -120,6 +122,7 @@ const TrialAccessContext = createContext<TrialAccessContextValue>({
   registerSelfServiceTrial: async () => {
     throw new Error('TrialAccessProvider not mounted');
   },
+  confirmPendingTrialEntry: () => {},
   refreshAccessStatus: async () => {},
   markAdminSessionActive: () => {},
   enterBenchAsAdmin: () => {},
@@ -148,6 +151,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [expiresAtMs, setExpiresAtMs] = useState<number | null>(null);
   const [serverSkewMs, setServerSkewMs] = useState(0);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const [pendingSelfServiceEntry, setPendingSelfServiceEntry] = useState(false);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() => Boolean(getAdminPinToken()));
   const [adminEnteredBench, setAdminEnteredBench] = useState(false);
   const [isManuallyLocked, setIsManuallyLocked] = useState(false);
@@ -318,7 +322,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const registerSelfServiceTrial = useCallback(
-    async (params: { technicianName: string; bayLabel?: string }) => {
+    async (params: { technicianName: string; bayLabel?: string; deferEntry?: boolean }) => {
       const res = await registerSelfServiceTrialClient(params);
       const skew = res.serverNowMs - Date.now();
       setServerSkewMs(skew);
@@ -326,6 +330,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setExpiresAtMs(res.trial.expiresAtMs);
       setRemainingSeconds(computeRemaining(res.trial.expiresAtMs, skew));
       setAccessMode('TRIAL_ACTIVE');
+      setPendingSelfServiceEntry(Boolean(params.deferEntry));
       setIsManuallyLocked(false);
       setLockNotice(null);
       return {
@@ -336,6 +341,12 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
     },
     [computeRemaining]
   );
+
+  const confirmPendingTrialEntry = useCallback(() => {
+    setPendingSelfServiceEntry(false);
+    setIsManuallyLocked(false);
+    setLockNotice(null);
+  }, []);
 
   const refreshAdminAuditData = useCallback(async () => {
     setAdminAuditLoading(true);
@@ -422,6 +433,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Authorize Bench Lab entry via verified Google Sign-In, Admin-issued Trial PIN, or Master Admin PIN
   const isBenchEntryAuthorized =
     !isManuallyLocked &&
+    !pendingSelfServiceEntry &&
     (isGoogleSignedIn ||
       (accessMode === 'ADMIN' && adminEnteredBench) ||
       (accessMode === 'TRIAL_ACTIVE' && (remainingSeconds === null || remainingSeconds > 0)));
@@ -467,6 +479,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
       clearLockNotice,
       redeemTrialPin,
       registerSelfServiceTrial,
+      confirmPendingTrialEntry,
       refreshAccessStatus,
       markAdminSessionActive,
       enterBenchAsAdmin,
@@ -503,6 +516,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
       clearLockNotice,
       redeemTrialPin,
       registerSelfServiceTrial,
+      confirmPendingTrialEntry,
       refreshAccessStatus,
       markAdminSessionActive,
       enterBenchAsAdmin,

@@ -207,6 +207,9 @@ export function setAdminPinToken(token: string | null): void {
 }
 
 export async function getClientBearerToken(forceRefresh = false): Promise<string | null> {
+  if (inMemoryAdminToken) {
+    return inMemoryAdminToken;
+  }
   if (!inMemoryTrialToken) {
     const restoredTrial = await loadPersistedTrialSessionToken();
     if (restoredTrial) {
@@ -215,9 +218,6 @@ export async function getClientBearerToken(forceRefresh = false): Promise<string
   }
   if (inMemoryTrialToken) {
     return inMemoryTrialToken;
-  }
-  if (inMemoryAdminToken) {
-    return inMemoryAdminToken;
   }
   if (firebaseAuth?.currentUser) {
     try {

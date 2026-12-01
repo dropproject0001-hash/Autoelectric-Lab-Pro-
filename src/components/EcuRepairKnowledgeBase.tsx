@@ -33,6 +33,7 @@ import {
   SavedDiagnosticLog,
   saveDiagnosticLog,
 } from '../services/benchStorageService';
+import { useAuth } from '../context/AuthContext';
 import { PH_TROUBLE_SCENARIOS_ALL } from '../data/phTroubleScenarios520';
 import type { BenchTroubleScenario } from '../simulation/faults/benchTroubleScenarios';
 import { DiagnosticTroubleCode } from '../types/ecu';
@@ -62,6 +63,8 @@ export const EcuRepairKnowledgeBase: React.FC<EcuRepairKnowledgeBaseProps> = ({
   onOpenSavedBenches,
   onEmulateTroubleScenario,
 }) => {
+  const { user } = useAuth();
+  const activeStorageUid = user?.uid || LOCAL_WORKSTATION_UID;
   const [activeMode, setActiveMode] = useState<
     | 'OEM_MANUALS'
     | 'BENCH_SCENARIOS'
@@ -131,7 +134,7 @@ export const EcuRepairKnowledgeBase: React.FC<EcuRepairKnowledgeBaseProps> = ({
     setSavingScenarioId(sc.id);
     setScenarioSaveStatus(null);
     try {
-      await saveDiagnosticLog(LOCAL_WORKSTATION_UID, {
+      await saveDiagnosticLog(activeStorageUid, {
         title: `${sc.brandLabel} #${sc.scenarioNumber} (${sc.dtcCode}) — ${sc.faultDescription}`,
         dtcCode: sc.dtcCode,
         ecuModel: sc.targetModuleAndModels,
@@ -461,7 +464,11 @@ export const EcuRepairKnowledgeBase: React.FC<EcuRepairKnowledgeBaseProps> = ({
               <select
                 aria-label="Filter OEM PCB specs by brand"
                 value={pcbBrandFilter}
-                onChange={(e) => setPcbBrandFilter(e.target.value as any)}
+                onChange={(e) =>
+                  setPcbBrandFilter(
+                    e.target.value as 'toyota' | 'ford' | 'mitsubishi' | 'nissan' | 'ALL'
+                  )
+                }
                 className="bg-[#12161d] border border-[#343c4b] text-amber-300 text-[11px] font-bold px-2.5 py-1 rounded-[2px] focus:outline-none cursor-pointer"
               >
                 <option value="ALL">All Brands ({OEM_PCB_HARDWARE_SPECS.length})</option>

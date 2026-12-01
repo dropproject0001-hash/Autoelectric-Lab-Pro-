@@ -25,6 +25,7 @@ import {
   getOscilloscopeWaveformManifest,
   searchOscilloscopeWaveforms,
 } from '../services/oscilloscopeWaveformKnowledgeService';
+import { toSafeExternalHttpUrl } from '../utils/safeExternalUrl';
 import type {
   OscilloscopeGuideCategory,
   OscilloscopeWaveformRecord,
@@ -446,6 +447,11 @@ export const OemOscilloscopeReferenceDrawer: React.FC<OemOscilloscopeReferenceDr
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
+  const submitAiRef = useRef(handleSubmitAiCommandOrQuestion);
+  useEffect(() => {
+    submitAiRef.current = handleSubmitAiCommandOrQuestion;
+  }, [handleSubmitAiCommandOrQuestion]);
+
   const toggleVoiceMic = () => {
     if (isListening) {
       try {
@@ -499,7 +505,7 @@ export const OemOscilloscopeReferenceDrawer: React.FC<OemOscilloscopeReferenceDr
       rec.onresult = (ev) => {
         const transcript = ev.results?.[0]?.[0]?.transcript || '';
         if (transcript.trim()) {
-          void handleSubmitAiCommandOrQuestion(transcript);
+          void submitAiRef.current(transcript);
         }
       };
       rec.onerror = () => {
@@ -542,6 +548,7 @@ export const OemOscilloscopeReferenceDrawer: React.FC<OemOscilloscopeReferenceDr
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-[2px]"
       role="dialog"
+      aria-modal="true"
       aria-label="OEM Reference Waveforms Drawer"
     >
       {/* Click outside to close */}
@@ -741,14 +748,16 @@ export const OemOscilloscopeReferenceDrawer: React.FC<OemOscilloscopeReferenceDr
                   >
                     <Download className="h-3 w-3" /> PNG
                   </button>
-                  <a
-                    href={activeRecord.provenance.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="dso-alloy-frame font-instrument-num inline-flex items-center gap-1 px-2 py-0.5 text-[9.5px] text-[#aeb7c4] hover:text-white"
-                  >
-                    <ExternalLink className="h-3 w-3" /> Source
-                  </a>
+                  {toSafeExternalHttpUrl(activeRecord.provenance.sourceUrl) && (
+                    <a
+                      href={toSafeExternalHttpUrl(activeRecord.provenance.sourceUrl) || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dso-alloy-frame font-instrument-num inline-flex items-center gap-1 px-2 py-0.5 text-[9.5px] text-[#aeb7c4] hover:text-white"
+                    >
+                      <ExternalLink className="h-3 w-3" /> Source
+                    </a>
+                  )}
                 </div>
               </div>
 

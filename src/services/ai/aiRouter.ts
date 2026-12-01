@@ -139,7 +139,11 @@ function getPerTierSoftRpm(): number {
 }
 
 function getModelPoolSoftRpm(model: string): number {
-  if (model === 'gemini-3.1-flash-lite') {
+  if (
+    model === 'gemini-3.1-flash-lite' ||
+    model === 'gemini-2.5-flash-lite' ||
+    model === 'gemini-3.5-flash-lite'
+  ) {
     return softLimitOverrides?.flashLitePoolSoftRpm ?? DEFAULT_FLASH_LITE_POOL_SOFT_RPM;
   }
   return softLimitOverrides?.hydrogenPoolSoftRpm ?? DEFAULT_HYDROGEN_POOL_SOFT_RPM;
@@ -460,7 +464,9 @@ function classifyTransportError(error: unknown): {
   if (
     statusCode === 401 ||
     statusCode === 403 ||
-    /\b401\b|\b403\b|forbidden|unauthorized|paid|pin|expired/i.test(message)
+    /\b401\b|\b403\b|\bforbidden\b|\bunauthorized\b|\bpaid model\b|\btrial pin\b|\badmin pin\b|\binvalid pin\b|\bpin required\b|\bsession expired\b|\btoken expired\b|\btrial expired\b/i.test(
+      message
+    )
   ) {
     return {
       outcome: 'AUTH_OR_TIER_BLOCKED',
@@ -499,15 +505,14 @@ async function defaultOnlineTransport(
   });
 
   try {
-    const response = await Promise.race([
-      sendGeminiChat({
-        messages: [{ role: 'user', text: prompt, timestamp: Date.now() }],
-        role,
-        benchContext: req.benchContextText,
-        signal: controller.signal,
-      }),
-      timeoutPromise,
-    ]);
+    const chatPromise = sendGeminiChat({
+      messages: [{ role: 'user', text: prompt, timestamp: Date.now() }],
+      role,
+      benchContext: req.benchContextText,
+      signal: controller.signal,
+    });
+    chatPromise.catch(() => {});
+    const response = await Promise.race([chatPromise, timeoutPromise]);
 
     return {
       reply: response.reply,
@@ -562,12 +567,12 @@ export async function queryAiDiagnosticRouter(params: {
 
   const liveTelemetryQuery = isLiveTelemetryQuery(trimmedQuery);
 
-  // Check IndexedDB Voice/Diagnostic Interaction Cache BEFORE invoking online APIs
-  // (strictly bypasses live bench telemetry questions so real-time voltages are never stale)
+  const isOfflineMode = forceOffline || !isBrowserOnline();
+
+  // Check IndexedDB Voice/Diagnostic Interaction Cache & Local-First Knowledge DB BEFORE invoking online APIs
+  // (works both online AND offline; strictly bypasses live bench telemetry questions so real-time voltages are never stale)
   if (
     !bypassInteractionCache &&
-    !forceOffline &&
-    isBrowserOnline() &&
     extractedTokens.length > 0 &&
     !liveTelemetryQuery
   ) {
@@ -579,25 +584,30 @@ export async function queryAiDiagnosticRouter(params: {
 
     if (cachedHit?.diagnosticResult) {
       const hitNow = Date.now();
+      const effectiveTier: AiTierId = isOfflineMode
+        ? 'OFFLINE_AI'
+        : cachedHit.diagnosticResult.tierUsed;
       const cacheTrail: AiTierAttemptLog[] = [
         {
-          tier: cachedHit.diagnosticResult.tierUsed,
+          tier: effectiveTier,
           outcome: 'VOICE_CACHE_HIT',
           reason: 'Served immediately from AutoLabPro_VoiceInteractionCache (0 online API calls)',
         },
       ];
 
       emitStatus({
-        activeTier: cachedHit.diagnosticResult.tierUsed,
-        phase: 'ACTIVE',
+        activeTier: effectiveTier,
+        phase: isOfflineMode ? 'OFFLINE' : 'ACTIVE',
         lastUpdatedAt: hitNow,
-        isOfflineFallback: false,
+        isOfflineFallback: isOfflineMode,
         attemptTrail: cacheTrail,
       });
 
       return {
         ...cachedHit.diagnosticResult,
         id: `cache-hit-${hitNow}`,
+        tierUsed: effectiveTier,
+        tierLabel: getTierMetadata(effectiveTier).label,
         sourceProvenance: 'LOCAL_VERIFIED_CACHE',
         cachedLocally: true,
         servedFromInteractionCache: true,
@@ -620,19 +630,20 @@ export async function queryAiDiagnosticRouter(params: {
     if (localKnowledgeHit) {
       const hitNow = Date.now();
       const kbRecord = localKnowledgeHit.record;
+      const effectiveTier: AiTierId = isOfflineMode ? 'OFFLINE_AI' : kbRecord.sourceTier;
       const kbTrail: AiTierAttemptLog[] = [
         {
-          tier: kbRecord.sourceTier,
+          tier: effectiveTier,
           outcome: 'VOICE_CACHE_HIT',
           reason: `Served from Local-First Knowledge DB (${localKnowledgeHit.matchType}, score=${localKnowledgeHit.score}, 0 online API calls)`,
         },
       ];
 
       emitStatus({
-        activeTier: kbRecord.sourceTier,
-        phase: 'ACTIVE',
+        activeTier: effectiveTier,
+        phase: isOfflineMode ? 'OFFLINE' : 'ACTIVE',
         lastUpdatedAt: hitNow,
-        isOfflineFallback: false,
+        isOfflineFallback: isOfflineMode,
         attemptTrail: kbTrail,
       });
 
@@ -644,8 +655,8 @@ export async function queryAiDiagnosticRouter(params: {
       return {
         id: `local-kb-hit-${hitNow}`,
         lang,
-        tierUsed: kbRecord.sourceTier,
-        tierLabel: getTierMetadata(kbRecord.sourceTier).label,
+        tierUsed: effectiveTier,
+        tierLabel: getTierMetadata(effectiveTier).label,
         sourceProvenance: 'LOCAL_VERIFIED_CACHE',
         confidence: kbRecord.confidence,
         blockedByScoreGate: false,

@@ -356,6 +356,14 @@ export class QuotaManager {
         rpmLimit: k.rpmLimit ?? 15,
         priority: k.priority ?? idx + 1,
       }));
+      const validKeyIds = new Set(this.keys.map((k) => k.id));
+      for (const kId of this.keyBuckets.keys()) {
+        if (!validKeyIds.has(kId)) this.keyBuckets.delete(kId);
+      }
+      for (const pKey of this.pairBuckets.keys()) {
+        const keyPart = pKey.split('::')[0];
+        if (!validKeyIds.has(keyPart)) this.pairBuckets.delete(pKey);
+      }
     }
     if (config.endpoints !== undefined) {
       this.endpoints = config.endpoints.map((e, idx) => ({
@@ -364,6 +372,14 @@ export class QuotaManager {
         endpoint: e.endpoint || e.id,
         priority: e.priority ?? idx + 1,
       }));
+      const validEndpointIds = new Set(this.endpoints.map((e) => e.id));
+      for (const epId of this.endpointBuckets.keys()) {
+        if (!validEndpointIds.has(epId)) this.endpointBuckets.delete(epId);
+      }
+      for (const pKey of this.pairBuckets.keys()) {
+        const epPart = pKey.split('::')[1];
+        if (!validEndpointIds.has(epPart)) this.pairBuckets.delete(pKey);
+      }
     }
     if (config.switchThresholdRatio !== undefined) {
       this.switchThresholdRatio = clamp(config.switchThresholdRatio, 0.1, 0.99);

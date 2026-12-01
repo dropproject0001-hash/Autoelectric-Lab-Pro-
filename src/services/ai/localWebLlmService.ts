@@ -117,14 +117,22 @@ let runtimeStatus: LocalAiRuntimeStatus = {
 };
 
 let customLoaderForTests: LocalModelLoaderFn | null = null;
+let inFlightLoadPromise: Promise<{
+  ok: boolean;
+  executionState: LocalAiExecutionState;
+  error?: string;
+  requiresConsent?: boolean;
+  downloadSizeMb?: number;
+}> | null = null;
 
 function hydrateConsent(): void {
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(CONSENT_STORAGE_KEY);
-      if (raw) {
+      if (raw !== null) {
         const parsed = JSON.parse(raw) as string[];
         if (Array.isArray(parsed)) {
+          memoryConsentSet.clear();
           parsed.forEach((id) => memoryConsentSet.add(id));
         }
       }
@@ -355,66 +363,262 @@ export async function loadLocalWebGpuModel(
   requiresConsent?: boolean;
   downloadSizeMb?: number;
 }> {
-  const profile = LOCAL_MODEL_PROFILES.find((p) => p.profileId === profileId);
-  if (!profile) {
-    return {
-      ok: false,
-      executionState: 'DATABASE_ONLY',
-      error: `Unknown local model profile: ${profileId}`,
-    };
+  if (inFlightLoadPromise) {
+    return inFlightLoadPromise;
   }
 
-  if (!hasModelDownloadConsent(profile.profileId)) {
-    return {
-      ok: false,
-      executionState: 'DATABASE_ONLY',
-      requiresConsent: true,
-      downloadSizeMb: profile.downloadSizeMb,
-      error: `Explicit user consent is required before downloading ${profile.displayName} (~${profile.downloadSizeMb} MB).`,
-    };
-  }
+  const runLoad = async (): Promise<{
+    ok: boolean;
+    executionState: LocalAiExecutionState;
+    error?: string;
+    requiresConsent?: boolean;
+    downloadSizeMb?: number;
+  }> => {
+    const profile = LOCAL_MODEL_PROFILES.find((p) => p.profileId === profileId);
+    if (!profile) {
+      return {
+        ok: false,
+        executionState: 'DATABASE_ONLY',
+        error: `Unknown local model profile: ${profileId}`,
+      };
+    }
 
-  if (
-    profile.storageBudgetMb > MAX_LOCAL_MODEL_STORAGE_BUDGET_MB ||
-    (typeof options?.availableStorageMb === 'number' &&
-      options.availableStorageMb < profile.storageBudgetMb)
-  ) {
+    if (!hasModelDownloadConsent(profile.profileId)) {
+      return {
+        ok: false,
+        executionState: 'DATABASE_ONLY',
+        requiresConsent: true,
+        downloadSizeMb: profile.downloadSizeMb,
+        error: `Explicit user consent is required before downloading ${profile.displayName} (~${profile.downloadSizeMb} MB).`,
+      };
+    }
+
+    if (
+      profile.storageBudgetMb > MAX_LOCAL_MODEL_STORAGE_BUDGET_MB ||
+      (typeof options?.availableStorageMb === 'number' &&
+        options.availableStorageMb < profile.storageBudgetMb)
+    ) {
+      runtimeStatus = {
+        ...runtimeStatus,
+        executionState: 'DATABASE_ONLY',
+        lastError: `Insufficient storage for ${profile.displayName} (requires ${profile.storageBudgetMb} MB within ${MAX_LOCAL_MODEL_STORAGE_BUDGET_MB} MB budget).`,
+        lastTestedAt: new Date().toISOString(),
+      };
+      notifyLocalAiStatus();
+      return {
+        ok: false,
+        executionState: 'DATABASE_ONLY',
+        error: runtimeStatus.lastError || undefined,
+      };
+    }
+
+    // Cleanly unload any previously loaded worker before starting a new one
+    if (activeModelHandle?.unload) {
+      await unloadLocalWebGpuModel();
+    }
+
+    const initTimeoutMs = options?.initTimeoutMs ?? DEFAULT_WEBLLM_INIT_TIMEOUT_MS;
+    const inferenceTimeoutMs = options?.inferenceTimeoutMs ?? DEFAULT_WEBLLM_INFERENCE_TIMEOUT_MS;
+
     runtimeStatus = {
       ...runtimeStatus,
-      executionState: 'DATABASE_ONLY',
-      lastError: `Insufficient storage for ${profile.displayName} (requires ${profile.storageBudgetMb} MB within ${MAX_LOCAL_MODEL_STORAGE_BUDGET_MB} MB budget).`,
-      lastTestedAt: new Date().toISOString(),
+      isLoading: true,
+      loadProgress: 0.1,
+      lastError: null,
     };
     notifyLocalAiStatus();
-    return {
-      ok: false,
-      executionState: 'DATABASE_ONLY',
-      error: runtimeStatus.lastError || undefined,
+
+    let workerRef: Worker | null = null;
+    const pendingGenerates = new Map<string, (err: Error) => void>();
+
+    const rejectAllPendingGenerates = (reason: string) => {
+      const err = new Error(reason);
+      for (const rejectFn of pendingGenerates.values()) {
+        try {
+          rejectFn(err);
+        } catch {
+          // Ignore
+        }
+      }
+      pendingGenerates.clear();
     };
-  }
 
-  // Cleanly unload any previously loaded worker before starting a new one
-  if (activeModelHandle?.unload) {
-    await unloadLocalWebGpuModel();
-  }
+    try {
+      if (customLoaderForTests) {
+        const handle = await customLoaderForTests(profile);
+        activeModelHandle = { profile, ...handle };
+        runtimeStatus = {
+          ...runtimeStatus,
+          executionState: 'LOCAL_WEBGPU_INFERENCE',
+          activeProfileId: profile.profileId,
+          activeModelId: profile.modelId,
+          isLoading: false,
+          loadProgress: 1,
+          lastError: null,
+          lastTestedAt: new Date().toISOString(),
+        };
+        notifyLocalAiStatus();
+        return { ok: true, executionState: 'LOCAL_WEBGPU_INFERENCE' };
+      }
 
-  const initTimeoutMs = options?.initTimeoutMs ?? DEFAULT_WEBLLM_INIT_TIMEOUT_MS;
-  const inferenceTimeoutMs = options?.inferenceTimeoutMs ?? DEFAULT_WEBLLM_INFERENCE_TIMEOUT_MS;
+      if (typeof Worker === 'undefined') {
+        throw new Error(
+          'Web Worker / WebGPU runtime unavailable in this environment; continuing in Database-Only mode.'
+        );
+      }
 
-  runtimeStatus = {
-    ...runtimeStatus,
-    isLoading: true,
-    loadProgress: 0.1,
-    lastError: null,
-  };
-  notifyLocalAiStatus();
+      const worker = new Worker(new URL('../../workers/webLlmWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      workerRef = worker;
 
-  let workerRef: Worker | null = null;
+      const terminateOnCrash = (reason: string) => {
+        rejectAllPendingGenerates(reason);
+        try {
+          worker.terminate();
+        } catch {
+          // Ignore terminate error
+        }
+        if (activeModelHandle?.profile.profileId === profile.profileId) {
+          activeModelHandle = null;
+          runtimeStatus = {
+            ...runtimeStatus,
+            executionState: 'DATABASE_ONLY',
+            activeProfileId: null,
+            activeModelId: null,
+            isLoading: false,
+            loadProgress: 0,
+            lastError: reason,
+            lastTestedAt: new Date().toISOString(),
+          };
+          notifyLocalAiStatus();
+        }
+      };
 
-  try {
-    if (customLoaderForTests) {
-      const handle = await customLoaderForTests(profile);
-      activeModelHandle = { profile, ...handle };
+      await new Promise<void>((resolve, reject) => {
+        const reqId = `init-${Date.now()}`;
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error(`WebLLM worker initialization timed out after ${initTimeoutMs}ms.`));
+        }, initTimeoutMs);
+
+        const onMessage = (ev: MessageEvent) => {
+          const msg = ev.data;
+          if (!msg || msg.requestId !== reqId) return;
+          if (msg.type === 'PROGRESS') {
+            runtimeStatus = { ...runtimeStatus, loadProgress: Number(msg.progress || 0) };
+            notifyLocalAiStatus();
+          } else if (msg.type === 'READY') {
+            cleanup();
+            resolve();
+          } else if (msg.type === 'ERROR') {
+            cleanup();
+            reject(new Error(msg.error || 'WebLLM worker failed to initialize.'));
+          }
+        };
+
+        const onError = (ev: ErrorEvent) => {
+          cleanup();
+          reject(new Error(ev.message || 'WebLLM worker crashed during initialization.'));
+        };
+
+        const onMessageError = () => {
+          cleanup();
+          reject(new Error('WebLLM worker message deserialization error.'));
+        };
+
+        const cleanup = () => {
+          clearTimeout(timer);
+          worker.removeEventListener('message', onMessage);
+          worker.removeEventListener('error', onError);
+          worker.removeEventListener('messageerror', onMessageError);
+        };
+
+        worker.addEventListener('message', onMessage);
+        worker.addEventListener('error', onError);
+        worker.addEventListener('messageerror', onMessageError);
+        worker.postMessage({ type: 'INIT_MODEL', requestId: reqId, modelId: profile.modelId });
+      });
+
+      worker.addEventListener('error', (ev: ErrorEvent) => {
+        terminateOnCrash(ev.message || 'WebLLM worker runtime crashed; fell back to Database-Only mode.');
+      });
+
+      activeModelHandle = {
+        profile,
+        explain: async (prompt: string) =>
+          new Promise<string>((resolve, reject) => {
+            const reqId = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const cleanup = () => {
+              clearTimeout(timer);
+              pendingGenerates.delete(reqId);
+              worker.removeEventListener('message', onMessage);
+              worker.removeEventListener('error', onError);
+            };
+            const timer = setTimeout(() => {
+              cleanup();
+              terminateOnCrash(`Local WebLLM inference timed out after ${inferenceTimeoutMs}ms.`);
+              reject(new Error(`Local WebLLM inference timed out after ${inferenceTimeoutMs}ms.`));
+            }, inferenceTimeoutMs);
+
+            const onMessage = (ev: MessageEvent) => {
+              const msg = ev.data;
+              if (!msg || msg.requestId !== reqId) return;
+              if (msg.type === 'RESULT') {
+                cleanup();
+                resolve(String(msg.text || ''));
+              } else if (msg.type === 'ERROR') {
+                cleanup();
+                reject(new Error(msg.error || 'Local WebLLM inference error.'));
+              }
+            };
+
+            const onError = (ev: ErrorEvent) => {
+              cleanup();
+              reject(new Error(ev.message || 'WebLLM worker error during inference.'));
+            };
+
+            pendingGenerates.set(reqId, (err) => {
+              cleanup();
+              reject(err);
+            });
+            worker.addEventListener('message', onMessage);
+            worker.addEventListener('error', onError);
+            worker.postMessage({
+              type: 'GENERATE',
+              requestId: reqId,
+              systemPrompt:
+                'You are an automotive electronics bench assistant. Explain ONLY the provided database evidence verbatim; never invent pinouts, voltages, resistances, or frequencies.',
+              userPrompt: prompt,
+            });
+          }),
+        unload: async () => {
+          rejectAllPendingGenerates('Local WebLLM model was unloaded.');
+          const unloadReqId = `unload-${Date.now()}`;
+          try {
+            await new Promise<void>((resolve) => {
+              const fallbackTimer = setTimeout(() => {
+                worker.removeEventListener('message', onUnloadAck);
+                resolve();
+              }, 2_000);
+              const onUnloadAck = (ev: MessageEvent) => {
+                if (ev.data?.type === 'UNLOADED' && ev.data?.requestId === unloadReqId) {
+                  clearTimeout(fallbackTimer);
+                  worker.removeEventListener('message', onUnloadAck);
+                  resolve();
+                }
+              };
+              worker.addEventListener('message', onUnloadAck);
+              worker.postMessage({ type: 'UNLOAD', requestId: unloadReqId });
+            });
+          } catch {
+            // Ignore unload postMessage errors
+          } finally {
+            worker.terminate();
+          }
+        },
+      };
+
       runtimeStatus = {
         ...runtimeStatus,
         executionState: 'LOCAL_WEBGPU_INFERENCE',
@@ -426,184 +630,42 @@ export async function loadLocalWebGpuModel(
         lastTestedAt: new Date().toISOString(),
       };
       notifyLocalAiStatus();
+
       return { ok: true, executionState: 'LOCAL_WEBGPU_INFERENCE' };
-    }
-
-    if (typeof Worker === 'undefined') {
-      throw new Error(
-        'Web Worker / WebGPU runtime unavailable in this environment; continuing in Database-Only mode.'
-      );
-    }
-
-    const worker = new Worker(new URL('../../workers/webLlmWorker.ts', import.meta.url), {
-      type: 'module',
-    });
-    workerRef = worker;
-
-    const terminateOnCrash = (reason: string) => {
-      try {
-        worker.terminate();
-      } catch {
-        // Ignore terminate error
-      }
-      if (activeModelHandle?.profile.profileId === profile.profileId) {
-        activeModelHandle = null;
-        runtimeStatus = {
-          ...runtimeStatus,
-          executionState: 'DATABASE_ONLY',
-          activeProfileId: null,
-          activeModelId: null,
-          isLoading: false,
-          loadProgress: 0,
-          lastError: reason,
-          lastTestedAt: new Date().toISOString(),
-        };
-        notifyLocalAiStatus();
-      }
-    };
-
-    await new Promise<void>((resolve, reject) => {
-      const reqId = `init-${Date.now()}`;
-      const timer = setTimeout(() => {
-        cleanup();
-        reject(new Error(`WebLLM worker initialization timed out after ${initTimeoutMs}ms.`));
-      }, initTimeoutMs);
-
-      const onMessage = (ev: MessageEvent) => {
-        const msg = ev.data;
-        if (!msg || msg.requestId !== reqId) return;
-        if (msg.type === 'PROGRESS') {
-          runtimeStatus = { ...runtimeStatus, loadProgress: Number(msg.progress || 0) };
-          notifyLocalAiStatus();
-        } else if (msg.type === 'READY') {
-          cleanup();
-          resolve();
-        } else if (msg.type === 'ERROR') {
-          cleanup();
-          reject(new Error(msg.error || 'WebLLM worker failed to initialize.'));
-        }
-      };
-
-      const onError = (ev: ErrorEvent) => {
-        cleanup();
-        reject(new Error(ev.message || 'WebLLM worker crashed during initialization.'));
-      };
-
-      const onMessageError = () => {
-        cleanup();
-        reject(new Error('WebLLM worker message deserialization error.'));
-      };
-
-      const cleanup = () => {
-        clearTimeout(timer);
-        worker.removeEventListener('message', onMessage);
-        worker.removeEventListener('error', onError);
-        worker.removeEventListener('messageerror', onMessageError);
-      };
-
-      worker.addEventListener('message', onMessage);
-      worker.addEventListener('error', onError);
-      worker.addEventListener('messageerror', onMessageError);
-      worker.postMessage({ type: 'INIT_MODEL', requestId: reqId, modelId: profile.modelId });
-    });
-
-    worker.addEventListener('error', (ev: ErrorEvent) => {
-      terminateOnCrash(ev.message || 'WebLLM worker runtime crashed; fell back to Database-Only mode.');
-    });
-
-    activeModelHandle = {
-      profile,
-      explain: async (prompt: string) =>
-        new Promise<string>((resolve, reject) => {
-          const reqId = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          const timer = setTimeout(() => {
-            cleanup();
-            terminateOnCrash(`Local WebLLM inference timed out after ${inferenceTimeoutMs}ms.`);
-            reject(new Error(`Local WebLLM inference timed out after ${inferenceTimeoutMs}ms.`));
-          }, inferenceTimeoutMs);
-
-          const onMessage = (ev: MessageEvent) => {
-            const msg = ev.data;
-            if (!msg || msg.requestId !== reqId) return;
-            if (msg.type === 'RESULT') {
-              cleanup();
-              resolve(String(msg.text || ''));
-            } else if (msg.type === 'ERROR') {
-              cleanup();
-              reject(new Error(msg.error || 'Local WebLLM inference error.'));
-            }
-          };
-
-          const onError = (ev: ErrorEvent) => {
-            cleanup();
-            reject(new Error(ev.message || 'WebLLM worker error during inference.'));
-          };
-
-          const cleanup = () => {
-            clearTimeout(timer);
-            worker.removeEventListener('message', onMessage);
-            worker.removeEventListener('error', onError);
-          };
-
-          worker.addEventListener('message', onMessage);
-          worker.addEventListener('error', onError);
-          worker.postMessage({
-            type: 'GENERATE',
-            requestId: reqId,
-            systemPrompt:
-              'You are an automotive electronics bench assistant. Explain ONLY the provided database evidence verbatim; never invent pinouts, voltages, resistances, or frequencies.',
-            userPrompt: prompt,
-          });
-        }),
-      unload: async () => {
+    } catch (err: unknown) {
+      rejectAllPendingGenerates(err instanceof Error ? err.message : String(err));
+      if (workerRef) {
         try {
-          worker.postMessage({ type: 'UNLOAD', requestId: `unload-${Date.now()}` });
-        } finally {
-          worker.terminate();
+          workerRef.terminate();
+        } catch {
+          // Ignore terminate error
         }
-      },
-    };
-
-    runtimeStatus = {
-      ...runtimeStatus,
-      executionState: 'LOCAL_WEBGPU_INFERENCE',
-      activeProfileId: profile.profileId,
-      activeModelId: profile.modelId,
-      isLoading: false,
-      loadProgress: 1,
-      lastError: null,
-      lastTestedAt: new Date().toISOString(),
-    };
-    notifyLocalAiStatus();
-
-    return { ok: true, executionState: 'LOCAL_WEBGPU_INFERENCE' };
-  } catch (err: unknown) {
-    if (workerRef) {
-      try {
-        workerRef.terminate();
-      } catch {
-        // Ignore terminate error
       }
+      activeModelHandle = null;
+      const message = err instanceof Error ? err.message : String(err);
+      runtimeStatus = {
+        ...runtimeStatus,
+        executionState: 'DATABASE_ONLY',
+        activeProfileId: null,
+        activeModelId: null,
+        isLoading: false,
+        loadProgress: 0,
+        lastError: message,
+        lastTestedAt: new Date().toISOString(),
+      };
+      notifyLocalAiStatus();
+      return {
+        ok: false,
+        executionState: 'DATABASE_ONLY',
+        error: message,
+      };
     }
-    activeModelHandle = null;
-    const message = err instanceof Error ? err.message : String(err);
-    runtimeStatus = {
-      ...runtimeStatus,
-      executionState: 'DATABASE_ONLY',
-      activeProfileId: null,
-      activeModelId: null,
-      isLoading: false,
-      loadProgress: 0,
-      lastError: message,
-      lastTestedAt: new Date().toISOString(),
-    };
-    notifyLocalAiStatus();
-    return {
-      ok: false,
-      executionState: 'DATABASE_ONLY',
-      error: message,
-    };
-  }
+  };
+
+  inFlightLoadPromise = runLoad().finally(() => {
+    inFlightLoadPromise = null;
+  });
+  return inFlightLoadPromise;
 }
 
 export function getActiveLocalExplainer(): ((prompt: string) => Promise<string>) | null {

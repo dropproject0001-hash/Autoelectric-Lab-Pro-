@@ -429,8 +429,11 @@ function buildBenchNetwork(
   net.addResistor('ecu-sgnd-plane', 'ecu-pin-6', 'chassis-gnd', 0.35 + sgndFaultR);
 
   // Pin 5: Regulated +5.00V Sensor Reference Supply Rail (Internal LDO requires KL30 & KL15 ECU wake headroom)
+  // Omit the voltage source when open-circuited (>= 1e9 Ω) to avoid ill-conditioned -1e9 voltage-source pivots.
   const vrefSeriesFault = FaultManager.getSeriesFaultOhms(faults, 'ecu-pin-5');
-  if (isPowerOn && isEcuLogicAwake && effectiveSupplyVolts >= 6.5) {
+  if (vrefSeriesFault >= 1e9) {
+    net.addResistor('ecu-vref-open', 'ecu-pin-5', 'ecu-pin-6', 1e9);
+  } else if (isPowerOn && isEcuLogicAwake && effectiveSupplyVolts >= 6.5) {
     net.addVoltageSource('ecu-vref-ldo', 'ecu-pin-5', 'ecu-pin-6', 5.0, 8.5 + vrefSeriesFault);
   } else if (isPowerOn && isEcuLogicAwake && effectiveSupplyVolts > 1.5) {
     // LDO Dropout mode
@@ -508,7 +511,9 @@ function buildBenchNetwork(
 
   // Pin 15: Oxygen Sensor 1 Bank 1 (0.45V ECU stoichiometric bias reference)
   const o2SeriesFault = FaultManager.getSeriesFaultOhms(faults, 'ecu-pin-15');
-  if (isPowerOn && isEcuLogicAwake && effectiveSupplyVolts >= 4.0) {
+  if (o2SeriesFault >= 1e9) {
+    net.addResistor('ecu-o2-open', 'ecu-pin-15', 'ecu-pin-6', 1e9);
+  } else if (isPowerOn && isEcuLogicAwake && effectiveSupplyVolts >= 4.0) {
     net.addVoltageSource('ecu-o2-bias', 'ecu-pin-15', 'ecu-pin-6', 0.45, 10000 + o2SeriesFault);
   } else {
     net.addResistor('ecu-o2-off', 'ecu-pin-15', 'ecu-pin-6', 100000 + o2SeriesFault);
@@ -909,7 +914,7 @@ export function solveCircuit(
       const mapPreset = (mapComp?.state?.calibrationPreset as MapCalibrationPreset | undefined) ?? 'BAR_1_NA';
       const mapModel = AutomotiveModels.calculateMap(kpa, currentMapVcc, mapPreset);
       net.updateVoltageSource('bench-vsource', effectiveSupplyVolts);
-      net.updateVoltageSource('map-transducer', mapModel.voltage);
+      net.updateVoltageSource('map-transducer', isPowerOn && isEcuLogicAwake ? mapModel.voltage : 0.0);
     } else {
       net = buildBenchNetwork(
         powerSupply,

@@ -440,9 +440,17 @@ export async function activateOfflineLicenseCode(params: {
 export function subscribeOfflineLicenseStatus(
   listener: (view: LicenseStatusView) => void
 ): () => void {
+  let active = true;
   vaultSubscribers.add(listener);
-  void getOfflineLicenseStatus().then((v) => listener(v));
+  void getOfflineLicenseStatus()
+    .then((v) => {
+      if (active) listener(v);
+    })
+    .catch(() => {
+      // Ignore transient IndexedDB read errors during teardown
+    });
   return () => {
+    active = false;
     vaultSubscribers.delete(listener);
   };
 }
@@ -450,16 +458,19 @@ export function subscribeOfflineLicenseStatus(
 export async function clearOfflineLicenseVaultForTests(): Promise<void> {
   memoryVaultState = null;
   if (!hasIndexedDb()) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openLicenseVaultDb();
+    db = await openLicenseVaultDb();
+    const database = db;
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(LICENSE_VAULT_STORE_NAME, 'readwrite');
+      const tx = database.transaction(LICENSE_VAULT_STORE_NAME, 'readwrite');
       tx.objectStore(LICENSE_VAULT_STORE_NAME).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // Ignore
+  } finally {
+    db?.close();
   }
 }

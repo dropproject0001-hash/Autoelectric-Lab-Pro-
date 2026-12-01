@@ -26,6 +26,16 @@ if (!password) {
   throw new Error('SQL_ADMIN_PASSWORD must be set in environment variables.');
 }
 
+const parsedPort = Number(process.env.SQL_PORT || 5432);
+const sqlPort = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 5432;
+const sslMode = (process.env.SQL_SSL || process.env.PGSSLMODE || '').trim().toLowerCase();
+const sqlSsl =
+  !sslMode || sslMode === 'disable' || sslMode === 'false' || sslMode === '0'
+    ? false
+    : sslMode === 'no-verify'
+      ? { rejectUnauthorized: false }
+      : { rejectUnauthorized: true };
+
 console.log(`Using user: ${user} to connect to database.`);
 
 export default defineConfig({
@@ -35,10 +45,11 @@ export default defineConfig({
   schemaFilter: ['public'],
   dbCredentials: {
     host: sqlHost,
+    port: sqlPort,
     user,
     password,
     database: sqlDbName,
-    ssl: false,
+    ssl: sqlSsl,
   },
   verbose: true,
 });

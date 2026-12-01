@@ -100,7 +100,7 @@ function persistLedgerToDisk(): void {
       updatedAtMs: Date.now(),
       issuedLedger: issuedLedger.slice(0, 200),
     };
-    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: 'utf8',
       mode: 0o600,
@@ -113,7 +113,7 @@ function persistLedgerToDisk(): void {
 
 function parseP256PrivateKeyFromEnv(envJwkRaw: string): ServerSigningKeys {
   try {
-    const parsedPrivate = JSON.parse(envJwkRaw) as crypto.JsonWebKey;
+    const parsedPrivate = JSON.parse(envJwkRaw) as crypto.JsonWebKeyInput['key'];
     if (!parsedPrivate || typeof parsedPrivate !== 'object' || Array.isArray(parsedPrivate)) {
       throw new Error('NOT_AN_OBJECT');
     }
@@ -155,7 +155,7 @@ function getOrInitializeServerSigningKeys(): ServerSigningKeys {
   const keyFilePath = resolveSigningKeyFilePath();
   try {
     if (fs.existsSync(keyFilePath)) {
-      const storedJwk = JSON.parse(fs.readFileSync(keyFilePath, 'utf8')) as crypto.JsonWebKey;
+      const storedJwk = JSON.parse(fs.readFileSync(keyFilePath, 'utf8')) as crypto.JsonWebKeyInput['key'];
       const privateKey = crypto.createPrivateKey({ key: storedJwk, format: 'jwk' });
       const publicKey = crypto.createPublicKey(privateKey);
       const publicKeyJwk = publicKey.export({ format: 'jwk' }) as JsonWebKey;
@@ -173,7 +173,7 @@ function getOrInitializeServerSigningKeys(): ServerSigningKeys {
   try {
     const privateKeyJwk = privateKey.export({ format: 'jwk' }) as JsonWebKey;
     fs.mkdirSync(path.dirname(keyFilePath), { recursive: true });
-    const tmpKeyPath = `${keyFilePath}.${process.pid}.tmp`;
+    const tmpKeyPath = `${keyFilePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     fs.writeFileSync(tmpKeyPath, JSON.stringify(privateKeyJwk), {
       encoding: 'utf8',
       mode: 0o600,

@@ -721,8 +721,9 @@ export const LabWorkspaceLayout: React.FC<LabWorkspaceLayoutProps> = (
   props,
 ) => {
   const fatalErrors = getHardwareErrors(props);
-  const errors = [...fatalErrors, ...getRecoverableErrors(props)];
-  const signature = errors.join("\n");
+  const signature = import.meta.env.DEV
+    ? [...fatalErrors, ...getRecoverableErrors(props)].join("\n")
+    : "";
   useEffect(() => {
     if (import.meta.env.DEV && signature)
       console.error(
@@ -804,6 +805,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
     onUpdateComponentPosition,
     twinSyncMode,
     onToggleTwinSyncMode,
+    onBypassPreBenchGate,
   } = props;
   const activeTab = VALID_LAB_TABS.includes(props.activeTab)
     ? props.activeTab
@@ -1057,7 +1059,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
 
       if (scenario.psuOverride) {
         if (scenario.psuOverride.isOutputEnabled !== false) {
-          props.onBypassPreBenchGate?.();
+          onBypassPreBenchGate?.();
         }
         onChangePowerSupply((previous) => {
           const nextV = scenario.psuOverride?.voltageSetting ?? previous.voltageSetting;
@@ -1101,6 +1103,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
       onToggleCutWire,
       onUpdateComponentState,
       onAddFault,
+      onBypassPreBenchGate,
       onChangePowerSupply,
       onChangeRpmEmulator,
       onSelectPin,
@@ -1199,8 +1202,10 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
 
   const {
     onReplaceFaults,
-    onBypassPreBenchGate,
   } = props;
+
+  const wiresRef = useRef(wires);
+  wiresRef.current = wires;
 
   const applyFaultSequenceEvaluation = useCallback(
     (seq: CustomFaultSequence, elapsed: number) => {
@@ -1241,7 +1246,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
       }
 
       const cutSet = new Set(evalResult.cutWireIds);
-      for (const wire of wires) {
+      for (const wire of wiresRef.current) {
         const shouldBeCut = cutSet.has(wire.id);
         if (wire.isCut !== shouldBeCut) {
           onToggleCutWire(wire.id);
@@ -1262,7 +1267,6 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
       onReplaceFaults,
       onClearAllFaults,
       onAddFault,
-      wires,
       onToggleCutWire,
       onChangeRpmEmulator,
     ],
@@ -1967,6 +1971,16 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
     onNavigateTab("OSCILLOSCOPE");
   }, [onNavigateTab]);
   const closePinOverlay = useCallback(() => setShowPinScopeOverlay(false), []);
+  useEffect(() => {
+    if (!showPinScopeOverlay) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowPinScopeOverlay(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showPinScopeOverlay]);
 
   useEffect(() => {
     if (
@@ -2915,6 +2929,8 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
         >
           <section
             id={scopeOverlayId}
+            role="dialog"
+            aria-modal="true"
             aria-label="Selected pin oscilloscope overlay"
             onClick={(e) => e.stopPropagation()}
             className="max-h-[82dvh] w-[min(560px,calc(100vw-1rem))] overflow-auto rounded-xl border border-[#2a4063] bg-[#0e1726] shadow-2xl"

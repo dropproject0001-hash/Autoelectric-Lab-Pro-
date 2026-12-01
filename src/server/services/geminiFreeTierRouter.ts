@@ -123,6 +123,10 @@ export function hasConfiguredGeminiKeys(): boolean {
 export function getGeminiClientForApiKey(apiKey: string): GoogleGenAI {
   let client = clientCacheByKey.get(apiKey);
   if (!client) {
+    if (clientCacheByKey.size >= 32) {
+      const oldestKey = clientCacheByKey.keys().next().value;
+      if (oldestKey) clientCacheByKey.delete(oldestKey);
+    }
     client = new GoogleGenAI({
       apiKey,
       httpOptions: {

@@ -109,8 +109,16 @@ export function getSavedOfflineLeaseToken(): string | null {
   return inMemoryOfflineLeaseToken;
 }
 
-async function buildAuthHeaders(_forceRefresh = false): Promise<Record<string, string>> {
-  throw new Error('Google account authentication has been removed. Use 8-digit PIN access instead.');
+async function buildAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  const { getClientBearerToken } = await import('./trialPinClientService');
+  const token = await getClientBearerToken(forceRefresh);
+  if (!token) {
+    throw new Error('Authentication required. Sign in with Google or enter an active 8-digit PIN.');
+  }
+  return {
+    Authorization: `Bearer ${token}`,
+    'X-VECL-Device-Id': getOrCreateWorkstationDeviceId(),
+  };
 }
 
 async function authenticatedLicenseFetch<T>(

@@ -369,7 +369,11 @@ export const OemComponentVerifiedDashboard: React.FC<OemComponentVerifiedDashboa
             <select
               aria-label="Filter by OEM brand"
               value={selectedBrand}
-              onChange={(e) => setSelectedBrand(e.target.value as any)}
+              onChange={(e) =>
+                setSelectedBrand(
+                  e.target.value as 'toyota' | 'ford' | 'mitsubishi' | 'nissan' | 'ALL'
+                )
+              }
               className="bg-transparent text-[11px] text-amber-300 font-bold focus:outline-none cursor-pointer w-full"
             >
               <option value="ALL" className="bg-[#0e1116]">All Brands (Toyota, Ford, Mitsubishi, Nissan)</option>
@@ -385,7 +389,7 @@ export const OemComponentVerifiedDashboard: React.FC<OemComponentVerifiedDashboa
             <select
               aria-label="Filter by functional category"
               value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value as any)}
+              onChange={(e) => setSelectedCategory(e.target.value as ComponentFunctionalCategory)}
               className="bg-transparent text-[11px] text-emerald-300 font-bold focus:outline-none cursor-pointer w-full"
             >
               <option value="ALL" className="bg-[#0e1116]">All Functional Categories</option>
@@ -404,7 +408,11 @@ export const OemComponentVerifiedDashboard: React.FC<OemComponentVerifiedDashboa
             <select
               aria-label="Filter by verification status"
               value={verificationFilter}
-              onChange={(e) => setVerificationFilter(e.target.value as any)}
+              onChange={(e) =>
+                setVerificationFilter(
+                  e.target.value as 'ALL' | 'OEM_VERIFIED' | 'MANUAL_INSPECTION'
+                )
+              }
               className="bg-transparent text-[11px] text-amber-300 font-bold focus:outline-none cursor-pointer w-full"
             >
               <option value="ALL" className="bg-[#0e1116]">All Status Indicators</option>

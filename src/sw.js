@@ -11,7 +11,7 @@
  * 6. NEVER cache oversized archives (.zip), source maps (.map), or unverified image dumps (> 2.5 MB).
  */
 
-const SW_VERSION = '1.2.0';
+const SW_VERSION = '1.3.0';
 const SHELL_CACHE_NAME = `vecl-app-shell-v${SW_VERSION}`;
 const STATIC_CACHE_NAME = `vecl-static-assets-v${SW_VERSION}`;
 const FONTS_CACHE_NAME = `vecl-google-fonts-v${SW_VERSION}`;
@@ -24,6 +24,7 @@ const ALLOWED_CACHES = new Set([
 const MAX_CACHEABLE_BYTES = 2.5 * 1024 * 1024; // 2.5 MB per static asset limit
 const OFFICIAL_EMBLEM_PATH =
   '/assets/aistudio/1795727293849_0b38d1ff.jpg';
+const RAMTI_CREST_PATH = '/assets/images/ramti_metallic_emblem.webp';
 const BRAND_ICON_PATH =
   '/assets/images/file_0000000098d48211abb177ce752b7b0e_62980da7.png';
 
@@ -46,6 +47,7 @@ const CORE_APP_SHELL_URLS = [
   '/pwa-maskable-192x192.png',
   '/pwa-maskable-512x512.png',
   OFFICIAL_EMBLEM_PATH,
+  RAMTI_CREST_PATH,
   BRAND_ICON_PATH,
 ];
 
@@ -131,10 +133,11 @@ function isSecuritySensitiveOrExcludedRequest(request, url) {
   }
 
   // 4. Exclude large archive dumps, source maps, and unverified diagnostic screenshot dumps
+  // (allow the explicitly precached OFFICIAL_EMBLEM_PATH to serve offline)
   if (pathname.endsWith('.zip') || pathname.endsWith('.map')) {
     return true;
   }
-  if (pathname.startsWith('/assets/aistudio/')) {
+  if (pathname.startsWith('/assets/aistudio/') && pathname !== OFFICIAL_EMBLEM_PATH) {
     return true;
   }
 

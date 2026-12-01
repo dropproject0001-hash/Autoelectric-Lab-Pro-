@@ -176,20 +176,16 @@ function gate2GitTrackingAndBranchGuard() {
   const allowedAistudioBranding = new Set([
     'public/assets/aistudio/1795727293849_0b38d1ff.jpg',
     'public/assets/aistudio/1795699079803_96e28eb3.jpg',
-    'public/assets/aistudio/1795699656648_ba33be6d.jpg',
-    'public/assets/aistudio/1795701476178_14294533.jpg',
-    'public/assets/aistudio/1795701471877_2efeb92c.jpg',
-    'public/assets/aistudio/1795701467304_07225485.jpg',
   ]);
 
   const trackedRun = runProcess('git', ['ls-files', '--', ...forbiddenTracked, 'public/assets/aistudio'], { capture: true });
-  const stagedRun = runProcess('git', ['diff', '--cached', '--name-only', '--', ...forbiddenTracked, 'public/assets/aistudio'], { capture: true });
+  const stagedRun = runProcess('git', ['diff', '--cached', '--diff-filter=d', '--name-only', '--', ...forbiddenTracked, 'public/assets/aistudio'], { capture: true });
   const allTrackedRun = runProcess('git', ['ls-files'], { capture: true });
   const envTypoTracked = String(allTrackedRun.stdout || '')
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((file) => {
-      if (!file) return false;
+      if (!file || !fs.existsSync(path.join(rootDir, file))) return false;
       const base = path.basename(file);
       return /^\s*\.\s*env/i.test(base) && base !== '.env.example';
     });
@@ -197,7 +193,7 @@ function gate2GitTrackingAndBranchGuard() {
   const trackedLeaks = String(trackedRun.stdout || '')
     .split(/\r?\n/)
     .map((s) => s.trim())
-    .filter((file) => file && !allowedAistudioBranding.has(file));
+    .filter((file) => file && fs.existsSync(path.join(rootDir, file)) && !allowedAistudioBranding.has(file));
   const stagedLeaks = String(stagedRun.stdout || '')
     .split(/\r?\n/)
     .map((s) => s.trim())

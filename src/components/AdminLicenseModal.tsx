@@ -68,7 +68,6 @@ import {
   computeRemainingPercentForTrial,
   triggerAuditCsvDownload,
 } from '../utils/auditCsvExport';
-import { generateSystemBlueprintPdf } from '../services/systemBlueprintPdfService';
 
 export interface AdminLicenseModalProps {
   isOpen: boolean;
@@ -160,7 +159,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
   const [importingAuditCsv, setImportingAuditCsv] = useState(false);
   const auditCsvFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const workstationDeviceId = getOrCreateWorkstationDeviceId();
+  const workstationDeviceId = useMemo(() => getOrCreateWorkstationDeviceId(), []);
 
   useEffect(() => {
     if (isOpen) {
@@ -200,13 +199,27 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
     void refreshAllAccessData(false);
   }, [isOpen, refreshAllAccessData]);
 
-  // Keep admin trial countdown & audit snapshot fresh while open
+  // Close modal on Escape key
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  // Keep admin trial countdown & audit snapshot fresh while open and tab visible
   useEffect(() => {
     if (!isOpen || activeTab !== 'ADMIN_GEN' || !isAdminUnlocked) return;
     const pollId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadAdminTrialRegistry();
     }, 15_000);
     const tickId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setAdminNowTickMs(Date.now());
     }, 1_000);
     return () => {
@@ -589,7 +602,9 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                 type="button"
                 data-testid="admin-console-download-blueprint-pdf-btn"
                 onClick={() => {
-                  void generateSystemBlueprintPdf();
+                  void import('../services/systemBlueprintPdfService').then((m) =>
+                    m.generateSystemBlueprintPdf()
+                  );
                 }}
                 className="hw-btn inline-flex h-9 items-center gap-1.5 rounded-md border border-[#19C8F5]/55 bg-[#0E2238] px-2.5 font-mono text-[11px] font-semibold uppercase text-[#19C8F5] hover:border-[#19C8F5] hover:bg-[#14304E] cursor-pointer whitespace-nowrap"
                 title="Download Principal System Architecture Blueprint (A4 PDF) — Master Admin & Owner Only"

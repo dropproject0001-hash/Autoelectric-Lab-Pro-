@@ -21,11 +21,8 @@ import {
   PowerSupplyState,
 } from './types/ecu';
 import { LabTopNav, LabTab, MobileBenchPane, RackFilter } from './components/LabTopNav';
-import { LabWorkspaceLayout } from './components/LabWorkspaceLayout';
 import { LabStatusFooter } from './components/LabStatusFooter';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
-import { VoiceMacroLibrary } from './components/VoiceMacroLibrary';
-import { IntroductionPinLandingPage } from './components/IntroductionPinLandingPage';
 import { WelcomeBenchOverlay } from './components/WelcomeBenchOverlay';
 import { getOrCreateWorkstationDeviceId } from './services/licenseClientService';
 import { APP_LOGO_SRC } from './constants/branding';
@@ -93,17 +90,47 @@ import {
   type UnifiedAiSubTab,
 } from './components/ai/UnifiedAiAssistantDrawer';
 import { FloatingVoiceKnowledgeFab } from './components/ai/FloatingVoiceKnowledgeFab';
-import { FloatingHelpDrawer } from './components/help/FloatingHelpDrawer';
-import { CurriculumSelectorDrawer } from './components/academy/CurriculumSelectorDrawer';
-import { InstructorVerifierView } from './components/academy/InstructorVerifierView';
 import { BenchLaboratoryStatusBar } from './components/BenchLaboratoryStatusBar';
 import { resolveDynamicVehicleEcuConfiguration } from './services/vehicleConfigEngine';
 import { resolveAcademyPermissionsClientFallback } from './services/academyRbacService';
-import { SubscriptionPricingModal } from './components/billing/SubscriptionPricingModal';
-import { AdminPinManagerModal } from './components/billing/AdminPinManagerModal';
 import type { LabModule } from './data/academy/universityCurriculum';
 import type { BilingualLang } from './types/aiAssistant';
 import type { BenchVoiceSimulationAction } from './simulation/telemetry/efiHarnessStandard';
+
+const LabWorkspaceLayout = lazyWithRetry(() =>
+  import('./components/LabWorkspaceLayout').then((m) => ({ default: m.LabWorkspaceLayout }))
+);
+const IntroductionPinLandingPage = lazyWithRetry(() =>
+  import('./components/IntroductionPinLandingPage').then((m) => ({
+    default: m.IntroductionPinLandingPage,
+  }))
+);
+const VoiceMacroLibrary = lazyWithRetry(() =>
+  import('./components/VoiceMacroLibrary').then((m) => ({ default: m.VoiceMacroLibrary }))
+);
+const FloatingHelpDrawer = lazyWithRetry(() =>
+  import('./components/help/FloatingHelpDrawer').then((m) => ({ default: m.FloatingHelpDrawer }))
+);
+const CurriculumSelectorDrawer = lazyWithRetry(() =>
+  import('./components/academy/CurriculumSelectorDrawer').then((m) => ({
+    default: m.CurriculumSelectorDrawer,
+  }))
+);
+const InstructorVerifierView = lazyWithRetry(() =>
+  import('./components/academy/InstructorVerifierView').then((m) => ({
+    default: m.InstructorVerifierView,
+  }))
+);
+const SubscriptionPricingModal = lazyWithRetry(() =>
+  import('./components/billing/SubscriptionPricingModal').then((m) => ({
+    default: m.SubscriptionPricingModal,
+  }))
+);
+const AdminPinManagerModal = lazyWithRetry(() =>
+  import('./components/billing/AdminPinManagerModal').then((m) => ({
+    default: m.AdminPinManagerModal,
+  }))
+);
 
 const IntroductionModal = lazyWithRetry(() =>
   import('./components/IntroductionModal').then((m) => ({ default: m.IntroductionModal }))
@@ -304,6 +331,8 @@ function AuthorizedBenchLabWorkspace({
   );
   const [workflowPrefs, setWorkflowPrefs] = useState(() => loadWorkflowPreferences());
   const [preBenchGateBypassed, setPreBenchGateBypassed] = useState(false);
+  const preBenchGateBypassedRef = useRef(preBenchGateBypassed);
+  preBenchGateBypassedRef.current = preBenchGateBypassed;
   const [voiceMacros, setVoiceMacros] = useState<VoiceMacro[]>(() =>
     voiceMacroService.getMacros()
   );
@@ -318,6 +347,7 @@ function AuthorizedBenchLabWorkspace({
 
   const [cloudPrefsHydrated, setCloudPrefsHydrated] = useState(false);
   const applyingRemotePrefsRef = useRef(false);
+  const remotePrefsResetTimerRef = useRef<number | null>(null);
   const lastCloudPrefsSigRef = useRef('');
 
   // Automated Multi-Pin Logic Check State
@@ -420,7 +450,11 @@ function AuthorizedBenchLabWorkspace({
           autoVerifyWorkflow: Boolean(remotePrefs.autoVerifyWorkflow),
         });
         setCloudPrefsHydrated(true);
-        window.setTimeout(() => {
+        if (remotePrefsResetTimerRef.current !== null) {
+          window.clearTimeout(remotePrefsResetTimerRef.current);
+        }
+        remotePrefsResetTimerRef.current = window.setTimeout(() => {
+          remotePrefsResetTimerRef.current = null;
           applyingRemotePrefsRef.current = false;
         }, 50);
       },
@@ -432,6 +466,10 @@ function AuthorizedBenchLabWorkspace({
     );
 
     return () => {
+      if (remotePrefsResetTimerRef.current !== null) {
+        window.clearTimeout(remotePrefsResetTimerRef.current);
+        remotePrefsResetTimerRef.current = null;
+      }
       unsubLogs();
       unsubSessions();
       unsubFaultSequences();
@@ -621,7 +659,7 @@ function AuthorizedBenchLabWorkspace({
           }
           const gate = canEnergizeWithPreBenchGate({
             preBenchGateLocked: workflowPrefs.preBenchGateLocked,
-            preBenchGateBypassed,
+            preBenchGateBypassed: preBenchGateBypassedRef.current,
             checkedWorkflowIds,
           });
           if (!gate.allowed) {
@@ -635,32 +673,29 @@ function AuthorizedBenchLabWorkspace({
       pinoutSafetyEvaluation.canEnergizeSimulatedBench,
       pinoutSafetyEvaluation.canEnergizePhysicalBench,
       workflowPrefs.preBenchGateLocked,
-      preBenchGateBypassed,
       checkedWorkflowIds,
     ]
   );
 
   const handleTogglePreBenchGate = useCallback(() => {
-    setWorkflowPrefs((prev) => {
-      const nextLocked = !prev.preBenchGateLocked;
-      if (nextLocked) {
-        setPreBenchGateBypassed(false);
-        const gate = canEnergizeWithPreBenchGate({
-          preBenchGateLocked: true,
-          preBenchGateBypassed: false,
-          checkedWorkflowIds,
-        });
-        if (!gate.allowed) {
-          setPowerSupply((psu) => ({ ...psu, isOutputEnabled: false }));
-        }
-      } else {
-        setPreBenchGateBypassed(false);
+    const nextLocked = !workflowPrefs.preBenchGateLocked;
+    preBenchGateBypassedRef.current = false;
+    setPreBenchGateBypassed(false);
+    setWorkflowPrefs((prev) => ({ ...prev, preBenchGateLocked: nextLocked }));
+    if (nextLocked) {
+      const gate = canEnergizeWithPreBenchGate({
+        preBenchGateLocked: true,
+        preBenchGateBypassed: false,
+        checkedWorkflowIds,
+      });
+      if (!gate.allowed) {
+        setPowerSupply((psu) => ({ ...psu, isOutputEnabled: false }));
       }
-      return { ...prev, preBenchGateLocked: nextLocked };
-    });
-  }, [checkedWorkflowIds]);
+    }
+  }, [workflowPrefs.preBenchGateLocked, checkedWorkflowIds]);
 
   const handleBypassPreBenchGate = useCallback(() => {
+    preBenchGateBypassedRef.current = true;
     setPreBenchGateBypassed(true);
     const canEnergizeVirtual =
       pinoutSafetyEvaluation.canEnergizeSimulatedBench ??
@@ -686,6 +721,8 @@ function AuthorizedBenchLabWorkspace({
 
   const [pins, setPins] = useState<EcuPin[]>(DEFAULT_ECU_PINS);
   const [components, setComponents] = useState<BenchComponent[]>(DEFAULT_BENCH_COMPONENTS);
+  const componentsRef = useRef(components);
+  componentsRef.current = components;
   const [wires, setWires] = useState<WireConnection[]>(DEFAULT_WIRES);
   const [faults, setFaults] = useState<InjectedFault[]>([]);
   const [selectedPinId, setSelectedPinId] = useState<string | null>('ecu-pin-7');
@@ -695,6 +732,8 @@ function AuthorizedBenchLabWorkspace({
     rpm: 850,
     soundEnabled: true,
   });
+  const rpmEmulatorRef = useRef(rpmEmulator);
+  rpmEmulatorRef.current = rpmEmulator;
 
   const [gaugeMonitor, setGaugeMonitor] = useState<GaugeMonitorState>(
     () => ({
@@ -706,16 +745,16 @@ function AuthorizedBenchLabWorkspace({
   // Wrapper keeps voice assistant / legacy callers in sync with LiveGaugeConsole transportMode
   const handleRpmEmulatorChange: React.Dispatch<React.SetStateAction<RpmEmulatorState>> = useCallback(
     (updater) => {
-      setRpmEmulator((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        if (next.isActive !== prev.isActive) {
-          setGaugeMonitor((gm) => ({
-            ...gm,
-            transportMode: next.isActive ? 'LIVE' : 'STOPPED',
-          }));
-        }
-        return next;
-      });
+      const prev = rpmEmulatorRef.current;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      rpmEmulatorRef.current = next;
+      setRpmEmulator(next);
+      if (next.isActive !== prev.isActive) {
+        setGaugeMonitor((gm) => ({
+          ...gm,
+          transportMode: next.isActive ? 'LIVE' : 'STOPPED',
+        }));
+      }
     },
     []
   );
@@ -1026,7 +1065,7 @@ function AuthorizedBenchLabWorkspace({
       if (modal === 'ACADEMY_LAB') {
         setShowAcademyCurriculum(true);
       } else if (modal === 'REPORT_STUDIO') {
-        setShowDocsModal(true);
+        handleOpenDocsGated();
       } else if (modal === 'DIAGNOSTIC_ASSISTANT') {
         setUnifiedAiSubTab('DIAGNOSTIC');
         setShowUnifiedAiDrawer(true);
@@ -1034,7 +1073,7 @@ function AuthorizedBenchLabWorkspace({
         setShowCloudModal(true);
       }
     },
-    []
+    [handleOpenDocsGated]
   );
 
   const handleTopBarVoiceTranscript = useCallback((transcript: string) => {
@@ -1225,20 +1264,26 @@ function AuthorizedBenchLabWorkspace({
   }, []);
 
   const handleDeleteComponent = useCallback((compId: string) => {
+    const targetComp = componentsRef.current.find((c) => c.id === compId);
+    const deletedPinIds = new Set(targetComp?.pins.map((p) => p.id) ?? []);
+    const matchesDeletedPin = (pinId: string | null | undefined): boolean => {
+      if (!pinId) return false;
+      if (deletedPinIds.size > 0) {
+        return deletedPinIds.has(pinId);
+      }
+      return pinId.startsWith(`${compId}-`);
+    };
+
     setComponents((prev) => prev.filter((c) => c.id !== compId));
     setWires((prev) =>
-      prev.filter(
-        (w) =>
-          !w.sourcePinId.startsWith(`${compId}-`) &&
-          !w.targetPinId.startsWith(`${compId}-`)
-      )
+      prev.filter((w) => !matchesDeletedPin(w.sourcePinId) && !matchesDeletedPin(w.targetPinId))
     );
     setMultimeter((prev) => ({
       ...prev,
-      redProbe: prev.redProbe.attachedToPinId?.startsWith(`${compId}-`)
+      redProbe: matchesDeletedPin(prev.redProbe.attachedToPinId)
         ? { attachedToPinId: 'ecu-pin-7', attachedLabel: 'TPS_SIG (Pin 7)' }
         : prev.redProbe,
-      blackProbe: prev.blackProbe.attachedToPinId?.startsWith(`${compId}-`)
+      blackProbe: matchesDeletedPin(prev.blackProbe.attachedToPinId)
         ? { attachedToPinId: 'chassis-gnd', attachedLabel: 'Chassis GND (KL31)' }
         : prev.blackProbe,
     }));
@@ -1301,6 +1346,7 @@ function AuthorizedBenchLabWorkspace({
   // Reset entire laboratory to pristine factory state (PSU output OFF by default for electrical safety)
   const handleResetLab = useCallback(() => {
     stopRpmEmulatorAudio();
+    preBenchGateBypassedRef.current = false;
     setPreBenchGateBypassed(false);
     setActiveSessionId(null);
     setPowerSupply({
@@ -1330,174 +1376,290 @@ function AuthorizedBenchLabWorkspace({
       rangeAuto: true,
       holdValue: false,
     });
-  }, [workflowPrefs.preBenchGateLocked]);
+  }, []);
 
   // Restore saved bench session into live MNA state (always force safe STOPPED transport on restore)
-  const handleLoadBenchSession = useCallback((session: SavedBenchSession) => {
-    stopRpmEmulatorAudio();
-    setActiveSessionId(session.id);
-    if (session.powerSupply) {
-      setPowerSupply(session.powerSupply);
-    }
-    if (Array.isArray(session.wires)) {
-      setWires(session.wires);
-    }
-    if (Array.isArray(session.faults)) {
-      setFaults(
-        session.faults.map((f) => ({
-          pinId: f.pinId,
-          faultType: f.faultType as FaultType,
-          description: f.description,
-          timestamp: f.timestamp,
-        }))
-      );
-    }
-    const restoredGauge = session.gaugeMonitor
-      ? forceSafeStoppedGaugeState(session.gaugeMonitor)
-      : {
-          ...DEFAULT_GAUGE_MONITOR_STATE,
-          peakHold: { ...DEFAULT_GAUGE_MONITOR_STATE.peakHold },
-        };
-    setGaugeMonitor(restoredGauge);
+  const handleLoadBenchSession = useCallback(
+    (session: SavedBenchSession) => {
+      stopRpmEmulatorAudio();
+      setActiveSessionId(session.id);
 
-    if (session.componentStates) {
-      setComponents((prev) =>
-        prev.map((c) => {
-          const mergedState = session.componentStates[c.id]
-            ? { ...c.state, ...session.componentStates[c.id] }
-            : c.state;
-          if (c.id === 'comp-map') {
-            return {
-              ...c,
-              state: {
-                ...mergedState,
-                calibrationPreset: restoredGauge.mapCalibrationPreset,
-              },
-            };
-          }
-          return { ...c, state: mergedState };
-        })
-      );
-    }
-    if (session.selectedBrandKey) {
-      const nextBrand = session.selectedBrandKey;
-      const nextModel = session.selectedModelName || 'Generic 16-Pin Bench';
-      const nextProfileId = session.selectedEcuProfileId ?? null;
-      setSelectedBrandKey(nextBrand);
-      setSelectedModelName(nextModel);
-      setSelectedEcuProfileId(nextProfileId);
-      setPins(applyEcuProfileToPins(nextProfileId, DEFAULT_ECU_PINS));
-    }
-    if (session.rpmEmulator) {
-      setRpmEmulator({
-        isActive: false,
-        rpm: Number(session.rpmEmulator.rpm) || 850,
-        soundEnabled: session.rpmEmulator.soundEnabled !== false,
-        camPhaseOffsetDeg: Number(session.rpmEmulator.camPhaseOffsetDeg) || 0,
-        ckpSignalLost: Boolean(session.rpmEmulator.ckpSignalLost),
-      });
-    } else {
-      setRpmEmulator({ isActive: false, rpm: 850, soundEnabled: true });
-    }
-    if (session.multimeter) {
-      setMultimeter(session.multimeter);
-    }
-    if (Array.isArray(session.workflowCheckedIds)) {
-      const validIds = new Set(DIAGNOSTIC_WORKFLOW_STEPS.map((s) => s.id));
-      setCheckedWorkflowIds(session.workflowCheckedIds.filter((id) => validIds.has(id)));
-    }
-    if (typeof session.preBenchGateLocked === 'boolean') {
-      setPreBenchGateBypassed(false);
-      setWorkflowPrefs((prev) => ({
-        ...prev,
-        preBenchGateLocked: Boolean(session.preBenchGateLocked),
-      }));
-    }
-  }, []);
+      const nextBrand = session.selectedBrandKey || selectedBrandKey;
+      const nextModel = session.selectedBrandKey
+        ? session.selectedModelName || 'Generic 16-Pin Bench'
+        : selectedModelName;
+      const nextProfileId = session.selectedBrandKey
+        ? session.selectedEcuProfileId ?? null
+        : selectedEcuProfileId;
 
-  const handleLoadDriveBenchSnapshot = useCallback((snapshot: DriveBenchSnapshot) => {
-    stopRpmEmulatorAudio();
-    if (snapshot.powerSupply) {
-      setPowerSupply(snapshot.powerSupply);
-    }
-    if (Array.isArray(snapshot.wires)) {
-      setWires(snapshot.wires);
-    }
-    if (Array.isArray(snapshot.faults)) {
-      setFaults(
-        snapshot.faults.map((f) => ({
-          pinId: f.pinId,
-          faultType: f.faultType as FaultType,
-          description: f.description,
-          timestamp: f.timestamp,
-        }))
-      );
-    }
-    const restoredGauge = snapshot.gaugeMonitor
-      ? forceSafeStoppedGaugeState(snapshot.gaugeMonitor)
-      : {
-          ...DEFAULT_GAUGE_MONITOR_STATE,
-          peakHold: { ...DEFAULT_GAUGE_MONITOR_STATE.peakHold },
-        };
-    setGaugeMonitor(restoredGauge);
+      if (session.selectedBrandKey) {
+        setSelectedBrandKey(nextBrand);
+        setSelectedModelName(nextModel);
+        setSelectedEcuProfileId(nextProfileId);
+        setPins(applyEcuProfileToPins(nextProfileId, DEFAULT_ECU_PINS));
+      }
 
-    if (snapshot.componentStates) {
-      setComponents((prev) =>
-        prev.map((c) => {
-          const mergedState = snapshot.componentStates[c.id]
-            ? { ...c.state, ...snapshot.componentStates[c.id] }
-            : c.state;
-          if (c.id === 'comp-map') {
-            return {
-              ...c,
-              state: {
-                ...mergedState,
-                calibrationPreset: restoredGauge.mapCalibrationPreset,
-              },
-            };
-          }
-          return { ...c, state: mergedState };
-        })
-      );
-    }
-    if (snapshot.selectedBrandKey) {
-      const nextBrand = snapshot.selectedBrandKey;
-      const nextModel = snapshot.selectedModelName || 'Generic 16-Pin Bench';
-      const nextProfileId = snapshot.selectedEcuProfileId ?? null;
-      setSelectedBrandKey(nextBrand);
-      setSelectedModelName(nextModel);
-      setSelectedEcuProfileId(nextProfileId);
-      setPins(applyEcuProfileToPins(nextProfileId, DEFAULT_ECU_PINS));
-    }
-    if (snapshot.rpmEmulator) {
-      setRpmEmulator({
-        isActive: false,
-        rpm: Number(snapshot.rpmEmulator.rpm) || 850,
-        soundEnabled: snapshot.rpmEmulator.soundEnabled !== false,
-        camPhaseOffsetDeg: Number(snapshot.rpmEmulator.camPhaseOffsetDeg) || 0,
-        ckpSignalLost: Boolean(snapshot.rpmEmulator.ckpSignalLost),
-      });
-    } else {
-      setRpmEmulator({ isActive: false, rpm: 850, soundEnabled: true });
-    }
-    if (snapshot.multimeter) {
-      setMultimeter(snapshot.multimeter);
-    }
-    if (Array.isArray(snapshot.workflowCheckedIds)) {
-      const validIds = new Set(DIAGNOSTIC_WORKFLOW_STEPS.map((s) => s.id));
-      setCheckedWorkflowIds(snapshot.workflowCheckedIds.filter((id) => validIds.has(id)));
-    }
-    if (typeof snapshot.preBenchGateLocked === 'boolean') {
-      setPreBenchGateBypassed(false);
-      setWorkflowPrefs((prev) => ({
-        ...prev,
-        preBenchGateLocked: Boolean(snapshot.preBenchGateLocked),
-      }));
-    }
-    if (Array.isArray(snapshot.voiceMacros) && snapshot.voiceMacros.length > 0) {
-      voiceMacroService.syncFromCloud(snapshot.voiceMacros, 'merge');
-    }
-  }, []);
+      const validWorkflowIds = new Set(DIAGNOSTIC_WORKFLOW_STEPS.map((s) => s.id));
+      const nextCheckedWorkflowIds = Array.isArray(session.workflowCheckedIds)
+        ? session.workflowCheckedIds.filter((id) => validWorkflowIds.has(id))
+        : checkedWorkflowIds;
+      if (Array.isArray(session.workflowCheckedIds)) {
+        setCheckedWorkflowIds(nextCheckedWorkflowIds);
+      }
+
+      const nextGateLocked =
+        typeof session.preBenchGateLocked === 'boolean'
+          ? Boolean(session.preBenchGateLocked)
+          : workflowPrefs.preBenchGateLocked;
+      if (typeof session.preBenchGateLocked === 'boolean') {
+        preBenchGateBypassedRef.current = false;
+        setPreBenchGateBypassed(false);
+        setWorkflowPrefs((prev) => ({
+          ...prev,
+          preBenchGateLocked: nextGateLocked,
+        }));
+      }
+
+      if (session.powerSupply) {
+        const nextKey = `${nextBrand}::${nextModel}::${nextProfileId || ''}`;
+        const nextCtx = getSelectedVehicleContext(nextBrand, nextModel, nextProfileId);
+        const nextSafety = evaluateVehicleBenchSafety({
+          brandKey: nextBrand,
+          modelName: nextModel,
+          ecuProfileId: nextProfileId,
+          ecuStatus: nextCtx.status,
+          hasVerifiedPinoutMap: nextCtx.hasVerifiedPinoutMap,
+          controllerNote: nextCtx.controllerNote,
+          orientationConfirmed: confirmedOcrVehicleKey === nextKey,
+        });
+        const canEnergizeVehicle =
+          nextSafety.canEnergizeSimulatedBench ?? nextSafety.canEnergizePhysicalBench;
+        const nextGate = canEnergizeWithPreBenchGate({
+          preBenchGateLocked: nextGateLocked,
+          preBenchGateBypassed:
+            typeof session.preBenchGateLocked === 'boolean'
+              ? false
+              : preBenchGateBypassedRef.current,
+          checkedWorkflowIds: nextCheckedWorkflowIds,
+        });
+        setPowerSupply({
+          ...session.powerSupply,
+          isOutputEnabled: Boolean(
+            session.powerSupply.isOutputEnabled && canEnergizeVehicle && nextGate.allowed
+          ),
+        });
+      }
+      if (Array.isArray(session.wires)) {
+        setWires(session.wires);
+      }
+      if (Array.isArray(session.faults)) {
+        setFaults(
+          session.faults.map((f) => ({
+            pinId: f.pinId,
+            faultType: f.faultType as FaultType,
+            description: f.description,
+            timestamp: f.timestamp,
+            ...(typeof f.customSeriesOhms === 'number' &&
+            Number.isFinite(f.customSeriesOhms) &&
+            f.customSeriesOhms > 0
+              ? { customSeriesOhms: f.customSeriesOhms }
+              : {}),
+          }))
+        );
+      }
+      const restoredGauge = session.gaugeMonitor
+        ? forceSafeStoppedGaugeState(session.gaugeMonitor)
+        : {
+            ...DEFAULT_GAUGE_MONITOR_STATE,
+            peakHold: { ...DEFAULT_GAUGE_MONITOR_STATE.peakHold },
+          };
+      setGaugeMonitor(restoredGauge);
+
+      if (session.componentStates) {
+        setComponents((prev) =>
+          prev.map((c) => {
+            const mergedState = session.componentStates[c.id]
+              ? { ...c.state, ...session.componentStates[c.id] }
+              : c.state;
+            if (c.id === 'comp-map') {
+              return {
+                ...c,
+                state: {
+                  ...mergedState,
+                  calibrationPreset: restoredGauge.mapCalibrationPreset,
+                },
+              };
+            }
+            return { ...c, state: mergedState };
+          })
+        );
+      }
+      if (session.rpmEmulator) {
+        setRpmEmulator({
+          isActive: false,
+          rpm: Number(session.rpmEmulator.rpm) || 850,
+          soundEnabled: session.rpmEmulator.soundEnabled !== false,
+          camPhaseOffsetDeg: Number(session.rpmEmulator.camPhaseOffsetDeg) || 0,
+          ckpSignalLost: Boolean(session.rpmEmulator.ckpSignalLost),
+        });
+      } else {
+        setRpmEmulator({ isActive: false, rpm: 850, soundEnabled: true });
+      }
+      if (session.multimeter) {
+        setMultimeter(session.multimeter);
+      }
+    },
+    [
+      selectedBrandKey,
+      selectedModelName,
+      selectedEcuProfileId,
+      checkedWorkflowIds,
+      workflowPrefs.preBenchGateLocked,
+      confirmedOcrVehicleKey,
+    ]
+  );
+
+  const handleLoadDriveBenchSnapshot = useCallback(
+    (snapshot: DriveBenchSnapshot) => {
+      stopRpmEmulatorAudio();
+
+      const nextBrand = snapshot.selectedBrandKey || selectedBrandKey;
+      const nextModel = snapshot.selectedBrandKey
+        ? snapshot.selectedModelName || 'Generic 16-Pin Bench'
+        : selectedModelName;
+      const nextProfileId = snapshot.selectedBrandKey
+        ? snapshot.selectedEcuProfileId ?? null
+        : selectedEcuProfileId;
+
+      if (snapshot.selectedBrandKey) {
+        setSelectedBrandKey(nextBrand);
+        setSelectedModelName(nextModel);
+        setSelectedEcuProfileId(nextProfileId);
+        setPins(applyEcuProfileToPins(nextProfileId, DEFAULT_ECU_PINS));
+      }
+
+      const validWorkflowIds = new Set(DIAGNOSTIC_WORKFLOW_STEPS.map((s) => s.id));
+      const nextCheckedWorkflowIds = Array.isArray(snapshot.workflowCheckedIds)
+        ? snapshot.workflowCheckedIds.filter((id) => validWorkflowIds.has(id))
+        : checkedWorkflowIds;
+      if (Array.isArray(snapshot.workflowCheckedIds)) {
+        setCheckedWorkflowIds(nextCheckedWorkflowIds);
+      }
+
+      const nextGateLocked =
+        typeof snapshot.preBenchGateLocked === 'boolean'
+          ? Boolean(snapshot.preBenchGateLocked)
+          : workflowPrefs.preBenchGateLocked;
+      if (typeof snapshot.preBenchGateLocked === 'boolean') {
+        preBenchGateBypassedRef.current = false;
+        setPreBenchGateBypassed(false);
+        setWorkflowPrefs((prev) => ({
+          ...prev,
+          preBenchGateLocked: nextGateLocked,
+        }));
+      }
+
+      if (snapshot.powerSupply) {
+        const nextKey = `${nextBrand}::${nextModel}::${nextProfileId || ''}`;
+        const nextCtx = getSelectedVehicleContext(nextBrand, nextModel, nextProfileId);
+        const nextSafety = evaluateVehicleBenchSafety({
+          brandKey: nextBrand,
+          modelName: nextModel,
+          ecuProfileId: nextProfileId,
+          ecuStatus: nextCtx.status,
+          hasVerifiedPinoutMap: nextCtx.hasVerifiedPinoutMap,
+          controllerNote: nextCtx.controllerNote,
+          orientationConfirmed: confirmedOcrVehicleKey === nextKey,
+        });
+        const canEnergizeVehicle =
+          nextSafety.canEnergizeSimulatedBench ?? nextSafety.canEnergizePhysicalBench;
+        const nextGate = canEnergizeWithPreBenchGate({
+          preBenchGateLocked: nextGateLocked,
+          preBenchGateBypassed:
+            typeof snapshot.preBenchGateLocked === 'boolean'
+              ? false
+              : preBenchGateBypassedRef.current,
+          checkedWorkflowIds: nextCheckedWorkflowIds,
+        });
+        setPowerSupply({
+          ...snapshot.powerSupply,
+          isOutputEnabled: Boolean(
+            snapshot.powerSupply.isOutputEnabled && canEnergizeVehicle && nextGate.allowed
+          ),
+        });
+      }
+      if (Array.isArray(snapshot.wires)) {
+        setWires(snapshot.wires);
+      }
+      if (Array.isArray(snapshot.faults)) {
+        setFaults(
+          snapshot.faults.map((f) => ({
+            pinId: f.pinId,
+            faultType: f.faultType as FaultType,
+            description: f.description,
+            timestamp: f.timestamp,
+            ...(typeof f.customSeriesOhms === 'number' &&
+            Number.isFinite(f.customSeriesOhms) &&
+            f.customSeriesOhms > 0
+              ? { customSeriesOhms: f.customSeriesOhms }
+              : {}),
+          }))
+        );
+      }
+      const restoredGauge = snapshot.gaugeMonitor
+        ? forceSafeStoppedGaugeState(snapshot.gaugeMonitor)
+        : {
+            ...DEFAULT_GAUGE_MONITOR_STATE,
+            peakHold: { ...DEFAULT_GAUGE_MONITOR_STATE.peakHold },
+          };
+      setGaugeMonitor(restoredGauge);
+
+      if (snapshot.componentStates) {
+        setComponents((prev) =>
+          prev.map((c) => {
+            const mergedState = snapshot.componentStates[c.id]
+              ? { ...c.state, ...snapshot.componentStates[c.id] }
+              : c.state;
+            if (c.id === 'comp-map') {
+              return {
+                ...c,
+                state: {
+                  ...mergedState,
+                  calibrationPreset: restoredGauge.mapCalibrationPreset,
+                },
+              };
+            }
+            return { ...c, state: mergedState };
+          })
+        );
+      }
+      if (snapshot.rpmEmulator) {
+        setRpmEmulator({
+          isActive: false,
+          rpm: Number(snapshot.rpmEmulator.rpm) || 850,
+          soundEnabled: snapshot.rpmEmulator.soundEnabled !== false,
+          camPhaseOffsetDeg: Number(snapshot.rpmEmulator.camPhaseOffsetDeg) || 0,
+          ckpSignalLost: Boolean(snapshot.rpmEmulator.ckpSignalLost),
+        });
+      } else {
+        setRpmEmulator({ isActive: false, rpm: 850, soundEnabled: true });
+      }
+      if (snapshot.multimeter) {
+        setMultimeter(snapshot.multimeter);
+      }
+      if (Array.isArray(snapshot.voiceMacros) && snapshot.voiceMacros.length > 0) {
+        voiceMacroService.syncFromCloud(snapshot.voiceMacros, 'merge');
+      }
+    },
+    [
+      selectedBrandKey,
+      selectedModelName,
+      selectedEcuProfileId,
+      checkedWorkflowIds,
+      workflowPrefs.preBenchGateLocked,
+      confirmedOcrVehicleKey,
+    ]
+  );
 
   const handleCrossProbePin = useCallback(
     (pinId: string, label?: string, navigateToBench: boolean = true) => {
@@ -1595,6 +1757,26 @@ function AuthorizedBenchLabWorkspace({
     },
     [activeTab, handleBypassPreBenchGate, handlePowerSupplyChange]
   );
+
+  const completedExerciseCodes = useMemo(
+    () =>
+      savedLogs
+        .map((l) => l.title.match(/\bLAB-\d{2}\b/i)?.[0] || '')
+        .filter(Boolean),
+    [savedLogs]
+  );
+
+  const dynamicVehicleEcuConfig = useMemo(
+    () =>
+      resolveDynamicVehicleEcuConfiguration(
+        selectedBrandKey,
+        selectedModelName,
+        selectedEcuProfileId
+      ),
+    [selectedBrandKey, selectedModelName, selectedEcuProfileId]
+  );
+
+  const workstationDeviceId = useMemo(() => getOrCreateWorkstationDeviceId(), []);
 
   return (
     <div className="relative isolate flex flex-col h-[100dvh] hud-shell text-slate-100 font-body select-none overflow-hidden">
@@ -1750,7 +1932,14 @@ function AuthorizedBenchLabWorkspace({
         </div>
       )}
 
-      <LabWorkspaceLayout
+      <Suspense
+        fallback={
+          <div className="flex-1 flex items-center justify-center bg-[#060B12] text-[#8DA2BA] font-mono text-xs uppercase tracking-widest">
+            Loading ECU Bench Laboratory...
+          </div>
+        }
+      >
+        <LabWorkspaceLayout
         activeTab={activeTab}
         onNavigateTab={setActiveTab}
         rackFilter={rackFilter}
@@ -1864,6 +2053,7 @@ function AuthorizedBenchLabWorkspace({
         twinSyncMode={twinSyncMode}
         onToggleTwinSyncMode={handleToggleTwinSyncMode}
       />
+      </Suspense>
 
       <LabStatusFooter
         activeTab={activeTab}
@@ -2179,31 +2369,33 @@ function AuthorizedBenchLabWorkspace({
         resetKey={`voice-macro-lib-${showVoiceMacroLibrary}`}
         onClose={() => setShowVoiceMacroLibrary(false)}
       >
-        <VoiceMacroLibrary
-          isOpen={showVoiceMacroLibrary}
-          onOpen={() => setShowVoiceMacroLibrary(true)}
-          onClose={() => setShowVoiceMacroLibrary(false)}
-          pins={pins}
-          powerSupply={powerSupply}
-          onChangePowerSupply={handlePowerSupplyChange}
-          multimeter={multimeter}
-          onChangeMultimeter={setMultimeter}
-          manualRangeLabel={manualRangeLabel}
-          onSetManualRangeLabel={setManualRangeLabel}
-          faults={faults}
-          onAddFault={handleAddFault}
-          onRemoveFault={handleRemoveFault}
-          onClearAllFaults={handleClearAllFaults}
-          wires={wires}
-          onAddWire={handleAddWire}
-          onToggleCutWire={handleToggleCutWire}
-          onDeleteWire={handleDeleteWire}
-          rpmEmulator={rpmEmulator}
-          onChangeRpmEmulator={handleRpmEmulatorChange}
-          onAttachProbe={handleAttachProbe}
-          onResetLab={handleResetLab}
-          onNavigateTab={setActiveTab}
-        />
+        <Suspense fallback={null}>
+          <VoiceMacroLibrary
+            isOpen={showVoiceMacroLibrary}
+            onOpen={() => setShowVoiceMacroLibrary(true)}
+            onClose={() => setShowVoiceMacroLibrary(false)}
+            pins={pins}
+            powerSupply={powerSupply}
+            onChangePowerSupply={handlePowerSupplyChange}
+            multimeter={multimeter}
+            onChangeMultimeter={setMultimeter}
+            manualRangeLabel={manualRangeLabel}
+            onSetManualRangeLabel={setManualRangeLabel}
+            faults={faults}
+            onAddFault={handleAddFault}
+            onRemoveFault={handleRemoveFault}
+            onClearAllFaults={handleClearAllFaults}
+            wires={wires}
+            onAddWire={handleAddWire}
+            onToggleCutWire={handleToggleCutWire}
+            onDeleteWire={handleDeleteWire}
+            rpmEmulator={rpmEmulator}
+            onChangeRpmEmulator={handleRpmEmulatorChange}
+            onAttachProbe={handleAttachProbe}
+            onResetLab={handleResetLab}
+            onNavigateTab={setActiveTab}
+          />
+        </Suspense>
       </AppErrorBoundary>
 
       {/* Bulk ECU Pin Electrical Continuity & Batch Diagnostic Modal */}
@@ -2250,49 +2442,59 @@ function AuthorizedBenchLabWorkspace({
         </AppErrorBoundary>
       )}
       {/* Controlled Help Drawer (opened from NavigationDrawer -> Gabay at Tulong) */}
-      <FloatingHelpDrawer
-        isOpen={showHelpDrawer}
-        onClose={() => setShowHelpDrawer(false)}
-        hideFab={true}
-        lang={bilingualLang}
-        onAskAssistant={handleOpenAiDiagnosticPanel}
-      />
+      <Suspense fallback={null}>
+        {showHelpDrawer && (
+          <FloatingHelpDrawer
+            isOpen={showHelpDrawer}
+            onClose={() => setShowHelpDrawer(false)}
+            hideFab={true}
+            lang={bilingualLang}
+            onAskAssistant={handleOpenAiDiagnosticPanel}
+          />
+        )}
 
-      {/* University Automotive Lab — 3-Tier Curriculum Matrix & Instructor QR/SHA-256 Verifier */}
-      <CurriculumSelectorDrawer
-        isOpen={showAcademyCurriculum}
-        onClose={() => setShowAcademyCurriculum(false)}
-        lang={bilingualLang}
-        activeModuleId={activeAcademyModuleId}
-        completedExerciseCodes={savedLogs
-          .map((l) => l.title.match(/\bLAB-\d{2}\b/i)?.[0] || '')
-          .filter(Boolean)}
-        onStartLabExercise={handleStartAcademyExercise}
-        onOpenInstructorVerifier={() => {
-          setShowAcademyCurriculum(false);
-          setShowInstructorVerifier(true);
-        }}
-        onOpenProtectedRepairGuides={() => setActiveTab('REPAIR_GUIDE')}
-        onOpenAdminUserManager={() => setShowLicenseModal(true)}
-      />
+        {/* University Automotive Lab — 3-Tier Curriculum Matrix & Instructor QR/SHA-256 Verifier */}
+        {showAcademyCurriculum && (
+          <CurriculumSelectorDrawer
+            isOpen={showAcademyCurriculum}
+            onClose={() => setShowAcademyCurriculum(false)}
+            lang={bilingualLang}
+            activeModuleId={activeAcademyModuleId}
+            completedExerciseCodes={completedExerciseCodes}
+            onStartLabExercise={handleStartAcademyExercise}
+            onOpenInstructorVerifier={() => {
+              setShowAcademyCurriculum(false);
+              setShowInstructorVerifier(true);
+            }}
+            onOpenProtectedRepairGuides={() => setActiveTab('REPAIR_GUIDE')}
+            onOpenAdminUserManager={() => setShowLicenseModal(true)}
+          />
+        )}
 
-      <InstructorVerifierView
-        isOpen={showInstructorVerifier}
-        onClose={() => setShowInstructorVerifier(false)}
-        lang={bilingualLang}
-      />
+        {showInstructorVerifier && (
+          <InstructorVerifierView
+            isOpen={showInstructorVerifier}
+            onClose={() => setShowInstructorVerifier(false)}
+            lang={bilingualLang}
+          />
+        )}
 
-      {/* Offline E-Wallet QR Subscription & Master Admin Offline PIN / QR Manager */}
-      <SubscriptionPricingModal
-        isOpen={showSubscriptionModal}
-        onClose={() => setShowSubscriptionModal(false)}
-        lang={bilingualLang}
-      />
+        {/* Offline E-Wallet QR Subscription & Master Admin Offline PIN / QR Manager */}
+        {showSubscriptionModal && (
+          <SubscriptionPricingModal
+            isOpen={showSubscriptionModal}
+            onClose={() => setShowSubscriptionModal(false)}
+            lang={bilingualLang}
+          />
+        )}
 
-      <AdminPinManagerModal
-        isOpen={showAdminBillingModal}
-        onClose={() => setShowAdminBillingModal(false)}
-      />
+        {showAdminBillingModal && (
+          <AdminPinManagerModal
+            isOpen={showAdminBillingModal}
+            onClose={() => setShowAdminBillingModal(false)}
+          />
+        )}
+      </Suspense>
 
       {/* Unified AI Assistant Drawer (Voice Coach · Diagnostic Assistant · Knowledge DB) */}
       <UnifiedAiAssistantDrawer
@@ -2307,8 +2509,8 @@ function AuthorizedBenchLabWorkspace({
         quickFillPrompt={liveAiBenchContext.quickFillPrompt}
         activeModuleId={activeAcademyModuleId}
         activeTab={activeTab}
-        vehicleContextLabel={`${resolveDynamicVehicleEcuConfiguration(selectedBrandKey, selectedModelName, selectedEcuProfileId).manufacturer} ${selectedModelName}`}
-        ecuContextLabel={resolveDynamicVehicleEcuConfiguration(selectedBrandKey, selectedModelName, selectedEcuProfileId).ecuFamily}
+        vehicleContextLabel={`${dynamicVehicleEcuConfig.manufacturer} ${selectedModelName}`}
+        ecuContextLabel={dynamicVehicleEcuConfig.ecuFamily}
         pins={pins}
         nodeVoltages={circuitSolution.nodeVoltages}
         incomingVoiceCommand={handsFreeIncomingCommand}
@@ -2334,7 +2536,7 @@ function AuthorizedBenchLabWorkspace({
                 : 'Authorized Bench Session'
         }
         userEmail={user?.email ?? null}
-        workstationId={getOrCreateWorkstationDeviceId()}
+        workstationId={workstationDeviceId}
         onDismiss={() => {
           setShowWelcomeOverlay(false);
           onConsumeWelcomeOverlay?.();
@@ -2380,7 +2582,17 @@ export default function App() {
   }
 
   if (!isBenchEntryAuthorized) {
-    return <IntroductionPinLandingPage />;
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen w-full bg-[#060B12] text-[#E6EEF8] flex items-center justify-center p-6 font-mono text-xs uppercase tracking-widest">
+            Initializing AutoElectric Lab PRO...
+          </div>
+        }
+      >
+        <IntroductionPinLandingPage />
+      </Suspense>
+    );
   }
 
   return (

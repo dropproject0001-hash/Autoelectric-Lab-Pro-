@@ -102,7 +102,11 @@ export const OscilloscopeZoomControls: React.FC<OscilloscopeZoomControlsProps> =
       onChangeViewport(jumped);
     }
 
-    rail.setPointerCapture(e.pointerId);
+    try {
+      rail.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/non-active pointer capture errors
+    }
     dragStateRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -128,8 +132,12 @@ export const OscilloscopeZoomControls: React.FC<OscilloscopeZoomControlsProps> =
 
   const handleRailPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const state = dragStateRef.current;
-    if (state?.active && railRef.current?.hasPointerCapture(e.pointerId)) {
-      railRef.current.releasePointerCapture(e.pointerId);
+    if (state?.active && railRef.current?.hasPointerCapture?.(e.pointerId)) {
+      try {
+        railRef.current.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore already-released pointer capture
+      }
     }
     dragStateRef.current = null;
   };

@@ -93,7 +93,9 @@ export class MatrixSolver {
         if (Math.abs(aij) > rowMaxAbs) rowMaxAbs = Math.abs(aij);
         if (Math.abs(aji) > colMaxAbs) colMaxAbs = Math.abs(aji);
       }
-      if (rowMaxAbs < singularThreshold || colMaxAbs < singularThreshold) {
+      // A zero column i means variable x[i] never appears in any equation (structurally unresolved).
+      // Do NOT mark variable i unresolved just because equation row i is all zeros (rows can permute).
+      if (colMaxAbs < singularThreshold) {
         unresolvedSet.add(i);
       }
     }
@@ -147,7 +149,7 @@ export class MatrixSolver {
 
       const rawPivotAbs = Math.abs(M[k][k]);
       if (rawPivotAbs < singularThreshold) {
-        unresolvedSet.add(rowPermutation[k]);
+        // Partial pivoting swaps equations (rows), not variables (columns), so mark column k only.
         unresolvedSet.add(k);
         warnings.push(
           `Singular or floating pivot detected at step ${k} (original equation ${rowPermutation[k]}, |pivot|=${rawPivotAbs.toExponential(2)}).`

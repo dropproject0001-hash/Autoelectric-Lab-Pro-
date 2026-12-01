@@ -216,7 +216,7 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
       a.href = url;
       a.download = `${boardTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-pcb-audit.md`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
       // Ignore blob export errors in headless environments
     }

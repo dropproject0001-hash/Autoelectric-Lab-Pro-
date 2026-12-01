@@ -310,6 +310,18 @@ function recordFailedAttempt(ipKey: string, nowMs: number): void {
   const ipList = (ipFailureBuckets.get(ipKey) || []).filter((t) => t > ipWindowStart);
   ipList.push(nowMs);
   ipFailureBuckets.set(ipKey, ipList);
+  if (ipFailureBuckets.size > 10_000) {
+    for (const [k, times] of ipFailureBuckets.entries()) {
+      if (times.every((t) => t <= ipWindowStart)) {
+        ipFailureBuckets.delete(k);
+      }
+    }
+    while (ipFailureBuckets.size > 10_000) {
+      const oldestKey = ipFailureBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      ipFailureBuckets.delete(oldestKey);
+    }
+  }
 }
 
 function mintMasterAdminProof(nowMs: number): MasterAdminProof {

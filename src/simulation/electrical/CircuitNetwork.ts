@@ -177,6 +177,7 @@ export function inspectNodeMeasurement(
 export class CircuitNetwork {
   private nodeMap: Map<string, number> = new Map();
   private reverseNodeMap: Map<number, string> = new Map();
+  private nextNodeIndex = 1;
   private resistors: Map<string, ResistorBranch> = new Map();
   private voltageSources: Map<string, VoltageSourceBranch> = new Map();
   private currentSources: Map<string, CurrentSourceBranch> = new Map();
@@ -190,6 +191,7 @@ export class CircuitNetwork {
   public reset(): void {
     this.nodeMap.clear();
     this.reverseNodeMap.clear();
+    this.nextNodeIndex = 1;
     this.resistors.clear();
     this.voltageSources.clear();
     this.currentSources.clear();
@@ -210,7 +212,7 @@ export class CircuitNetwork {
     if (existing !== undefined) {
       return existing;
     }
-    const newIndex = this.nodeMap.size;
+    const newIndex = this.nextNodeIndex++;
     this.nodeMap.set(normalized, newIndex);
     this.reverseNodeMap.set(newIndex, String(name));
     return newIndex;
@@ -245,7 +247,8 @@ export class CircuitNetwork {
       resistanceOhms = arg4 ?? 1e-4;
     }
 
-    const validR = Math.max(1e-4, resistanceOhms);
+    const safeR = Number.isFinite(resistanceOhms) ? resistanceOhms : 1e9;
+    const validR = Math.max(1e-4, safeR);
     const idxA = this.getOrCreateNode(nodeA);
     const idxB = this.getOrCreateNode(nodeB);
     this.resistors.set(id, { id, nodeA, nodeB, idxA, idxB, resistanceOhms: validR });
@@ -263,14 +266,16 @@ export class CircuitNetwork {
   ): void {
     const idxPos = this.getOrCreateNode(posNode);
     const idxNeg = this.getOrCreateNode(negNode);
+    const safeV = Number.isFinite(voltageVolts) ? voltageVolts : 0;
+    const safeR = Number.isFinite(internalResistanceOhms) ? internalResistanceOhms : 0.05;
     this.voltageSources.set(id, {
       id,
       posNode,
       negNode,
       idxPos,
       idxNeg,
-      voltageVolts,
-      internalResistanceOhms: Math.max(1e-4, internalResistanceOhms),
+      voltageVolts: safeV,
+      internalResistanceOhms: Math.max(1e-4, safeR),
     });
   }
 
@@ -280,7 +285,7 @@ export class CircuitNetwork {
   public updateVoltageSource(id: string, voltageVolts: number): boolean {
     const existing = this.voltageSources.get(id);
     if (!existing) return false;
-    existing.voltageVolts = voltageVolts;
+    existing.voltageVolts = Number.isFinite(voltageVolts) ? voltageVolts : 0;
     return true;
   }
 
@@ -290,7 +295,8 @@ export class CircuitNetwork {
   public addCurrentSource(id: string, fromNode: string, toNode: string, currentAmps: number): void {
     const idxFrom = this.getOrCreateNode(fromNode);
     const idxTo = this.getOrCreateNode(toNode);
-    this.currentSources.set(id, { id, fromNode, toNode, idxFrom, idxTo, currentAmps });
+    const safeI = Number.isFinite(currentAmps) ? currentAmps : 0;
+    this.currentSources.set(id, { id, fromNode, toNode, idxFrom, idxTo, currentAmps: safeI });
   }
 
   /**
@@ -341,8 +347,8 @@ export class CircuitNetwork {
    * Constructs the conductance matrix G, incidence matrices B & C, and RHS vector.
    */
   public solve(): CircuitSolutionResult {
-    // Node 0 is ground, nodes 1..N are unknown node voltages
-    const nonGroundNodes = this.nodeMap.size - 1;
+    // Node 0 is ground, nodes 1..N are unknown node voltages (no phantom alias slots)
+    const nonGroundNodes = this.nextNodeIndex - 1;
     const numVSources = this.voltageSources.size;
     const totalUnknowns = nonGroundNodes + numVSources;
 
@@ -582,7 +588,7 @@ export class CircuitNetwork {
       return Infinity;
     }
 
-    const nonGroundNodes = this.nodeMap.size - 1;
+    const nonGroundNodes = this.nextNodeIndex - 1;
     if (nonGroundNodes <= 0) return 0.0;
 
     const GMat: number[][] = Array.from({ length: nonGroundNodes }, () =>
@@ -646,8 +652,9 @@ export class CircuitNetwork {
 
     const rawVA = idxA === 0 ? 0.0 : x[idxA - 1] ?? 0.0;
     const rawVB = idxB === 0 ? 0.0 : x[idxB - 1] ?? 0.0;
-    const vA = Math.abs(rawVA) < 1e-6 ? 0.0 : rawVA;
-    const vB = Math.abs(rawVB) < 1e-6 ? 0.0 : rawVB;
+    // Use 1e-12V deadband (sub-nano-ohm at 1mA) so sub-milliohm branches (>=0.1mΩ) measure accurately
+    const vA = Math.abs(rawVA) < 1e-12 ? 0.0 : rawVA;
+    const vB = Math.abs(rawVB) < 1e-12 ? 0.0 : rawVB;
     const deltaV = Math.abs(vA - vB);
 
     const rEq = deltaV / iTest;

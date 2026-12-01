@@ -344,7 +344,7 @@ export async function verifyFirebaseIdToken(
   let signatureValid = false;
   try {
     const publicKey = crypto.createPublicKey({
-      key: jwk as unknown as crypto.JsonWebKey,
+      key: jwk as unknown as crypto.JsonWebKeyInput['key'],
       format: 'jwk',
     });
     const verifier = crypto.createVerify('RSA-SHA256');
@@ -540,21 +540,25 @@ export async function requireAuthOrTrialSession(
       ? req.headers['x-vecl-device-id'].trim()
       : '';
 
-  const verified = await verifyAnyAccessBearerToken(token, deviceIdHeader);
-  if (!verified.valid || !verified.authUser) {
-    res.status(verified.statusCode || 401).json({
-      error: verified.error || 'Authentication required.',
-      code: verified.code || 'INVALID_TOKEN',
-    });
-    return;
-  }
+  try {
+    const verified = await verifyAnyAccessBearerToken(token, deviceIdHeader);
+    if (!verified.valid || !verified.authUser) {
+      res.status(verified.statusCode || 401).json({
+        error: verified.error || 'Authentication required.',
+        code: verified.code || 'INVALID_TOKEN',
+      });
+      return;
+    }
 
-  req.authUser = verified.authUser;
-  if (verified.trialAccess) {
-    req.trialAccess = verified.trialAccess;
+    req.authUser = verified.authUser;
+    if (verified.trialAccess) {
+      req.trialAccess = verified.trialAccess;
+    }
+    if (verified.isPinAdmin) {
+      req.isPinAdmin = true;
+    }
+    next();
+  } catch (err) {
+    next(err);
   }
-  if (verified.isPinAdmin) {
-    req.isPinAdmin = true;
-  }
-  next();
 }

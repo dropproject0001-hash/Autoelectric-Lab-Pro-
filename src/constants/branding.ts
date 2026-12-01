@@ -22,13 +22,13 @@ export const APP_OFFICIAL_EMBLEM_SRC =
 export const APP_INDUSTRIAL_BACKDROP_SRC =
   '/assets/aistudio/1795699079803_96e28eb3.jpg';
 export const APP_BRANDING_GUIDE_SRC =
-  '/assets/aistudio/1795699656648_ba33be6d.jpg';
+  '/assets/aistudio/1795699079803_96e28eb3.jpg';
 export const APP_MODULE_ICONS_SHEET_SRC =
-  '/assets/aistudio/1795701476178_14294533.jpg';
+  '/assets/aistudio/1795699079803_96e28eb3.jpg';
 export const APP_ACADEMY_BANNER_SRC =
-  '/assets/aistudio/1795701471877_2efeb92c.jpg';
+  '/assets/aistudio/1795699079803_96e28eb3.jpg';
 export const APP_STUDIO_CARDS_SHEET_SRC =
-  '/assets/aistudio/1795701467304_07225485.jpg';
+  '/assets/aistudio/1795699079803_96e28eb3.jpg';
 
 // Preserved Workshop & Legacy Brand Assets
 export const APP_HERO_BANNER_SRC =

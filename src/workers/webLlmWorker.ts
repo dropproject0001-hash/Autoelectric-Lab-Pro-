@@ -57,6 +57,7 @@ interface DynamicMlcEngine {
 
 let activeEngine: DynamicMlcEngine | null = null;
 let loadedModelId: string | null = null;
+let generateChain: Promise<void> = Promise.resolve();
 
 function postWorkerMessage(msg: WebLlmWorkerResponse): void {
   if (typeof self !== 'undefined' && typeof self.postMessage === 'function') {
@@ -74,6 +75,7 @@ async function handleInitModel(req: WebLlmWorkerInitRequest): Promise<void> {
     return;
   }
 
+  let createdEngine: DynamicMlcEngine | null = null;
   try {
     // Direct ESM dynamic import (no unsafe new Function / eval; @mlc-ai/web-llm is declared in package.json)
     const webllmModule = (await import('@mlc-ai/web-llm')) as unknown as {
@@ -96,6 +98,7 @@ async function handleInitModel(req: WebLlmWorkerInitRequest): Promise<void> {
         });
       },
     });
+    createdEngine = engine;
 
     // Detection of WebGPU is not proof inference works: execute a minimal verification turn
     const probe = await engine.chat.completions.create({
@@ -119,6 +122,13 @@ async function handleInitModel(req: WebLlmWorkerInitRequest): Promise<void> {
       statusText: `Loaded ${req.modelId} and passed WebGPU inference self-test.`,
     });
   } catch (err: unknown) {
+    if (createdEngine?.unload) {
+      try {
+        await createdEngine.unload();
+      } catch {
+        // Ignore cleanup failure after self-test error
+      }
+    }
     activeEngine = null;
     loadedModelId = null;
     postWorkerMessage({
@@ -188,7 +198,7 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
     if (req.type === 'INIT_MODEL') {
       void handleInitModel(req);
     } else if (req.type === 'GENERATE') {
-      void handleGenerate(req);
+      generateChain = generateChain.then(() => handleGenerate(req)).catch(() => {});
     } else if (req.type === 'UNLOAD') {
       void handleUnload(req);
     }

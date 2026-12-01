@@ -39,12 +39,16 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 }
 
 function decodeBase64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return new Uint8Array(0);
   }
-  return bytes;
 }
 
 /**
@@ -127,6 +131,7 @@ export class GeminiLiveVoiceSession {
 
     try {
       const token = await getClientBearerToken();
+      if (!this.isRunning) return;
       if (!token) {
         throw new Error(
           'Authentication required for Live Voice. Sign in with Google or enter an active Trial PIN.'
@@ -165,8 +170,16 @@ export class GeminiLiveVoiceSession {
       if (inputCtx.state === 'suspended') {
         await inputCtx.resume();
       }
+      if (!this.isRunning) {
+        this.stop();
+        return;
+      }
       if (outputCtx.state === 'suspended') {
         await outputCtx.resume();
+      }
+      if (!this.isRunning) {
+        this.stop();
+        return;
       }
       this.nextStartTime = outputCtx.currentTime;
 
@@ -223,7 +236,7 @@ export class GeminiLiveVoiceSession {
         } else if (payload.type === 'error') {
           this.callbacks.onError?.(payload.message || 'Live Voice session encountered an error.');
           this.callbacks.onStateChange?.('ERROR');
-          this.stop();
+          this.stop(true);
         } else if (payload.type === 'closed') {
           this.callbacks.onClosed?.(payload.reason);
           this.stop();
@@ -234,7 +247,7 @@ export class GeminiLiveVoiceSession {
         if (!this.isRunning) return;
         this.callbacks.onError?.('Unable to connect to the Live Voice WebSocket bridge.');
         this.callbacks.onStateChange?.('ERROR');
-        this.stop();
+        this.stop(true);
       };
 
       ws.onclose = () => {
@@ -247,7 +260,7 @@ export class GeminiLiveVoiceSession {
         err instanceof Error ? err.message : 'Unable to start Gemini 3.8 Live audio session.';
       this.callbacks.onError?.(message);
       this.callbacks.onStateChange?.('ERROR');
-      this.stop();
+      this.stop(true);
     }
   }
 
@@ -354,7 +367,7 @@ export class GeminiLiveVoiceSession {
     this.callbacks.onModelSpeakingChange?.(false);
   }
 
-  public stop(): void {
+  public stop(preserveErrorState = false): void {
     const wasRunning = this.isRunning;
     this.isRunning = false;
     this.isServerReady = false;
@@ -416,7 +429,7 @@ export class GeminiLiveVoiceSession {
 
     this.callbacks.onMicLevel?.(0);
     this.callbacks.onModelSpeakingChange?.(false);
-    if (wasRunning) {
+    if (wasRunning && !preserveErrorState) {
       this.callbacks.onStateChange?.('IDLE');
     }
   }

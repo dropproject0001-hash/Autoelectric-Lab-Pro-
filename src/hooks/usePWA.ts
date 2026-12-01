@@ -142,7 +142,8 @@ export function evaluateSwRequestSecurityPolicy(params: {
   if (
     pathname.endsWith('.zip') ||
     pathname.endsWith('.map') ||
-    pathname.startsWith('/assets/aistudio/')
+    (pathname.startsWith('/assets/aistudio/') &&
+      pathname !== '/assets/aistudio/1795727293849_0b38d1ff.jpg')
   ) {
     return {
       allowCache: false,

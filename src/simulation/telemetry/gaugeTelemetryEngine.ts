@@ -73,10 +73,20 @@ export function evaluateGaugeTelemetry(
   const sgndFault = faults.find((f) => f.pinId === 'ecu-pin-6');
   const kl30Fault = faults.find((f) => f.pinId === 'ecu-pin-3');
 
-  const mapWireCut = wires.some((w) => w.id === 'wire-6' && w.isCut);
-  const ectWireCut = wires.some((w) => w.id === 'wire-7' && w.isCut);
-  const vrefWireCut = wires.some((w) => w.id === 'wire-4' && w.isCut);
-  const kl30WireCut = wires.some((w) => w.id === 'wire-1' && w.isCut);
+  // Match cut harness wires accurately by signal path (wire-1 is TPS 5V, NOT KL30; wire-4 is MAP 5V, NOT ECT)
+  const isWireCutForNodes = (nodeIds: string[]) =>
+    wires.some(
+      (w) =>
+        w.isCut &&
+        (nodeIds.includes(w.sourcePinId) || nodeIds.includes(w.targetPinId))
+    );
+  const mapWireCut =
+    wires.some((w) => (w.id === 'wire-4' || w.id === 'wire-5' || w.id === 'wire-6') && w.isCut) ||
+    isWireCutForNodes(['map-vcc', 'map-sig', 'map-gnd']);
+  const ectWireCut =
+    wires.some((w) => (w.id === 'wire-7' || w.id === 'wire-8') && w.isCut) ||
+    isWireCutForNodes(['ect-sig', 'ect-gnd']);
+  const kl30WireCut = isWireCutForNodes(['ecu-pin-3']);
 
   let statusCode: InstrumentStatusCode;
   let statusLabel: string;
@@ -136,7 +146,7 @@ export function evaluateGaugeTelemetry(
     mapFault,
     vrefFault,
     sgndFault,
-    wireCut: mapWireCut || vrefWireCut,
+    wireCut: mapWireCut,
     preset: gaugeMonitor.mapCalibrationPreset,
     baroKpa: BAROMETRIC_PRESSURE_KPA,
   });
@@ -150,7 +160,7 @@ export function evaluateGaugeTelemetry(
     ectFault,
     vrefFault,
     sgndFault,
-    wireCut: ectWireCut || vrefWireCut,
+    wireCut: ectWireCut,
   });
 
   // Speed-Density Estimated MAF

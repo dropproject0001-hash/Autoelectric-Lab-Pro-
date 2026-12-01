@@ -53,16 +53,23 @@ const NUMERIC_PATTERNS: readonly PatternSpec[] = [
   },
   {
     kind: 'RESISTANCE',
-    regex: /\b(\d+(?:\.\d+)?)\s*(?:kΩ|kohm|kohms|MΩ|mohm|Ω|ohms?|R)\b/gi,
+    regex: /\b(\d+(?:\.\d+)?)\s*(?:kΩ|kohm|kohms|MΩ|Mohm|Mohms|mΩ|mohm|mohms|Ω|ohms?|R)(?![A-Za-z0-9_])/gi,
     normalize: (m) => {
       const val = parseFloat(m[1]);
-      const raw = m[0].toLowerCase();
-      const ohms = raw.includes('mΩ') || raw.includes('mohm')
-        ? val * 1_000_000
-        : raw.includes('k')
-          ? val * 1_000
-          : val;
-      return `r:${Number(ohms.toFixed(3))}`;
+      // Extract original-case unit suffix so MΩ (megaohm = 1e6) and mΩ (milliohm = 1e-3) are distinguished accurately
+      const unitRaw = m[0].slice(m[1].length).trim();
+      const unitLower = unitRaw.toLowerCase();
+      let ohms: number;
+      if (unitRaw.startsWith('M') && (unitLower.includes('ω') || unitLower.includes('ohm'))) {
+        ohms = val * 1_000_000;
+      } else if (unitRaw.startsWith('m') && (unitLower.includes('ω') || unitLower.includes('ohm'))) {
+        ohms = val * 1e-3;
+      } else if (unitLower.startsWith('k')) {
+        ohms = val * 1_000;
+      } else {
+        ohms = val;
+      }
+      return `r:${Number(ohms.toFixed(6))}`;
     },
   },
   {
@@ -134,7 +141,11 @@ export function validateResponseNumbersAgainstEvidence(params: {
         mode === 'STRIP'
           ? '[REMOVED: UNVERIFIED SPEC NOT IN DATABASE]'
           : `${raw} [UNVERIFIED — NOT IN RETRIEVED EVIDENCE]`;
-      sanitizedText = sanitizedText.replace(new RegExp(escaped, 'g'), replacement);
+      // Use token boundaries so sanitizing "5V" never corrupts "15V" or "2.5V"
+      sanitizedText = sanitizedText.replace(
+        new RegExp(`(?<![A-Za-z0-9.])${escaped}(?![A-Za-z0-9])`, 'g'),
+        replacement
+      );
     }
   }
 

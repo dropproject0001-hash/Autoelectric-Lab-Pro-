@@ -32,6 +32,7 @@ export default defineConfig(({command}) => {
                 'offline.html',
                 'assets/aistudio/1795727293849_0b38d1ff.jpg',
                 'assets/images/file_0000000098d48211abb177ce752b7b0e_62980da7.png',
+                'assets/images/ramti_metallic_emblem.webp',
               ],
               manifest: {
                 id: '/',
@@ -76,6 +77,21 @@ export default defineConfig(({command}) => {
                 enabled: false,
               },
             }),
+            {
+              name: 'dedupe-pwa-manifest-link',
+              enforce: 'post',
+              transformIndexHtml: {
+                order: 'post',
+                handler(html: string) {
+                  let seen = false;
+                  return html.replace(/<link\b[^>]*rel=["']manifest["'][^>]*>\s*/gi, (match) => {
+                    if (seen) return '';
+                    seen = true;
+                    return match;
+                  });
+                },
+              },
+            },
           ]
         : []),
     ],
@@ -101,6 +117,37 @@ export default defineConfig(({command}) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
+            if (id.includes('phTroubleScenarios') && id.endsWith('.json')) {
+              return 'data-ph-scenarios';
+            }
+            if (id.includes('saej1979') && id.endsWith('.json')) {
+              return 'data-obdb';
+            }
+            if (id.includes('oemOscilloscopeWaveformsCatalog') && id.endsWith('.json')) {
+              return 'data-oem-oscilloscope';
+            }
+            if (
+              (id.includes('archiveOrgToyotaCatalog') || id.includes('ecuPcbComponentsCatalog')) &&
+              id.endsWith('.json')
+            ) {
+              return 'data-oem-archive-pcb';
+            }
+            if (id.includes('ecuPinoutData')) {
+              return 'data-ecu-pinouts';
+            }
+            if (id.includes('oemKnowledgeDatabase')) {
+              return 'data-oem-knowledge';
+            }
+            if (
+              id.includes('src/data/fuseboxinfo/') ||
+              id.includes('src/data/startmycar/') ||
+              id.includes('unifiedOemCompiledKnowledge.json')
+            ) {
+              return 'data-oem-fusebox';
+            }
+            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
+              return 'vendor-react';
+            }
             if (id.includes('node_modules/three')) {
               return 'vendor-three';
             }
@@ -123,24 +170,8 @@ export default defineConfig(({command}) => {
             if (id.includes('node_modules/motion') || id.includes('node_modules/framer-motion')) {
               return 'vendor-motion';
             }
-            if (id.includes('phTroubleScenarios') && id.endsWith('.json')) {
-              return 'data-ph-scenarios';
-            }
-            if (id.includes('saej1979') && id.endsWith('.json')) {
-              return 'data-obdb';
-            }
-            if (id.includes('ecuPinoutData')) {
-              return 'data-ecu-pinouts';
-            }
-            if (id.includes('oemKnowledgeDatabase')) {
-              return 'data-oem-knowledge';
-            }
-            if (
-              id.includes('src/data/fuseboxinfo/') ||
-              id.includes('src/data/startmycar/') ||
-              id.includes('unifiedOemCompiledKnowledge.json')
-            ) {
-              return 'data-oem-fusebox';
+            if (id.includes('node_modules/minisearch')) {
+              return 'vendor-search';
             }
             return undefined;
           },

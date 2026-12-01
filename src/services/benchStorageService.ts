@@ -20,6 +20,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import {
+  MAX_RETRY_ATTEMPTS,
   SavePersistenceResult,
   FlushExecutorOutcome,
   OfflineMutationCollection,
@@ -550,18 +551,18 @@ function sanitizeBenchSessionHeader(
   }
   if (raw.multimeter) {
     header.multimeter = {
-      mode: String(raw.multimeter.mode).slice(0, 24),
+      mode: String(raw.multimeter.mode || 'V_DC').slice(0, 24),
       redProbe: {
-        attachedToPinId: raw.multimeter.redProbe.attachedToPinId
+        attachedToPinId: raw.multimeter.redProbe?.attachedToPinId
           ? String(raw.multimeter.redProbe.attachedToPinId).slice(0, 64)
           : null,
-        attachedLabel: String(raw.multimeter.redProbe.attachedLabel || 'Unconnected').slice(0, 120),
+        attachedLabel: String(raw.multimeter.redProbe?.attachedLabel || 'Unconnected').slice(0, 120),
       },
       blackProbe: {
-        attachedToPinId: raw.multimeter.blackProbe.attachedToPinId
+        attachedToPinId: raw.multimeter.blackProbe?.attachedToPinId
           ? String(raw.multimeter.blackProbe.attachedToPinId).slice(0, 64)
           : null,
-        attachedLabel: String(raw.multimeter.blackProbe.attachedLabel || 'Unconnected').slice(0, 120),
+        attachedLabel: String(raw.multimeter.blackProbe?.attachedLabel || 'Unconnected').slice(0, 120),
       },
       isPowered: Boolean(raw.multimeter.isPowered),
       rangeAuto: Boolean(raw.multimeter.rangeAuto),
@@ -1953,7 +1954,9 @@ export function subscribeBenchSessions(
     };
   }
 
+  let emitGen = 0;
   const emitMerged = async () => {
+    const gen = ++emitGen;
     try {
       const hydratedCloud = await Promise.all(
         latestRawCloudItems.map((item) =>
@@ -1965,12 +1968,12 @@ export function subscribeBenchSessions(
           }))
         )
       );
-      if (isUnsubscribed) return;
+      if (isUnsubscribed || gen !== emitGen) return;
       const localQueued = await getLocalCachedDocuments<Partial<SavedBenchSession>>(uid, 'benchSessions');
-      if (isUnsubscribed) return;
+      if (isUnsubscribed || gen !== emitGen) return;
       onData(mergeCachedBenchSessions(hydratedCloud, localQueued));
     } catch (e) {
-      if (!isUnsubscribed && onError && e instanceof Error) onError(e);
+      if (!isUnsubscribed && gen === emitGen && onError && e instanceof Error) onError(e);
     }
   };
 
@@ -2288,7 +2291,9 @@ export function subscribeDiagnosticLogs(
     };
   }
 
+  let emitGen = 0;
   const emitMerged = async () => {
+    const gen = ++emitGen;
     try {
       const hydratedCloud = await Promise.all(
         latestRawCloudItems.map((item) =>
@@ -2298,11 +2303,11 @@ export function subscribeDiagnosticLogs(
           }))
         )
       );
-      if (isUnsubscribed) return;
+      if (isUnsubscribed || gen !== emitGen) return;
       const localCached = await getLocalCachedDocuments<
         Partial<SavedDiagnosticLog> & { createdAtMs?: number; updatedAtMs?: number }
       >(uid, 'diagnosticLogs');
-      if (isUnsubscribed) return;
+      if (isUnsubscribed || gen !== emitGen) return;
       const byId = new Map<string, SavedDiagnosticLog>();
       for (const item of hydratedCloud) {
         byId.set(item.id, { ...item, syncState: 'SYNCED_CLOUD' });
@@ -2763,7 +2768,9 @@ export function subscribePcbScans(
     };
   }
 
+  let emitGen = 0;
   const emitMerged = async () => {
+    const gen = ++emitGen;
     try {
       const hydratedCloud = await Promise.all(
         latestRawCloudItems.map((item) =>
@@ -2775,11 +2782,11 @@ export function subscribePcbScans(
           }))
         )
       );
-      if (isUnsubscribed) return;
+      if (isUnsubscribed || gen !== emitGen) return;
       const localCached = await getLocalCachedDocuments<
         Partial<SavedPcbScan> & { createdAtMs?: number; updatedAtMs?: number }
       >(uid, 'pcbScans');
-      if (isUnsubscribed) return;
+      if (isUnsubscribed || gen !== emitGen) return;
       const byId = new Map<string, SavedPcbScan>();
       for (const item of hydratedCloud) {
         byId.set(item.id, { ...item, syncState: 'SYNCED_CLOUD' });
@@ -3780,7 +3787,7 @@ async function replayFirestoreMutation(
               ? rawPayload.preBenchGateLocked
               : undefined,
         });
-        await syncBenchSessionFullToFirestore(
+        const outcome = await syncBenchSessionFullToFirestore(
           uid,
           docId,
           headerDoc,
@@ -3789,6 +3796,21 @@ async function replayFirestoreMutation(
           componentStates,
           baseUpdatedAtMs
         );
+        if (outcome.conflictForked) {
+          const conflictCachedPayload = buildConflictCopySessionPayload(
+            uid,
+            outcome.targetSessionId,
+            rawPayload
+          );
+          await markMutationSynced(
+            uid,
+            'benchSessions',
+            outcome.targetSessionId,
+            conflictCachedPayload
+          );
+          notifyLocalCollectionChange('benchSessions');
+          return { skipCachePayloadUpdate: true };
+        }
       } else {
         const outcome = await syncBenchSessionWiresSubcollection(
           uid,
@@ -3797,16 +3819,29 @@ async function replayFirestoreMutation(
           baseUpdatedAtMs,
           rawPayload
         );
-        if (!outcome.conflictForked) {
-          const extraUpdates = buildBenchSessionUpdatePayload(rawPayload);
-          delete extraUpdates.wireCount;
-          delete extraUpdates.schemaVersion;
-          if (Object.keys(extraUpdates).length > 0) {
-            await updateDoc(targetRef, {
-              ...extraUpdates,
-              updatedAt: serverTimestamp(),
-            });
-          }
+        if (outcome.conflictForked) {
+          const conflictCachedPayload = buildConflictCopySessionPayload(
+            uid,
+            outcome.targetSessionId,
+            rawPayload
+          );
+          await markMutationSynced(
+            uid,
+            'benchSessions',
+            outcome.targetSessionId,
+            conflictCachedPayload
+          );
+          notifyLocalCollectionChange('benchSessions');
+          return { skipCachePayloadUpdate: true };
+        }
+        const extraUpdates = buildBenchSessionUpdatePayload(rawPayload);
+        delete extraUpdates.wireCount;
+        delete extraUpdates.schemaVersion;
+        if (Object.keys(extraUpdates).length > 0) {
+          await updateDoc(targetRef, {
+            ...extraUpdates,
+            updatedAt: serverTimestamp(),
+          });
         }
       }
       return;
@@ -3938,7 +3973,18 @@ function emitFaultSequenceConflict(event: FaultSequenceConflictEvent): void {
 const recentlyDeletedSequenceIds = new Map<string, number>();
 
 function markSequenceRecentlyDeleted(uid: string, seqId: string): void {
-  recentlyDeletedSequenceIds.set(`${uid}:${seqId}`, Date.now() + 10_000);
+  const now = Date.now();
+  recentlyDeletedSequenceIds.set(`${uid}:${seqId}`, now + 10_000);
+  if (recentlyDeletedSequenceIds.size > 256) {
+    for (const [k, exp] of recentlyDeletedSequenceIds.entries()) {
+      if (now > exp) recentlyDeletedSequenceIds.delete(k);
+    }
+    while (recentlyDeletedSequenceIds.size > 256) {
+      const oldestKey = recentlyDeletedSequenceIds.keys().next().value;
+      if (oldestKey === undefined) break;
+      recentlyDeletedSequenceIds.delete(oldestKey);
+    }
+  }
 }
 
 function isSequenceRecentlyDeleted(uid: string, seqId: string): boolean {
@@ -4551,9 +4597,12 @@ export function subscribeFaultSequences(
   let latestHeaderDocs: Array<{ id: string; data: Record<string, unknown> }> | null = null;
   const path = `users/${uid}/faultSequences`;
 
+  let emitGen = 0;
   const emitMerged = async () => {
+    const gen = ++emitGen;
     try {
       const { list: cachedList, deletedIds } = await readCachedSequences('SYNCED_CLOUD');
+      if (isUnsubscribed || gen !== emitGen) return;
       const byId = new Map<string, CustomFaultSequence>();
 
       if (latestHeaderDocs && latestHeaderDocs.length > 0) {
@@ -4675,16 +4724,16 @@ export function subscribeFaultSequences(
         }
       }
 
-      if (!isUnsubscribed) {
+      if (!isUnsubscribed && gen === emitGen) {
         onData(Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt));
       }
     } catch (err) {
       if (isTransientOfflineError(err)) {
         const { list } = await readCachedSequences('SYNCED_CLOUD');
-        if (!isUnsubscribed) onData(list.sort((a, b) => b.updatedAt - a.updatedAt));
+        if (!isUnsubscribed && gen === emitGen) onData(list.sort((a, b) => b.updatedAt - a.updatedAt));
         return;
       }
-      if (!isUnsubscribed && onError && err instanceof Error) {
+      if (!isUnsubscribed && gen === emitGen && onError && err instanceof Error) {
         onError(err);
       }
     }
@@ -4723,7 +4772,7 @@ export function subscribeFaultSequences(
   };
 }
 
-const MAX_AUTO_RETRY_ATTEMPTS = 5;
+const MAX_AUTO_RETRY_ATTEMPTS = MAX_RETRY_ATTEMPTS;
 const inFlightFlushUids = new Set<string>();
 const followUpFlushForceByUid = new Map<string, boolean>();
 const scheduledRetryTimersByUid = new Map<string, ReturnType<typeof setTimeout>>();

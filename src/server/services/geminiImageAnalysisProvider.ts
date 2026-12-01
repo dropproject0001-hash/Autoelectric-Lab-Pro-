@@ -18,6 +18,7 @@ import {
   resolveVisionTimeoutMs,
 } from './imageAnalysisNormalizer';
 import {
+  GEMINI_SDK_STANDARD_FALLBACK_MODELS,
   getGeminiClientForApiKey,
   hasConfiguredGeminiKeys,
   recordRouteAttemptStart,
@@ -25,6 +26,10 @@ import {
   recordRouteSuccess,
   selectFreeTierRoutes,
 } from './geminiFreeTierRouter';
+import {
+  getEmergencyCloudShutoffReason,
+  isEmergencyCloudShutoffActive,
+} from './geminiFreeTierGateway';
 
 export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
   if (!hasConfiguredGeminiKeys()) {
@@ -57,9 +62,22 @@ export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
           (input.regionBox.xmin !== undefined || input.regionBox.ymin !== undefined)
       );
 
+      if (isEmergencyCloudShutoffActive()) {
+        throw new ImageAnalysisProviderError(
+          getEmergencyCloudShutoffReason() ||
+            'Cloud AI shutoff is active. Local CV remains available.',
+          503,
+          'gemini',
+          'UPSTREAM_ERROR'
+        );
+      }
+
       const promptText = buildPcbPromptText(input.documentName, isMacroCrop);
 
-      const plan = selectFreeTierRoutes(preferredModel, ['gemini-3.1-flash-lite']);
+      const plan = selectFreeTierRoutes(preferredModel, [
+        'gemini-3.1-flash-lite',
+        ...GEMINI_SDK_STANDARD_FALLBACK_MODELS,
+      ]);
       if (plan.allInCooldown || plan.candidates.length === 0) {
         throw new ImageAnalysisProviderError(
           `Free-tier Gemini Vision pool is cooling down (retry in ~${plan.earliestRetryAfterSec}s). Local CV remains active.`,
@@ -212,6 +230,8 @@ export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
               },
             },
           });
+
+          generatePromise.catch(() => {});
 
           const timeoutPromise = new Promise<never>((_resolve, reject) => {
             controller.signal.addEventListener(

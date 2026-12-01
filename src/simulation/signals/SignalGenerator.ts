@@ -28,7 +28,8 @@ export class SignalGenerator {
     const revsPerSec = rpm / 60.0;
     // 60 teeth per revolution (each tooth is 1/60th of a revolution)
     const teethPerSec = revsPerSec * 60.0;
-    const currentToothCycle = (t * teethPerSec) % 60;
+    const rawTooth = (t * teethPerSec) % 60;
+    const currentToothCycle = rawTooth < 0 ? rawTooth + 60 : rawTooth;
 
     // Missing 2 teeth (teeth 58 and 59 are absent for Top-Dead-Center cylinder 1 sync)
     if (currentToothCycle >= 58) {
@@ -68,7 +69,8 @@ export class SignalGenerator {
     // Firing interval: 1 cycle per 2 crank revolutions per cylinder scaled cleanly (20Hz at 1200 RPM)
     const firingHz = Math.max(4, rpm / 60.0);
     const cyclePeriod = 1.0 / firingHz;
-    const tCycle = t % cyclePeriod;
+    const rawCycle = t % cyclePeriod;
+    const tCycle = rawCycle < 0 ? rawCycle + cyclePeriod : rawCycle;
     const pulseWidth = 0.0025; // 2.5ms injection dwell time
 
     if (tCycle < pulseWidth) {
@@ -248,7 +250,8 @@ export class SignalGenerator {
           const firingHz = Math.max(4, safeRpm / 60.0);
           const period = 1.0 / firingHz;
           // Compression-TDC ignition dwell occurs ~135° (0.375 cycle) after intake injection pulse
-          const phase = (t + period * 0.625) % period;
+          const rawPhase = (t + period * 0.625) % period;
+          const phase = rawPhase < 0 ? rawPhase + period : rawPhase;
           // 3.0ms 5V logic ignition dwell trigger per firing cycle
           voltage = phase < 0.003 ? 5.0 : Math.max(0, mnaNodeVoltage);
         }
@@ -702,7 +705,8 @@ export class SignalGenerator {
         } else {
           const firingHz = Math.max(4, safeRpm / 60.0);
           const period = 1.0 / firingHz;
-          const phase = (t + period * 0.625) % period;
+          const rawPhase = (t + period * 0.625) % period;
+          const phase = rawPhase < 0 ? rawPhase + period : rawPhase;
           voltage = phase < 0.003 ? 5.0 : Math.max(0, mnaNodeVoltage);
         }
       } else if (signalKind === 'O2_LAMBDA') {

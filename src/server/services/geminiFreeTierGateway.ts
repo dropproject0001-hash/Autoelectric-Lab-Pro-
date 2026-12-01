@@ -101,7 +101,6 @@ const DEFAULT_FREE_TIER_CANDIDATES: ReadonlyArray<{
   { modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash (Free Tier)', rpmLimit: 10, rpdLimit: 250 },
   { modelId: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash-Lite (Free Tier)', rpmLimit: 15, rpdLimit: 500 },
   { modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite (Free Tier)', rpmLimit: 15, rpdLimit: 500 },
-  { modelId: 'gemini-2.0-flash', displayName: 'Gemini 2.0 Flash (Free Tier)', rpmLimit: 10, rpdLimit: 250 },
   { modelId: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen (Free Tier)', rpmLimit: 8, rpdLimit: 200 },
   { modelId: 'gemini-3.1-flash-lite', displayName: 'Gemini 3.1 Flash-Lite (Free Tier)', rpmLimit: 12, rpdLimit: 400 },
 ];
@@ -164,6 +163,29 @@ const adminNotifications: Array<{
 let credentialRotationIntervalDays = 90;
 let lastKeyRotatedAt: string | null = null;
 const rotationHistory: Array<{ rotatedAt: string; actor: string; note: string }> = [];
+const gatewayClientCache = new Map<string, GoogleGenAI>();
+const GATEWAY_UPSTREAM_TIMEOUT_MS = 25_000;
+
+export function isEmergencyCloudShutoffActive(): boolean {
+  return cloudShutoffActive;
+}
+
+export function getEmergencyCloudShutoffReason(): string | null {
+  return shutoffReason;
+}
+
+function getCachedGatewayClient(apiKey: string): GoogleGenAI {
+  let client = gatewayClientCache.get(apiKey);
+  if (!client) {
+    if (gatewayClientCache.size >= 16) {
+      const oldestKey = gatewayClientCache.keys().next().value;
+      if (oldestKey) gatewayClientCache.delete(oldestKey);
+    }
+    client = new GoogleGenAI({ apiKey });
+    gatewayClientCache.set(apiKey, client);
+  }
+  return client;
+}
 
 function appendAudit(entry: Omit<GatewayAuditEntry, 'id' | 'timestamp'>): GatewayAuditEntry {
   const rec: GatewayAuditEntry = {
@@ -359,6 +381,9 @@ export function recordCredentialRotationAudit(params: {
     actor: params.actor,
     note: params.note.trim() || 'Manual key rotation completed per checklist.',
   });
+  if (rotationHistory.length > 200) {
+    rotationHistory.length = 200;
+  }
   appendAudit({
     actor: params.actor,
     action: 'CREDENTIAL_ROTATION_RECORDED',
@@ -602,6 +627,15 @@ export async function executeFreeTierGatewayPrompt(params: {
   minuteTimestamps.push(nowMs);
   dailyTimestamps.push(nowMs);
 
+  let scrubbedSystemInstruction: string | undefined;
+  let totalRedactions = policy.privacyRedactions ?? 0;
+  if (params.systemInstruction) {
+    const scrubbedSys = scrubSensitiveDataForCloud(params.systemInstruction);
+    scrubbedSystemInstruction = scrubbedSys.sanitizedText;
+    privacyRedactionsCount += scrubbedSys.redactedCount;
+    totalRedactions += scrubbedSys.redactedCount;
+  }
+
   try {
     let text = '';
     if (params.customExecutorForTests) {
@@ -611,13 +645,28 @@ export async function executeFreeTierGatewayPrompt(params: {
       });
     } else {
       const apiKey = getSinglePrimaryGeminiApiKey(params.env)!;
-      const ai = new GoogleGenAI({ apiKey });
-      const res = await ai.models.generateContent({
+      const ai = getCachedGatewayClient(apiKey);
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+      const sdkPromise = ai.models.generateContent({
         model: params.modelId,
         contents: policy.sanitizedPrompt || '',
-        config: params.systemInstruction ? { systemInstruction: params.systemInstruction } : undefined,
+        config: scrubbedSystemInstruction
+          ? { systemInstruction: scrubbedSystemInstruction }
+          : undefined,
       });
-      text = res.text || '';
+      sdkPromise.catch(() => {});
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error('UPSTREAM_TIMEOUT: Free-tier Gemini gateway timed out')),
+          GATEWAY_UPSTREAM_TIMEOUT_MS
+        );
+      });
+      try {
+        const res = await Promise.race([sdkPromise, timeoutPromise]);
+        text = res.text || '';
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+      }
     }
 
     appendAudit({
@@ -625,7 +674,7 @@ export async function executeFreeTierGatewayPrompt(params: {
       action: 'GATEWAY_REQUEST_SUCCEEDED',
       target: params.modelId,
       outcome: 'ALLOWED',
-      detail: `Completed free-tier request (privacyRedactions=${policy.privacyRedactions ?? 0}).`,
+      detail: `Completed free-tier request (privacyRedactions=${totalRedactions}).`,
     });
 
     return {
@@ -635,10 +684,17 @@ export async function executeFreeTierGatewayPrompt(params: {
       reply: text,
       model: params.modelId,
       fallbackToLocalAi: false,
-      privacyRedactions: policy.privacyRedactions,
+      privacyRedactions: totalRedactions,
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Upstream free-tier Gemini error';
+    const isQuotaError = /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
+    if (!isQuotaError) {
+      const minIdx = minuteTimestamps.lastIndexOf(nowMs);
+      if (minIdx !== -1) minuteTimestamps.splice(minIdx, 1);
+      const dayIdx = dailyTimestamps.lastIndexOf(nowMs);
+      if (dayIdx !== -1) dailyTimestamps.splice(dayIdx, 1);
+    }
     appendAudit({
       actor: params.actor,
       action: 'GATEWAY_UPSTREAM_FAILED',

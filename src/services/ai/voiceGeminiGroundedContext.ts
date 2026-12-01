@@ -254,7 +254,7 @@ export function buildVoiceGroundedContextDossier(
       const academyBlock = [
         `[ACTIVE ACADEMY LAB STEP] ${activeModule.exerciseCode} (${activeModule.titleTaglish}) — Step ${step.stepNumber}/${activeModule.steps.length}: ${step.titleTaglish}`,
         `Mode: ${step.dmmModeDisplay} | Required PSU: ${step.requiredPsuState} | Red(+): ${step.redProbeLabel} | Black(COM): ${step.blackProbeLabel} | Expected: ${step.expectedReadingLabel}`,
-        `Safety/Why: ${input.lang === 'EN' ? step.whyWeTestTaglish : step.whyWeTestTaglish}`,
+        `Safety/Why: ${input.lang === 'EN' ? step.whyWeTestEnglish : step.whyWeTestTaglish}`,
       ].join('\n');
       dossierSections.push(academyBlock);
       evidenceTexts.push(academyBlock);

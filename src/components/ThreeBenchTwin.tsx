@@ -504,10 +504,16 @@ const ThreeBenchTwinComponent: React.FC<ThreeBenchTwinProps> = ({
   // Keyboard shortcut 'H' to toggle HUD dock
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
         return;
       }
@@ -528,12 +534,10 @@ const ThreeBenchTwinComponent: React.FC<ThreeBenchTwinProps> = ({
   }, []);
 
   const handleToggleEngineBlock = useCallback(() => {
-    setShowEngineBlock((prev) => {
-      const next = !prev;
-      setActivePreset(next ? 'ENGINE_BAY' : 'OVERVIEW');
-      return next;
-    });
-  }, []);
+    const next = !showEngineBlock;
+    setShowEngineBlock(next);
+    setActivePreset(next ? 'ENGINE_BAY' : 'OVERVIEW');
+  }, [showEngineBlock]);
 
   // Resolve active inspected target (hovered takes live peek, else selectedMeta / selectedPinId)
   const activeMeta = hoveredMeta ?? selectedMeta;
@@ -970,13 +974,13 @@ const ThreeBenchTwinComponent: React.FC<ThreeBenchTwinProps> = ({
                   >
                     <span className="text-[8.5px] uppercase text-slate-400">FIRING 1-3-4-2</span>
                     <div className="text-xs font-bold tabular-nums text-emerald-300">
-                      {emsState.cylinders[0]?.injectorDutyPercent ?? 0}% INJ
+                      {displayedEmsState.cylinders[0]?.injectorDutyPercent ?? 0}% INJ
                     </div>
                     <div className="text-[9.5px] tabular-nums text-amber-300 font-semibold">
-                      {emsState.vrefVoltageV.toFixed(2)}V VREF
+                      {displayedEmsState.vrefVoltageV.toFixed(2)}V VREF
                     </div>
                     <div className="text-[8.5px] tabular-nums text-slate-300">
-                      {emsState.ectTempC}°C ECT
+                      {displayedEmsState.ectTempC}°C ECT
                     </div>
                   </div>
                 )}
@@ -1113,14 +1117,14 @@ const ThreeBenchTwinComponent: React.FC<ThreeBenchTwinProps> = ({
                   type="button"
                   onClick={onToggleIgnition}
                   className={`hw-btn px-2.5 py-1.5 rounded-[2px] text-[10px] flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                    emsState.isPowerActive
+                    displayedEmsState.isPowerActive
                       ? 'hw-btn-amber font-bold'
                       : 'text-slate-300 hover:text-white'
                   }`}
                   title="Toggle Bench Power & KL15 Ignition Key Switch"
                 >
                   <Power className="w-3.5 h-3.5" />
-                  <span>{emsState.isPowerActive ? 'IGN ON' : 'IGN OFF'}</span>
+                  <span>{displayedEmsState.isPowerActive ? 'IGN ON' : 'IGN OFF'}</span>
                 </button>
               )}
 

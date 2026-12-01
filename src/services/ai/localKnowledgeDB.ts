@@ -489,18 +489,21 @@ async function writeRecordToIndexedDb(entry: VerifiedKnowledgeRecord): Promise<v
   notifyVerifiedKnowledgeListeners();
 
   if (!hasIndexedDb()) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openVerifiedKnowledgeDb();
+    db = await openVerifiedKnowledgeDb();
+    const database = db;
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(VERIFIED_KNOWLEDGE_STORE_NAME, 'readwrite');
+      const tx = database.transaction(VERIFIED_KNOWLEDGE_STORE_NAME, 'readwrite');
       const store = tx.objectStore(VERIFIED_KNOWLEDGE_STORE_NAME);
       store.put(entry);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
     });
-    db.close();
   } catch {
     // Keep memory + localStorage mirror intact if IndexedDB fails
+  } finally {
+    db?.close();
   }
 }
 
@@ -752,16 +755,17 @@ export async function getAllVerifiedKnowledgeEntries(): Promise<VerifiedKnowledg
     );
   }
 
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openVerifiedKnowledgeDb();
+    db = await openVerifiedKnowledgeDb();
+    const database = db;
     const rows = await new Promise<VerifiedKnowledgeRecord[]>((resolve, reject) => {
-      const tx = db.transaction(VERIFIED_KNOWLEDGE_STORE_NAME, 'readonly');
+      const tx = database.transaction(VERIFIED_KNOWLEDGE_STORE_NAME, 'readonly');
       const store = tx.objectStore(VERIFIED_KNOWLEDGE_STORE_NAME);
       const req = store.getAll();
       req.onsuccess = () => resolve((req.result as VerifiedKnowledgeRecord[]) || []);
       req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
     });
-    db.close();
     for (const row of rows) {
       memoryFallbackStore.set(row.id, row);
     }
@@ -772,6 +776,8 @@ export async function getAllVerifiedKnowledgeEntries(): Promise<VerifiedKnowledg
     return Array.from(memoryFallbackStore.values()).sort(
       (a, b) => b.savedAtMs - a.savedAtMs
     );
+  } finally {
+    db?.close();
   }
 }
 
@@ -1173,16 +1179,19 @@ export async function clearVerifiedKnowledgeStoreForTests(): Promise<void> {
   if (!hasIndexedDb()) {
     return;
   }
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openVerifiedKnowledgeDb();
+    db = await openVerifiedKnowledgeDb();
+    const database = db;
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(VERIFIED_KNOWLEDGE_STORE_NAME, 'readwrite');
+      const tx = database.transaction(VERIFIED_KNOWLEDGE_STORE_NAME, 'readwrite');
       tx.objectStore(VERIFIED_KNOWLEDGE_STORE_NAME).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // Ignore cleanup errors in restricted browser contexts
+  } finally {
+    db?.close();
   }
 }

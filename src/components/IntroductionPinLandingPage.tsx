@@ -3,7 +3,7 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
   AlertTriangle,
@@ -30,11 +30,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { generateSystemBlueprintPdf } from '../services/systemBlueprintPdfService';
 import {
   APP_ACADEMY_BANNER_SRC,
   APP_HERO_BANNER_SRC,
-  APP_LOGO_SRC,
   APP_RAMTI_CREST_SRC,
   CREATOR_CREDENTIALS,
   RAMTI_SUBTITLE_INLINE,
@@ -145,6 +143,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
     clearLockNotice,
     redeemTrialPin,
     registerSelfServiceTrial,
+    confirmPendingTrialEntry,
     markAdminSessionActive,
     enterBenchAsAdmin,
   } = useTrialAccess();
@@ -165,10 +164,12 @@ export const IntroductionPinLandingPage: React.FC = () => {
     bayLabel: string;
   } | null>(null);
   const [copiedPassPin, setCopiedPassPin] = useState(false);
+  const copyPinTimeoutRef = useRef<number | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
   const [crestFailed, setCrestFailed] = useState(false);
   const [bgFailed, setBgFailed] = useState(false);
   const [bannerFailed, setBannerFailed] = useState(false);
+  const [bottomBannerFailed, setBottomBannerFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -248,16 +249,29 @@ export const IntroductionPinLandingPage: React.FC = () => {
   useEffect(() => {
     if (pinCooldownUntilMs <= Date.now()) return;
     const timer = window.setInterval(() => {
-      setCooldownNowMs(Date.now());
+      const now = Date.now();
+      setCooldownNowMs(now);
+      if (now >= pinCooldownUntilMs) {
+        window.clearInterval(timer);
+      }
     }, 500);
     return () => window.clearInterval(timer);
   }, [pinCooldownUntilMs]);
+
+  useEffect(() => {
+    return () => {
+      if (copyPinTimeoutRef.current !== null) {
+        window.clearTimeout(copyPinTimeoutRef.current);
+      }
+    };
+  }, []);
 
   const pinCooldownRemainingSec = Math.max(0, Math.ceil((pinCooldownUntilMs - cooldownNowMs) / 1000));
 
   // Admin Master state
   const [adminConfig, setAdminConfig] = useState<AdminPinConfigStatus | null>(null);
   const [adminConfigLoading, setAdminConfigLoading] = useState(false);
+  const [adminConfigError, setAdminConfigError] = useState<string | null>(null);
   const [masterPinInput, setMasterPinInput] = useState('');
   const [setupPinConfirm, setSetupPinConfirm] = useState('');
   const [showMasterPin, setShowMasterPin] = useState(false);
@@ -274,10 +288,11 @@ export const IntroductionPinLandingPage: React.FC = () => {
   } | null>(null);
   const [adminTrials, setAdminTrials] = useState<ClientTrialPinRecord[]>([]);
 
-  const workstationId = getOrCreateWorkstationDeviceId();
+  const workstationId = useMemo(() => getOrCreateWorkstationDeviceId(), []);
 
   const loadAdminConfigAndList = useCallback(async () => {
     setAdminConfigLoading(true);
+    setAdminConfigError(null);
     try {
       const cfg = await fetchAdminPinConfigStatus();
       setAdminConfig(cfg);
@@ -285,8 +300,10 @@ export const IntroductionPinLandingPage: React.FC = () => {
         const list = await fetchAdminTrialPinsList();
         setAdminTrials(list.trials);
       }
-    } catch {
-      // Non-fatal while checking admin config
+    } catch (err: unknown) {
+      setAdminConfigError(
+        err instanceof Error ? err.message : 'Unable to reach server Admin PIN configuration.'
+      );
     } finally {
       setAdminConfigLoading(false);
     }
@@ -326,6 +343,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
         const res = await registerSelfServiceTrial({
           technicianName: trimmedName,
           bayLabel: techBay.trim() || getDefaultWorkstationLabel(),
+          deferEntry: true,
         });
         playAccessGrantedChime();
         setRegisteredPass({
@@ -403,18 +421,16 @@ export const IntroductionPinLandingPage: React.FC = () => {
       return;
     }
     if (/^\d$/.test(value)) {
+      if (pinDigits.length >= 8) return;
       playPinKeypadClick('digit');
-      setPinDigits((prev) => {
-        if (prev.length >= 8) return prev;
-        const next = prev + value;
-        // Announce count milestone only — NEVER speak the PIN digits!
-        if (next.length === 4) {
-          speakSafeLandingPrompt('Four of eight digits entered.');
-        } else if (next.length === 8) {
-          speakSafeLandingPrompt('All eight digits entered. Select Verify PIN to unlock the laboratory.');
-        }
-        return next;
-      });
+      const next = pinDigits + value;
+      setPinDigits(next);
+      // Announce count milestone only — NEVER speak the PIN digits!
+      if (next.length === 4) {
+        speakSafeLandingPrompt('Four of eight digits entered.');
+      } else if (next.length === 8) {
+        speakSafeLandingPrompt('All eight digits entered. Select Verify PIN to unlock the laboratory.');
+      }
     }
   };
 
@@ -1071,7 +1087,9 @@ export const IntroductionPinLandingPage: React.FC = () => {
                   type="button"
                   data-testid="download-system-blueprint-pdf-btn"
                   onClick={() => {
-                    void generateSystemBlueprintPdf();
+                    void import('../services/systemBlueprintPdfService').then((m) =>
+                      m.generateSystemBlueprintPdf()
+                    );
                   }}
                   className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#19C8F5]/55 bg-[#0E2238]/90 px-4 py-2 text-xs font-semibold text-[#EAF3FF] hover:border-[#19C8F5] hover:bg-[#14304E] transition-colors cursor-pointer whitespace-nowrap"
                 >
@@ -1447,9 +1465,19 @@ export const IntroductionPinLandingPage: React.FC = () => {
                     type="button"
                     onClick={async () => {
                       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                        await navigator.clipboard.writeText(registeredPass.pin);
-                        setCopiedPassPin(true);
-                        window.setTimeout(() => setCopiedPassPin(false), 2000);
+                        try {
+                          await navigator.clipboard.writeText(registeredPass.pin);
+                          setCopiedPassPin(true);
+                          if (copyPinTimeoutRef.current !== null) {
+                            window.clearTimeout(copyPinTimeoutRef.current);
+                          }
+                          copyPinTimeoutRef.current = window.setTimeout(() => {
+                            copyPinTimeoutRef.current = null;
+                            setCopiedPassPin(false);
+                          }, 2000);
+                        } catch {
+                          setErrorMsg('Clipboard unavailable — please select and copy the 8-digit PIN manually.');
+                        }
                       }
                     }}
                     className="flex-1 min-h-[42px] px-3 py-2 rounded-lg border border-[#203653] bg-[#0E192A] hover:bg-[#152438] text-xs font-mono font-semibold text-[#EAF3FF] inline-flex items-center justify-center gap-2 transition cursor-pointer"
@@ -1462,6 +1490,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setRegisteredPass(null);
+                      confirmPendingTrialEntry();
                     }}
                     className="flex-1 min-h-[42px] px-4 py-2 rounded-lg bg-[#19C8F5] hover:bg-[#38BDF8] text-xs font-bold text-[#050A12] inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-[#19C8F5]/25"
                   >
@@ -1714,10 +1743,11 @@ export const IntroductionPinLandingPage: React.FC = () => {
                       key={key.value}
                       type="button"
                       aria-label={key.aria}
-                      whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                      disabled={pinCooldownRemainingSec > 0}
+                      whileTap={shouldReduceMotion || pinCooldownRemainingSec > 0 ? undefined : { scale: 0.96 }}
                       transition={{ duration: 0.08 }}
                       onClick={() => handleKeypadPress(key.value)}
-                      className={`min-h-[46px] rounded-lg border font-mono text-sm font-semibold transition-all cursor-pointer flex items-center justify-center backdrop-blur-sm ${
+                      className={`min-h-[46px] rounded-lg border font-mono text-sm font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center backdrop-blur-sm ${
                         key.value === 'CLEAR' || key.value === 'BACKSPACE'
                           ? 'border-[#203653]/85 bg-[#08101C]/85 text-[#91A4BD] hover:border-[#FFB020]/65 hover:text-[#FFB020]'
                           : 'border-[#203653]/90 bg-[#0E192A]/85 text-[#EAF3FF] hover:border-[#19C8F5]/75 hover:bg-[#13243B]/90 hover:shadow-[0_0_14px_rgba(25,200,245,0.15)]'
@@ -1784,8 +1814,23 @@ export const IntroductionPinLandingPage: React.FC = () => {
               <div className="space-y-4">
                 {!isAdminUnlocked ? (
                   adminConfig === null ? (
-                    <div className="rounded-md border border-[#203653] bg-[#050A12] px-4 py-5 text-center font-mono text-xs text-[#91A4BD]">
-                      Checking server Master Admin PIN status...
+                    <div className="rounded-md border border-[#203653] bg-[#050A12] px-4 py-5 text-center font-mono text-xs text-[#91A4BD] space-y-3">
+                      <div>
+                        {adminConfigError
+                          ? adminConfigError
+                          : 'Checking server Master Admin PIN status...'}
+                      </div>
+                      {adminConfigError && (
+                        <button
+                          type="button"
+                          onClick={() => void loadAdminConfigAndList()}
+                          disabled={adminConfigLoading}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#19C8F5]/50 bg-[#0E192A] px-3 py-1.5 font-mono text-xs font-semibold text-[#19C8F5] hover:bg-[#13243B] cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${adminConfigLoading ? 'animate-spin' : ''}`} />
+                          <span>Retry Connection</span>
+                        </button>
+                      )}
                     </div>
                   ) : adminConfig.setupEnabled && !adminConfig.pinInitialized ? (
                     <form onSubmit={handleFirstRunAdminSetup} className="space-y-3.5">
@@ -2291,18 +2336,21 @@ export const IntroductionPinLandingPage: React.FC = () => {
       </footer>
 
       {/* Bottom Cover Banner #2 — Placed at Very Bottom Below Footer & Contained Without Cropping */}
-      <div
-        data-testid="landing-bottom-cover-banner"
-        className="w-full border-t border-[#203653]/80 bg-[#050A12]/95 px-4 sm:px-6 py-5"
-      >
-        <div className="mx-auto max-w-[1220px] overflow-hidden rounded-xl border border-[#19C8F5]/40 bg-[#060C16]/95 p-2 sm:p-3 shadow-2xl">
-          <img
-            src={APP_ACADEMY_BANNER_SRC}
-            alt="AUTOELECTRIC LAB PRO | Academy Lab — Explore Course Modules, Interactive Simulations, Diagnostic Training, Certification"
-            className="w-full max-h-[260px] object-contain object-center block mx-auto"
-          />
+      {!bottomBannerFailed && (
+        <div
+          data-testid="landing-bottom-cover-banner"
+          className="w-full border-t border-[#203653]/80 bg-[#050A12]/95 px-4 sm:px-6 py-5"
+        >
+          <div className="mx-auto max-w-[1220px] overflow-hidden rounded-xl border border-[#19C8F5]/40 bg-[#060C16]/95 p-2 sm:p-3 shadow-2xl">
+            <img
+              src={APP_ACADEMY_BANNER_SRC}
+              alt="AUTOELECTRIC LAB PRO | Academy Lab — Explore Course Modules, Interactive Simulations, Diagnostic Training, Certification"
+              onError={() => setBottomBannerFailed(true)}
+              className="w-full max-h-[260px] object-contain object-center block mx-auto"
+            />
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

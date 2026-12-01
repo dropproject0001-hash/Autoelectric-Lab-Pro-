@@ -30,6 +30,7 @@ import {
   savePcbScan,
   subscribePcbScans,
 } from '../services/benchStorageService';
+import { useAuth } from '../context/AuthContext';
 import { formatCloudSyncError } from '../utils/cloudSyncErrorUtils';
 import { PowerSupplyState, InjectedFault } from '../types/ecu';
 import { RotaryEncoderDial, RackCornerScrews } from './HardwareControls';
@@ -227,6 +228,10 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     componentsRef.current = components;
   }, [components]);
 
+  const { user } = useAuth();
+  const activeStorageUid = user?.uid || LOCAL_WORKSTATION_UID;
+  const uploadedImageDataUrlRef = useRef<string | null>(null);
+
   const isMountedRef = useRef(true);
   const uploadGenerationRef = useRef(0);
   useEffect(() => {
@@ -239,20 +244,20 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
 
   const executeMacroCropScanRef = useRef<(box: PcbNormalizedBox) => Promise<void>>(async () => {});
 
-  // Subscribe to local saved PCB scans in IndexedDB
+  // Subscribe to saved PCB scans (cloud-synced when signed in, local IndexedDB otherwise)
   useEffect(() => {
     const unsub = subscribePcbScans(
-      LOCAL_WORKSTATION_UID,
+      activeStorageUid,
       (scans) => setSavedScans(scans),
       (err) => {
-        const msg = formatCloudSyncError(err, { isPinOnlyLocalMode: true });
+        const msg = formatCloudSyncError(err, { isPinOnlyLocalMode: !user });
         if (msg) {
-          setStatusMessage(`Local PCB Storage Warning: ${msg}`);
+          setStatusMessage(`PCB Storage Warning: ${msg}`);
         }
       }
     );
     return () => unsub();
-  }, []);
+  }, [activeStorageUid, user]);
 
   // Revoke ObjectURL on change/unmount
   useEffect(() => {
@@ -358,6 +363,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     file: File
   ): Promise<{
     previewUrl: string;
+    dataUrl: string;
     imageBase64: string;
     mimeType: string;
     aspect: number;
@@ -415,6 +421,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
 
       return {
         previewUrl: URL.createObjectURL(blob),
+        dataUrl,
         imageBase64,
         mimeType: 'image/jpeg',
         aspect: targetW / targetH,
@@ -435,6 +442,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     setComponents(board.components);
     setNets(board.nets);
     setHotspots(board.hotspots);
+    uploadedImageDataUrlRef.current = null;
     setUploadedImageUrl(board.imageSrc || null);
     setMobileTab('CANVAS');
     setBoardAspect(1.5);
@@ -497,7 +505,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     const generation = ++uploadGenerationRef.current;
 
     try {
-      const { previewUrl, imageBase64, mimeType, aspect, localCv } = await prepareOptimizedPcbImage(file);
+      const { previewUrl, dataUrl, imageBase64, mimeType, aspect, localCv } = await prepareOptimizedPcbImage(file);
       if (!isMountedRef.current || uploadGenerationRef.current !== generation) {
         if (previewUrl.startsWith('blob:')) {
           URL.revokeObjectURL(previewUrl);
@@ -505,6 +513,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         return;
       }
       lastLocalCvRef.current = localCv;
+      uploadedImageDataUrlRef.current = dataUrl;
       setUploadedImageUrl(previewUrl);
       setMobileTab('CANVAS');
       setBoardAspect(aspect);
@@ -827,9 +836,11 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, []);
 
@@ -1213,7 +1224,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   const handleSavePcbToCloud = async () => {
     setIsSavingScan(true);
     try {
-      await savePcbScan(LOCAL_WORKSTATION_UID, {
+      await savePcbScan(activeStorageUid, {
         title: boardTitle || 'Mapped ECU PCB Scan',
         boardType: boardType || 'Automotive ECU PCB',
         analysisSummary,
@@ -1223,11 +1234,13 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         hotspots,
       });
       setStatusMessage(
-        `SAVED LOCALLY: "${boardTitle}" (${components.length} parts, ${nets.length} nets, ${hotspots.length} hotspots)`
+        user
+          ? `SAVED TO CLOUD & LOCAL: "${boardTitle}" (${components.length} parts, ${nets.length} nets, ${hotspots.length} hotspots)`
+          : `SAVED LOCALLY: "${boardTitle}" (${components.length} parts, ${nets.length} nets, ${hotspots.length} hotspots)`
       );
     } catch (err) {
-      console.error('Failed to save PCB scan locally:', err);
-      setStatusMessage('Local PCB save failed — check browser storage quota.');
+      console.error('Failed to save PCB scan:', err);
+      setStatusMessage('PCB save failed — check browser storage quota or sync connection.');
     } finally {
       setIsSavingScan(false);
     }
@@ -1241,6 +1254,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     setComponents(scan.components || []);
     setNets((scan.nets as ExtendedImageAnalysisNet[]) || []);
     setHotspots(scan.hotspots || []);
+    uploadedImageDataUrlRef.current = null;
     setUploadedImageUrl(null);
     setBoardAspect(1.5);
     setSelectedCompRef(scan.components?.[0]?.refDes || null);
@@ -1248,18 +1262,21 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     setTracePathPair([null, null]);
     setClickedDatasheetNode(null);
     setShowSavedScansPanel(false);
-    setStatusMessage(`Loaded Local PCB Map: ${scan.title} (${scan.components?.length || 0} components)`);
+    setStatusMessage(`Loaded Saved PCB Map: ${scan.title} (${scan.components?.length || 0} components)`);
   };
 
   const handleDeleteSavedScan = async (scanId: string) => {
     try {
-      await deletePcbScan(LOCAL_WORKSTATION_UID, scanId);
+      await deletePcbScan(activeStorageUid, scanId);
     } catch (err) {
-      console.warn('Delete local PCB scan failed:', err);
+      console.warn('Delete PCB scan failed:', err);
     }
   };
 
   const exportProjectJson = () => {
+    const persistentImageDataUrl =
+      uploadedImageDataUrlRef.current ||
+      (uploadedImageUrl && !uploadedImageUrl.startsWith('blob:') ? uploadedImageUrl : null);
     const jsonString = serializePcbBoardJson({
       id: selectedBoard.id,
       boardName: boardTitle,
@@ -1267,7 +1284,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
       analysisSummary,
       model: analysisModel,
       aspect: boardAspect,
-      imageDataUrl: uploadedImageUrl,
+      imageDataUrl: persistentImageDataUrl,
       components,
       nets,
       hotspots,
@@ -1279,7 +1296,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     a.href = url;
     a.download = `autoelectric-pcb-${boardTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now()}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleImportJsonFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
