@@ -24,7 +24,9 @@ import {
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Unlock,
+  User,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -76,7 +78,7 @@ import {
   TrialDurationHours,
 } from '../services/trialPinClientService';
 
-type LandingGateTab = 'PIN_ENTRY' | 'ADMIN_MASTER';
+type LandingGateTab = 'SELF_SERVICE_TRIAL' | 'PIN_ENTRY' | 'ADMIN_MASTER';
 
 const KEYPAD_KEYS: ReadonlyArray<{ label: string; value: string; aria: string }> = [
   { label: '1', value: '1', aria: 'Digit 1' },
@@ -142,6 +144,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
     isMasterAdminOrOwner,
     clearLockNotice,
     redeemTrialPin,
+    registerSelfServiceTrial,
     markAdminSessionActive,
     enterBenchAsAdmin,
   } = useTrialAccess();
@@ -151,7 +154,17 @@ export const IntroductionPinLandingPage: React.FC = () => {
       ? 'PIN_GATE'
       : 'WELCOME_INTRO'
   );
-  const [activeTab, setActiveTab] = useState<LandingGateTab>('PIN_ENTRY');
+  const [activeTab, setActiveTab] = useState<LandingGateTab>('SELF_SERVICE_TRIAL');
+  const [techName, setTechName] = useState('');
+  const [techBay, setTechBay] = useState(() => getDefaultWorkstationLabel());
+  const [isRegisteringSelfService, setIsRegisteringSelfService] = useState(false);
+  const [registeredPass, setRegisteredPass] = useState<{
+    pin: string;
+    formattedPin: string;
+    technicianName: string;
+    bayLabel: string;
+  } | null>(null);
+  const [copiedPassPin, setCopiedPassPin] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
   const [crestFailed, setCrestFailed] = useState(false);
   const [bgFailed, setBgFailed] = useState(false);
@@ -298,15 +311,54 @@ export const IntroductionPinLandingPage: React.FC = () => {
     }
   }, [authError, lockNotice, accessMode]);
 
+  const handleSelfServiceSubmit = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      const trimmedName = techName.trim();
+      if (!trimmedName || trimmedName.length < 2) {
+        setErrorMsg('Please enter your technician name (at least 2 characters).');
+        return;
+      }
+      setIsRegisteringSelfService(true);
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      try {
+        const res = await registerSelfServiceTrial({
+          technicianName: trimmedName,
+          bayLabel: techBay.trim() || getDefaultWorkstationLabel(),
+        });
+        playAccessGrantedChime();
+        setRegisteredPass({
+          pin: res.plainPin,
+          formattedPin: res.formattedPin,
+          technicianName: trimmedName,
+          bayLabel: techBay.trim() || getDefaultWorkstationLabel(),
+        });
+        setSuccessMsg(
+          `4-Hour Free Pass activated for ${trimmedName}! PIN: ${res.formattedPin} (saved for workstation recovery).`
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Unable to complete trial registration.';
+        setErrorMsg(msg);
+        playSystemLockSound();
+      } finally {
+        setIsRegisteringSelfService(false);
+      }
+    },
+    [techName, techBay, registerSelfServiceTrial]
+  );
+
   const handleEnterLaboratoryToPinGate = useCallback(
-    (targetTab: LandingGateTab = 'PIN_ENTRY') => {
+    (targetTab: LandingGateTab = 'SELF_SERVICE_TRIAL') => {
       playCockpitTabDetent();
       setActiveTab(targetTab);
       setLandingStage('PIN_GATE');
       speakSafeLandingPrompt(
         targetTab === 'ADMIN_MASTER'
           ? 'Admin Master console active. Enter your administrator credentials.'
-          : 'Secure PIN console ready. Please enter your eight-digit access code.'
+          : targetTab === 'SELF_SERVICE_TRIAL'
+            ? 'Technician self-service registration active. Enter your name for an instant four-hour free trial pass.'
+            : 'Secure PIN console ready. Please enter your eight-digit access code.'
       );
       if (typeof window !== 'undefined') {
         window.requestAnimationFrame(() => {
@@ -708,6 +760,15 @@ export const IntroductionPinLandingPage: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => handleEnterLaboratoryToPinGate('SELF_SERVICE_TRIAL')}
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#EAF3FF] hover:underline underline-offset-4 cursor-pointer ${
+                landingStage === 'PIN_GATE' && activeTab === 'SELF_SERVICE_TRIAL' ? 'text-[#19C8F5] underline' : ''
+              }`}
+            >
+              Free 4h Pass
+            </button>
+            <button
+              type="button"
               onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
               className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#EAF3FF] hover:underline underline-offset-4 cursor-pointer ${
                 landingStage === 'PIN_GATE' && activeTab === 'PIN_ENTRY' ? 'text-[#EAF3FF] underline' : ''
@@ -752,7 +813,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
             {landingStage === 'WELCOME_INTRO' ? (
               <button
                 type="button"
-                onClick={() => handleEnterLaboratoryToPinGate('PIN_ENTRY')}
+                onClick={() => handleEnterLaboratoryToPinGate('SELF_SERVICE_TRIAL')}
                 className="aelp-enter-cta whitespace-nowrap shrink-0 rounded-md px-3 sm:px-4 py-2 text-xs font-bold uppercase tracking-wider cursor-pointer min-h-[40px] inline-flex items-center gap-1.5"
               >
                 <span>Enter Laboratory</span>
@@ -763,11 +824,11 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   playCockpitTabDetent();
-                  setActiveTab((prev) => (prev === 'ADMIN_MASTER' ? 'PIN_ENTRY' : 'ADMIN_MASTER'));
+                  setActiveTab((prev) => (prev === 'ADMIN_MASTER' ? 'SELF_SERVICE_TRIAL' : 'ADMIN_MASTER'));
                 }}
                 className="whitespace-nowrap shrink-0 rounded-md border border-[#203653] bg-[#0E192A] px-2.5 sm:px-4 py-2 text-xs font-semibold text-[#EAF3FF] transition-colors hover:border-[#19C8F5]/70 hover:text-white cursor-pointer min-h-[40px]"
               >
-                {activeTab === 'ADMIN_MASTER' ? 'Technician PIN' : 'Admin Master'}
+                {activeTab === 'ADMIN_MASTER' ? 'Self-Service Pass' : 'Admin Master'}
               </button>
             )}
           </div>
@@ -1206,12 +1267,30 @@ export const IntroductionPinLandingPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Segmented Mode Tabs (Technician PIN & Admin Master) */}
+            {/* Segmented Mode Tabs (Free 4h Pass, Enter PIN, Admin Master) */}
             <div
               role="tablist"
               aria-label="Verification method"
-              className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#203653] bg-[#050A12] p-1"
+              className="grid grid-cols-3 gap-1.5 rounded-lg border border-[#203653] bg-[#050A12] p-1"
             >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'SELF_SERVICE_TRIAL'}
+                onClick={() => {
+                  setActiveTab('SELF_SERVICE_TRIAL');
+                  setErrorMsg(null);
+                }}
+                className={`min-h-[40px] rounded-md px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
+                  activeTab === 'SELF_SERVICE_TRIAL'
+                    ? 'bg-[#0E192A] text-[#19C8F5] border border-[#19C8F5]/40'
+                    : 'text-[#91A4BD] hover:text-[#EAF3FF]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#19C8F5]" aria-hidden="true" />
+                <span>Free 4h Pass</span>
+              </button>
+
               <button
                 type="button"
                 role="tab"
@@ -1220,14 +1299,14 @@ export const IntroductionPinLandingPage: React.FC = () => {
                   setActiveTab('PIN_ENTRY');
                   setErrorMsg(null);
                 }}
-                className={`min-h-[40px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`min-h-[40px] rounded-md px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
                   activeTab === 'PIN_ENTRY'
                     ? 'bg-[#0E192A] text-[#19C8F5] border border-[#19C8F5]/40'
                     : 'text-[#91A4BD] hover:text-[#EAF3FF]'
                 }`}
               >
                 <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Technician PIN</span>
+                <span>Enter PIN</span>
               </button>
 
               <button
@@ -1239,7 +1318,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                   setErrorMsg(null);
                   void loadAdminConfigAndList();
                 }}
-                className={`min-h-[40px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`min-h-[40px] rounded-md px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
                   activeTab === 'ADMIN_MASTER'
                     ? 'bg-[#0E192A] text-[#FFB020] border border-[#FFB020]/45'
                     : 'text-[#91A4BD] hover:text-[#EAF3FF]'
@@ -1327,7 +1406,168 @@ export const IntroductionPinLandingPage: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 1: TECHNICIAN 8-DIGIT PIN ENTRY */}
+            {/* SELF-SERVICE PASS ACTIVATED DIALOG */}
+            {registeredPass && (
+              <div
+                role="region"
+                aria-label="4-Hour Trial Pass Credentials"
+                className="rounded-xl border border-[#19C8F5]/60 bg-[#061220] p-4 space-y-3.5 shadow-2xl shadow-[#19C8F5]/15"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-5 w-5 text-[#20D889] shrink-0" aria-hidden="true" />
+                    <div>
+                      <h4 className="font-hud text-sm font-bold text-[#EAF3FF] tracking-wide">
+                        4-Hour Free Pass Activated
+                      </h4>
+                      <p className="font-mono text-xs text-[#91A4BD]">
+                        Assigned to <span className="text-[#EAF3FF] font-semibold">{registeredPass.technicianName}</span> · <span className="text-[#19C8F5]">{registeredPass.bayLabel}</span>
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded bg-[#19C8F5]/15 border border-[#19C8F5]/40 px-2 py-0.5 font-mono text-[11px] font-bold text-[#19C8F5]">
+                    <Clock className="w-3 h-3" aria-hidden="true" /> 4 Hours
+                  </span>
+                </div>
+
+                <div className="rounded-lg border border-[#203653] bg-[#0A1628] p-3 text-center space-y-1">
+                  <div className="font-mono text-[11px] uppercase tracking-wider text-[#91A4BD]">
+                    Your 8-Digit Backup PIN
+                  </div>
+                  <div className="font-mono text-2xl font-black tracking-widest text-[#19C8F5] select-all">
+                    {registeredPass.formattedPin}
+                  </div>
+                  <p className="text-[11px] text-[#91A4BD]">
+                    This PIN is now automatically active on this workstation. Save this code to resume if you switch browsers.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(registeredPass.pin);
+                        setCopiedPassPin(true);
+                        window.setTimeout(() => setCopiedPassPin(false), 2000);
+                      }
+                    }}
+                    className="flex-1 min-h-[42px] px-3 py-2 rounded-lg border border-[#203653] bg-[#0E192A] hover:bg-[#152438] text-xs font-mono font-semibold text-[#EAF3FF] inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-[#19C8F5]" aria-hidden="true" />
+                    <span>{copiedPassPin ? 'PIN Copied!' : 'Copy PIN'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegisteredPass(null);
+                    }}
+                    className="flex-1 min-h-[42px] px-4 py-2 rounded-lg bg-[#19C8F5] hover:bg-[#38BDF8] text-xs font-bold text-[#050A12] inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-[#19C8F5]/25"
+                  >
+                    <span>Enter Bench Lab</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* TAB: SELF-SERVICE 4-HOUR TRIAL REGISTRATION */}
+            {activeTab === 'SELF_SERVICE_TRIAL' && !registeredPass && (
+              <form onSubmit={handleSelfServiceSubmit} className="space-y-4">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="self-service-tech-name"
+                      className="block text-sm font-semibold text-[#EAF3FF]"
+                    >
+                      Technician Name / Trainee ID
+                    </label>
+                    <span className="font-mono text-[11px] text-[#19C8F5] font-medium">
+                      Self-Service
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <User
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6F849F]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="self-service-tech-name"
+                      type="text"
+                      value={techName}
+                      onChange={(e) => {
+                        setTechName(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder="e.g. Ruben Llego / Diagnostic Tech"
+                      maxLength={80}
+                      autoComplete="name"
+                      className="w-full min-h-[44px] rounded-lg border border-[#203653] bg-[#050A12] pl-10 pr-3 text-sm text-[#EAF3FF] placeholder-[#6F849F] focus:border-[#19C8F5] focus:outline-none focus:ring-1 focus:ring-[#19C8F5]"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="self-service-bay-label"
+                    className="block text-xs font-semibold text-[#91A4BD]"
+                  >
+                    Shop Bay / Workstation Label
+                  </label>
+                  <div className="relative">
+                    <Laptop
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6F849F]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="self-service-bay-label"
+                      type="text"
+                      value={techBay}
+                      onChange={(e) => setTechBay(e.target.value)}
+                      placeholder="e.g. Bay 2 Scope Cart"
+                      maxLength={80}
+                      className="w-full min-h-[44px] rounded-lg border border-[#203653] bg-[#050A12] pl-10 pr-3 font-mono text-xs text-[#EAF3FF] placeholder-[#6F849F] focus:border-[#19C8F5] focus:outline-none focus:ring-1 focus:ring-[#19C8F5]"
+                    />
+                  </div>
+                </div>
+
+                {/* Locked 4-Hour Duration Badge */}
+                <div className="rounded-lg border border-[#19C8F5]/35 bg-[#081729]/80 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#19C8F5]">
+                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Trial Window: 4 Hours (Complimentary)</span>
+                    </div>
+                    <span className="font-mono text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-[#19C8F5]/20 text-[#19C8F5] border border-[#19C8F5]/40">
+                      Fixed 4h Pass
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[#91A4BD]">
+                    Grants instant single-workstation lease with full MNA bench solver, dual-channel oscilloscope, and AI diagnostics. Extended durations (30 days to 1 year) are managed by Shop Admin.
+                  </p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isRegisteringSelfService || !techName.trim()}
+                  className="w-full min-h-[46px] rounded-lg bg-[#19C8F5] hover:bg-[#38BDF8] disabled:opacity-50 text-[#050A12] font-hud font-bold text-sm tracking-wider uppercase inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-[#19C8F5]/20"
+                >
+                  {isRegisteringSelfService ? (
+                    <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-4 w-4 text-[#050A12]" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isRegisteringSelfService ? 'Activating 4-Hour Pass...' : 'Activate 4-Hour Free Pass'}
+                  </span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </form>
+            )}
+
+            {/* TAB 2: TECHNICIAN 8-DIGIT PIN ENTRY */}
             {activeTab === 'PIN_ENTRY' && (
               <form onSubmit={handleVerifyPinAndEnter} className="space-y-4">
                 <div className="flex items-start justify-between gap-2">

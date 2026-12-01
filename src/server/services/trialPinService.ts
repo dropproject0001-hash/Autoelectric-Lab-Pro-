@@ -11,6 +11,7 @@ import {
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
@@ -112,6 +113,15 @@ export interface TrialTokenPayload {
   deviceId: string;
   issuedAtMs: number;
   expiresAtMs: number;
+  maskedPin?: string;
+  durationHours?: TrialDurationHours;
+  unusedExpiryHours?: number;
+  createdAtMs?: number;
+  unusedExpiresAtMs?: number;
+  activatedAtMs?: number;
+  boundDeviceLabel?: string | null;
+  notes?: string;
+  totalActivations?: number;
 }
 
 export interface AdminSessionTokenPayload {
@@ -137,7 +147,10 @@ interface DurableTrialStorePayload {
   adminSessionMinIssuedAtMs?: number;
 }
 
-const VALID_TRIAL_DURATIONS = new Set<number>([3, 4, 5, 6, 720, 2160, 4320, 8760]);
+const ORDERED_TRIAL_DURATIONS: readonly TrialDurationHours[] = [
+  3, 4, 5, 6, 720, 2160, 4320, 8760,
+] as const;
+const VALID_TRIAL_DURATIONS = new Set<number>(ORDERED_TRIAL_DURATIONS);
 const DEFAULT_UNUSED_EXPIRY_HOURS = 72;
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const REDEEM_WINDOW_MS = 5 * 60 * 1000;
@@ -152,6 +165,7 @@ const LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
 
 const trialsById = new Map<string, TrialPinRecord>();
 const trialIdByLookupHash = new Map<string, string>();
+const wipedLookupHashesInProcess = new Set<string>();
 const auditEvents: TrialAuditEvent[] = [];
 const trialRedemptionLocks = new Set<string>();
 const trialAttemptBuckets = new Map<string, number[]>();
@@ -251,10 +265,21 @@ function resolveDurableDataDir(): string {
   if (envDir) {
     return path.resolve(envDir);
   }
-  if (process.env.VERCEL === '1') {
+  if (
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV) ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+  ) {
     return path.join(os.tmpdir(), 'autoelectric-lab-pro-data');
   }
-  return path.resolve(process.cwd(), '.data');
+  const localDir = path.resolve(process.cwd(), '.data');
+  try {
+    fs.mkdirSync(localDir, { recursive: true });
+    fs.accessSync(localDir, fs.constants.W_OK);
+    return localDir;
+  } catch {
+    return path.join(os.tmpdir(), 'autoelectric-lab-pro-data');
+  }
 }
 
 function resolveTrialStoreFilePath(): string {
@@ -287,6 +312,15 @@ function getHmacSecret(): string {
   }
   if (envSecret.length >= 16) {
     return envSecret;
+  }
+  // In non-strict mode, if VECL_ADMIN_MASTER_PIN is configured on the server environment,
+  // derive a deterministic 256-bit HMAC secret from it so serverless cold starts share the same signing key.
+  const envAdminPin = resolveConfiguredMasterAdminPin().sanitized;
+  if (envAdminPin.length >= 4) {
+    return crypto
+      .createHmac('sha256', 'vecl:derived-hmac-secret:v1')
+      .update(envAdminPin, 'utf8')
+      .digest('hex');
   }
   if (cachedHmacSecret) {
     return cachedHmacSecret;
@@ -428,9 +462,13 @@ export function setTrialStoreFilePathForTests(filePath: string | null): void {
   customTrialStoreFilePath = filePath;
   cachedHmacSecret = null;
   isTrialStoreLoaded = false;
+  wipedLookupHashesInProcess.clear();
 }
 
 export function resetTrialStoreForTests(): void {
+  for (const hash of trialIdByLookupHash.keys()) {
+    wipedLookupHashesInProcess.add(hash);
+  }
   trialsById.clear();
   trialIdByLookupHash.clear();
   auditEvents.length = 0;
@@ -483,6 +521,20 @@ function checkRateBucket(
 
 export function checkTrialRedeemRateLimit(key: string, nowMs = Date.now()) {
   return checkRateBucket(trialAttemptBuckets, key, REDEEM_WINDOW_MS, REDEEM_MAX_ATTEMPTS, nowMs);
+}
+
+const SELF_SERVICE_WINDOW_MS = 15 * 60 * 1000;
+const SELF_SERVICE_MAX_ATTEMPTS = 6;
+const selfServiceAttemptBuckets = new Map<string, number[]>();
+
+export function checkSelfServiceRegisterRateLimit(key: string, nowMs = Date.now()) {
+  return checkRateBucket(
+    selfServiceAttemptBuckets,
+    key,
+    SELF_SERVICE_WINDOW_MS,
+    SELF_SERVICE_MAX_ATTEMPTS,
+    nowMs
+  );
 }
 
 const ADMIN_GLOBAL_WINDOW_MS = 15 * 60 * 1000;
@@ -582,15 +634,73 @@ function isTrivialPinSequence(pin: string): boolean {
   return false;
 }
 
-export function generatePlainTrialPin(): string {
-  for (let i = 0; i < 32; i++) {
-    const num = crypto.randomInt(10_000_000, 100_000_000);
-    const digits = String(num).padStart(8, '0');
-    if (!isTrivialPinSequence(digits)) {
-      return digits;
+function computeStatelessPinHmacTag(prefix4: string, secret: string): string {
+  const digest = crypto
+    .createHmac('sha256', secret)
+    .update(`vecl:stateless-trial-pin:v1:${prefix4}`, 'utf8')
+    .digest();
+  const num = digest.readUInt32BE(0) % 10000;
+  return String(num).padStart(4, '0');
+}
+
+export function generatePlainTrialPin(durationHours: TrialDurationHours = 4): string {
+  const durIdx = Math.max(0, ORDERED_TRIAL_DURATIONS.indexOf(durationHours));
+  let secret: string | null = null;
+  try {
+    secret = getHmacSecret();
+  } catch {
+    secret = null;
+  }
+
+  for (let i = 0; i < 64; i++) {
+    if (secret) {
+      const seed3Num = crypto.randomInt(100, 1000);
+      const seed3 = String(seed3Num).padStart(3, '0');
+      const d4 = String((durIdx + seed3Num) % 8);
+      const prefix4 = `${seed3}${d4}`;
+      const tag4 = computeStatelessPinHmacTag(prefix4, secret);
+      const digits = `${prefix4}${tag4}`;
+      if (!isTrivialPinSequence(digits)) {
+        return digits;
+      }
+    } else {
+      const num = crypto.randomInt(10_000_000, 100_000_000);
+      const digits = String(num).padStart(8, '0');
+      if (!isTrivialPinSequence(digits)) {
+        return digits;
+      }
     }
   }
   return String(crypto.randomInt(10_000_000, 100_000_000)).padStart(8, '0');
+}
+
+function verifyStatelessTrialPin(normalizedPin: string): {
+  valid: boolean;
+  durationHours?: TrialDurationHours;
+} {
+  if (!/^\d{8}$/.test(normalizedPin) || isTrivialPinSequence(normalizedPin)) {
+    return { valid: false };
+  }
+  const prefix4 = normalizedPin.slice(0, 4);
+  const tag4 = normalizedPin.slice(4, 8);
+  const seed3Num = Number(prefix4.slice(0, 3));
+  const d4Num = Number(prefix4[3]);
+  if (!Number.isInteger(seed3Num) || seed3Num < 100 || !Number.isInteger(d4Num) || d4Num < 0 || d4Num > 7) {
+    return { valid: false };
+  }
+  let secret: string;
+  try {
+    secret = getHmacSecret();
+  } catch {
+    return { valid: false };
+  }
+  const expectedTag4 = computeStatelessPinHmacTag(prefix4, secret);
+  if (!constantTimeUtf8DigestEquals(tag4, expectedTag4)) {
+    return { valid: false };
+  }
+  const durIdx = (d4Num - (seed3Num % 8) + 8) % 8;
+  const durationHours = ORDERED_TRIAL_DURATIONS[durIdx] ?? 4;
+  return { valid: true, durationHours };
 }
 
 export function computeEffectiveTrialStatus(
@@ -1219,16 +1329,17 @@ export function createTrialPinRecord(params: {
       ? Math.floor(params.unusedExpiryHours)
       : DEFAULT_UNUSED_EXPIRY_HOURS;
 
-  let plainPin = generatePlainTrialPin();
+  let plainPin = generatePlainTrialPin(durationHours);
   let lookupHash = computePinLookupHash(plainPin);
   while (trialIdByLookupHash.has(lookupHash)) {
-    plainPin = generatePlainTrialPin();
+    plainPin = generatePlainTrialPin(durationHours);
     lookupHash = computePinLookupHash(plainPin);
   }
+  wipedLookupHashesInProcess.delete(lookupHash);
 
   const salt = crypto.randomBytes(16).toString('hex');
   const scryptHash = derivePinScryptDigest(plainPin, salt);
-  const trialId = `trial_${crypto.randomBytes(8).toString('hex')}`;
+  const trialId = `trial_${lookupHash.slice(0, 16)}`;
   const cleanNotes = typeof params.notes === 'string' ? params.notes.trim().slice(0, 200) : '';
 
   const record: TrialPinRecord = {
@@ -1280,6 +1391,15 @@ export function signTrialSessionToken(record: TrialPinRecord, nowMs = Date.now()
     deviceId: record.boundDeviceId || '',
     issuedAtMs: nowMs,
     expiresAtMs,
+    maskedPin: record.maskedPin,
+    durationHours: record.durationHours,
+    unusedExpiryHours: record.unusedExpiryHours,
+    createdAtMs: record.createdAtMs,
+    unusedExpiresAtMs: record.unusedExpiresAtMs,
+    activatedAtMs: record.activatedAtMs ?? nowMs,
+    boundDeviceLabel: record.boundDeviceLabel,
+    notes: record.notes,
+    totalActivations: record.totalActivations ?? 1,
   } satisfies TrialTokenPayload);
 }
 
@@ -1314,20 +1434,65 @@ export async function redeemTrialPin(params: {
 
   try {
     ensureTrialStoreLoaded();
-    const trialId = trialIdByLookupHash.get(lookupHash);
-    if (!trialId) {
-      throw new Error('PIN_NOT_FOUND');
+    let trialId = trialIdByLookupHash.get(lookupHash);
+    let existing = trialId ? trialsById.get(trialId) : undefined;
+
+    // Serverless Cold-Start Rehydration:
+    // If this serverless instance cold-started and its in-memory registry does not yet have
+    // the PIN record, verify the 8-digit PIN's cryptographic HMAC tag and reconstruct the record.
+    if ((!trialId || !existing) && !wipedLookupHashesInProcess.has(lookupHash)) {
+      const statelessCheck = verifyStatelessTrialPin(normalizedPin);
+      if (statelessCheck.valid && statelessCheck.durationHours) {
+        const reconstructedTrialId = `trial_${lookupHash.slice(0, 16)}`;
+        const alreadyById = trialsById.get(reconstructedTrialId);
+        if (alreadyById) {
+          trialId = reconstructedTrialId;
+          existing = alreadyById;
+          trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
+        } else {
+          const salt = crypto.randomBytes(16).toString('hex');
+          const scryptHash = derivePinScryptDigest(normalizedPin, salt);
+          const reconstructed: TrialPinRecord = {
+            trialId: reconstructedTrialId,
+            maskedPin: `••••-${normalizedPin.slice(-4)}`,
+            pinLookupHash: lookupHash,
+            pinSalt: salt,
+            pinScryptHash: scryptHash,
+            durationHours: statelessCheck.durationHours,
+            maxDevices: 1,
+            unusedExpiryHours: DEFAULT_UNUSED_EXPIRY_HOURS,
+            createdAtMs: nowMs,
+            unusedExpiresAtMs: nowMs + DEFAULT_UNUSED_EXPIRY_HOURS * 3_600_000,
+            activatedAtMs: null,
+            expiresAtMs: null,
+            revokedAtMs: null,
+            revokeReason: null,
+            boundDeviceId: null,
+            boundDeviceLabel: null,
+            lastSeenAtMs: null,
+            notes: '',
+            deviceHistory: [],
+            totalActivations: 0,
+          };
+          trialsById.set(reconstructedTrialId, reconstructed);
+          trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
+          trialId = reconstructedTrialId;
+          existing = reconstructed;
+        }
+      }
     }
-    const existing = trialsById.get(trialId);
-    if (!existing) {
+
+    if (!trialId || !existing) {
       throw new Error('PIN_NOT_FOUND');
     }
     const record = ensureBackfilledRecordHistory(existing);
     trialsById.set(trialId, record);
 
-    const candidateHash = derivePinScryptDigest(normalizedPin, record.pinSalt);
-    if (!constantTimeHexEquals(candidateHash, record.pinScryptHash)) {
-      throw new Error('PIN_NOT_FOUND');
+    if (record.pinSalt && record.pinScryptHash && !record.pinLookupHash.startsWith('imported:')) {
+      const candidateHash = derivePinScryptDigest(normalizedPin, record.pinSalt);
+      if (!constantTimeHexEquals(candidateHash, record.pinScryptHash)) {
+        throw new Error('PIN_NOT_FOUND');
+      }
     }
 
     const status = computeEffectiveTrialStatus(record, nowMs);
@@ -1429,6 +1594,60 @@ export async function redeemTrialPin(params: {
   }
 }
 
+/**
+ * Self-service trial account registration for technicians on the landing page.
+ * Strictly locked to a 4-hour complimentary trial pass (per system business rules).
+ * Extended commercial durations (3h, 5h, 6h, 30d, 90d, 180d, 365d) remain
+ * exclusive to Master Admins via the admin console.
+ */
+export async function registerSelfServiceTrialPin(params: {
+  technicianName: string;
+  bayLabel?: string;
+  deviceId: string;
+  nowMs?: number;
+}): Promise<{
+  plainPin: string;
+  formattedPin: string;
+  record: PublicTrialPinRecord;
+  trialToken: string;
+  serverNowMs: number;
+}> {
+  const nowMs = params.nowMs ?? Date.now();
+  const rawTechName = (params.technicianName || '').trim();
+  const cleanTechName = rawTechName.length >= 2 ? rawTechName.slice(0, 80) : 'Technician';
+  const rawBayLabel = (params.bayLabel || '').trim();
+  const cleanBayLabel = rawBayLabel.length >= 2 ? rawBayLabel.slice(0, 80) : 'Workstation Bay';
+
+  const deviceId = (params.deviceId || '').trim().slice(0, 128);
+  if (!deviceId || deviceId.length < 6) {
+    throw new Error('DEVICE_ID_REQUIRED');
+  }
+
+  // Create single-device 4-hour trial PIN record (locked strictly to 4 hours per business rules)
+  const created = createTrialPinRecord({
+    durationHours: 4,
+    notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
+    actor: `Self-Service (${cleanTechName})`,
+    nowMs,
+  });
+
+  // Immediately redeem and bind this workstation to avoid double-handling
+  const activated = await redeemTrialPin({
+    rawPin: created.plainPin,
+    deviceId,
+    deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
+    nowMs,
+  });
+
+  return {
+    plainPin: created.plainPin,
+    formattedPin: created.formattedPin,
+    record: activated.record,
+    trialToken: activated.trialToken,
+    serverNowMs: activated.serverNowMs,
+  };
+}
+
 export function verifyTrialBearerToken(
   token: string,
   deviceIdHeader?: string,
@@ -1443,7 +1662,17 @@ export function verifyTrialBearerToken(
   error?: string;
 } {
   ensureTrialStoreLoaded();
-  const verified = verifyHmacToken<TrialTokenPayload>(token, 'vecl_trial_v1');
+  let verified: { valid: boolean; payload?: TrialTokenPayload; reason?: string };
+  try {
+    verified = verifyHmacToken<TrialTokenPayload>(token, 'vecl_trial_v1');
+  } catch (err: unknown) {
+    return {
+      valid: false,
+      statusCode: 401,
+      code: 'INVALID_TOKEN',
+      error: err instanceof Error ? err.message : 'Invalid trial access token.',
+    };
+  }
   if (!verified.valid || !verified.payload || verified.payload.kind !== 'trial_v1') {
     return {
       valid: false,
@@ -1454,7 +1683,51 @@ export function verifyTrialBearerToken(
   }
 
   const payload = verified.payload;
-  const record = trialsById.get(payload.trialId);
+  let record = trialsById.get(payload.trialId);
+
+  // Serverless Cold-Start Rehydration:
+  // When a Vercel serverless instance spins down and cold-starts, trialsById in memory is empty,
+  // but the client's HMAC-SHA256 signed vecl_trial_v1 token is cryptographically verified.
+  // Rehydrate the active TrialPinRecord from the signed token payload so refreshes never dissolve active trials.
+  if (!record && payload.trialId && payload.deviceId && typeof payload.expiresAtMs === 'number') {
+    const durationHours: TrialDurationHours =
+      typeof payload.durationHours === 'number' && VALID_TRIAL_DURATIONS.has(payload.durationHours)
+        ? (payload.durationHours as TrialDurationHours)
+        : 4;
+    const createdAtMs = typeof payload.createdAtMs === 'number' ? payload.createdAtMs : payload.issuedAtMs;
+    const activatedAtMs = typeof payload.activatedAtMs === 'number' ? payload.activatedAtMs : payload.issuedAtMs;
+    const unusedExpiryHours =
+      typeof payload.unusedExpiryHours === 'number' ? payload.unusedExpiryHours : DEFAULT_UNUSED_EXPIRY_HOURS;
+    const unusedExpiresAtMs =
+      typeof payload.unusedExpiresAtMs === 'number'
+        ? payload.unusedExpiresAtMs
+        : createdAtMs + unusedExpiryHours * 3_600_000;
+    const rehydrated = ensureBackfilledRecordHistory({
+      trialId: payload.trialId,
+      maskedPin: typeof payload.maskedPin === 'string' && payload.maskedPin ? payload.maskedPin : '••••-TRIAL',
+      pinLookupHash: `rehydrated:${payload.trialId}`,
+      pinSalt: '',
+      pinScryptHash: '',
+      durationHours,
+      maxDevices: 1,
+      unusedExpiryHours,
+      createdAtMs,
+      unusedExpiresAtMs,
+      activatedAtMs,
+      expiresAtMs: payload.expiresAtMs,
+      revokedAtMs: null,
+      revokeReason: null,
+      boundDeviceId: payload.deviceId,
+      boundDeviceLabel: payload.boundDeviceLabel || 'Technician Workstation',
+      lastSeenAtMs: nowMs,
+      notes: typeof payload.notes === 'string' ? payload.notes : '',
+      totalActivations: typeof payload.totalActivations === 'number' ? payload.totalActivations : 1,
+    });
+    trialsById.set(payload.trialId, rehydrated);
+    record = rehydrated;
+    persistTrialStoreToDisk(nowMs);
+  }
+
   if (!record) {
     return {
       valid: false,
@@ -2169,3 +2442,176 @@ export function importHistoricalAuditCsv(params: {
     snapshot: getAdminTrialAuditSnapshot(nowMs),
   };
 }
+
+// ============================================================================
+// SERVERLESS COLD-START ENCRYPTED REGISTRY VAULT (AES-256-GCM + ZLIB)
+// ============================================================================
+
+const VAULT_TOKEN_PREFIX = 'vecl_vault_v1';
+const MAX_VAULT_TRIALS = 80;
+const MAX_VAULT_AUDIT_EVENTS = 120;
+
+interface EncryptedVaultPayload {
+  schemaVersion: 2;
+  updatedAtMs: number;
+  trials: TrialPinRecord[];
+  auditLog: TrialAuditEvent[];
+}
+
+function deriveRegistryVaultKey(): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(`vecl:registry-vault-key:v1:${getHmacSecret()}`, 'utf8')
+    .digest();
+}
+
+export function exportEncryptedRegistryVault(nowMs = Date.now()): string | null {
+  ensureTrialStoreLoaded();
+  try {
+    const key = deriveRegistryVaultKey();
+    const sortedTrials = Array.from(trialsById.values())
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .slice(0, MAX_VAULT_TRIALS);
+    const payload: EncryptedVaultPayload = {
+      schemaVersion: 2,
+      updatedAtMs: nowMs,
+      trials: sortedTrials,
+      auditLog: auditEvents.slice(0, MAX_VAULT_AUDIT_EVENTS),
+    };
+    const compressed = zlib.deflateRawSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    return `${VAULT_TOKEN_PREFIX}.${iv.toString('base64url')}.${authTag.toString('base64url')}.${encrypted.toString('base64url')}`;
+  } catch {
+    return null;
+  }
+}
+
+export function hydrateRegistryFromVaultToken(
+  vaultToken: string | undefined | null,
+  nowMs = Date.now()
+): { hydratedTrials: number; hydratedEvents: number } {
+  ensureTrialStoreLoaded();
+  if (!vaultToken || typeof vaultToken !== 'string') {
+    return { hydratedTrials: 0, hydratedEvents: 0 };
+  }
+  const parts = vaultToken.trim().split('.');
+  if (parts.length !== 4 || parts[0] !== VAULT_TOKEN_PREFIX || !parts[1] || !parts[2] || !parts[3]) {
+    return { hydratedTrials: 0, hydratedEvents: 0 };
+  }
+
+  try {
+    const key = deriveRegistryVaultKey();
+    const iv = Buffer.from(parts[1], 'base64url');
+    const authTag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    if (iv.length !== 12 || authTag.length !== 16) {
+      return { hydratedTrials: 0, hydratedEvents: 0 };
+    }
+
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const rawJson = zlib.inflateRawSync(compressed).toString('utf8');
+    const parsed = JSON.parse(rawJson) as Partial<EncryptedVaultPayload>;
+
+    let hydratedTrials = 0;
+    let hydratedEvents = 0;
+
+    if (Array.isArray(parsed.trials)) {
+      for (const rawRec of parsed.trials) {
+        if (!rawRec || typeof rawRec.trialId !== 'string' || typeof rawRec.pinLookupHash !== 'string') {
+          continue;
+        }
+        if (wipedLookupHashesInProcess.has(rawRec.pinLookupHash)) {
+          continue;
+        }
+        const incoming = ensureBackfilledRecordHistory(rawRec);
+        const existing = trialsById.get(incoming.trialId);
+        if (!existing) {
+          trialsById.set(incoming.trialId, incoming);
+          if (
+            !incoming.pinLookupHash.startsWith('imported:') &&
+            !incoming.pinLookupHash.startsWith('rehydrated:') &&
+            incoming.pinScryptHash
+          ) {
+            trialIdByLookupHash.set(incoming.pinLookupHash, incoming.trialId);
+          }
+          hydratedTrials += 1;
+        } else {
+          let mutated = false;
+          if (
+            existing.pinLookupHash.startsWith('rehydrated:') &&
+            !incoming.pinLookupHash.startsWith('rehydrated:') &&
+            incoming.pinSalt &&
+            incoming.pinScryptHash
+          ) {
+            existing.pinLookupHash = incoming.pinLookupHash;
+            existing.pinSalt = incoming.pinSalt;
+            existing.pinScryptHash = incoming.pinScryptHash;
+            trialIdByLookupHash.set(incoming.pinLookupHash, existing.trialId);
+            mutated = true;
+          }
+          if (incoming.revokedAtMs !== null && existing.revokedAtMs === null) {
+            existing.revokedAtMs = incoming.revokedAtMs;
+            existing.revokeReason = incoming.revokeReason;
+            mutated = true;
+          }
+          if (incoming.activatedAtMs !== null && existing.activatedAtMs === null) {
+            existing.activatedAtMs = incoming.activatedAtMs;
+            existing.expiresAtMs = incoming.expiresAtMs;
+            existing.boundDeviceId = incoming.boundDeviceId;
+            existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.lastSeenAtMs = incoming.lastSeenAtMs;
+            existing.totalActivations = incoming.totalActivations;
+            existing.deviceHistory = incoming.deviceHistory;
+            mutated = true;
+          } else if ((incoming.lastSeenAtMs ?? 0) > (existing.lastSeenAtMs ?? 0)) {
+            existing.boundDeviceId = incoming.boundDeviceId;
+            existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.lastSeenAtMs = incoming.lastSeenAtMs;
+            existing.revokedAtMs = incoming.revokedAtMs;
+            existing.revokeReason = incoming.revokeReason;
+            existing.totalActivations = Math.max(
+              existing.totalActivations ?? 0,
+              incoming.totalActivations ?? 0
+            );
+            mutated = true;
+          }
+          if (mutated) {
+            trialsById.set(existing.trialId, ensureBackfilledRecordHistory(existing));
+            hydratedTrials += 1;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.auditLog)) {
+      const existingIds = new Set(auditEvents.map((e) => e.eventId));
+      for (const evt of parsed.auditLog) {
+        if (evt && typeof evt.eventId === 'string' && !existingIds.has(evt.eventId)) {
+          existingIds.add(evt.eventId);
+          auditEvents.push(evt);
+          hydratedEvents += 1;
+        }
+      }
+      if (hydratedEvents > 0) {
+        auditEvents.sort((a, b) => b.timestampMs - a.timestampMs);
+        if (auditEvents.length > MAX_AUDIT_LOG_EVENTS) {
+          auditEvents.length = MAX_AUDIT_LOG_EVENTS;
+        }
+      }
+    }
+
+    if (hydratedTrials > 0 || hydratedEvents > 0) {
+      persistTrialStoreToDisk(nowMs);
+    }
+
+    return { hydratedTrials, hydratedEvents };
+  } catch {
+    return { hydratedTrials: 0, hydratedEvents: 0 };
+  }
+}
+

@@ -1240,6 +1240,160 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TrialRegistryVaultDoc": {
+      "title": "TrialRegistryVaultDoc",
+      "description": "AES-256-GCM server-key-encrypted trial PIN registry and audit vault snapshot persisted to Firestore for serverless cold-start rehydration.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "encryptedVaultToken": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 240000,
+          "description": "AES-256-GCM encrypted and authenticated vecl_vault_v1 server registry token."
+        },
+        "trialCount": {
+          "type": "integer",
+          "description": "Number of trial PIN records in the encrypted vault snapshot (0..500)."
+        },
+        "activeCount": {
+          "type": "integer",
+          "description": "Number of active trial PIN records in the snapshot (0..500)."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Vault storage schema version (2)."
+        },
+        "vaultUpdatedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds when the server encrypted vault was exported."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "encryptedVaultToken",
+        "trialCount",
+        "activeCount",
+        "schemaVersion",
+        "vaultUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrialPinRegistryDoc": {
+      "title": "TrialPinRegistryDoc",
+      "description": "Individual sanitized Trial PIN metadata record synced to Firestore (never contains plaintext 8-digit PINs).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "maskedPin": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "durationHours": {
+          "type": "integer",
+          "enum": [3, 4, 5, 6, 720, 2160, 4320, 8760]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["UNUSED", "ACTIVE", "EXPIRED", "REVOKED"]
+        },
+        "unusedExpiryHours": {
+          "type": "integer"
+        },
+        "trialCreatedAtMs": {
+          "type": "number"
+        },
+        "unusedExpiresAtMs": {
+          "type": "number"
+        },
+        "activatedAtMs": {
+          "type": "number"
+        },
+        "expiresAtMs": {
+          "type": "number"
+        },
+        "revokedAtMs": {
+          "type": "number"
+        },
+        "revokeReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "boundDeviceLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "totalDevicesUsed": {
+          "type": "integer"
+        },
+        "totalActivations": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "maskedPin",
+        "durationHours",
+        "status",
+        "unusedExpiryHours",
+        "trialCreatedAtMs",
+        "unusedExpiresAtMs",
+        "notes",
+        "totalDevicesUsed",
+        "totalActivations",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1338,6 +1492,19 @@
         "$ref": "#/entities/FaultSequenceItem"
       },
       "description": "Individual fault items belonging to a stage in a saved Fault Builder sequence."
+    },
+    "/users/{userId}/trialRegistryVaults/{vaultId}": {
+      "schema": {
+        "$ref": "#/entities/TrialRegistryVaultDoc"
+      },
+      "description": "AES-256-GCM server-key-encrypted trial PIN registry vault snapshots for serverless cold-start rehydration."
+    },
+    "/users/{userId}/trialPinRegistry/{trialId}": {
+      "schema": {
+        "$ref": "#/entities/TrialPinRegistryDoc"
+      },
+      "description": "Sanitized Trial PIN metadata documents synced per verified user."
     }
   }
 }
+

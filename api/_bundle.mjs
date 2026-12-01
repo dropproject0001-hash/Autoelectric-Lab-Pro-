@@ -1899,7 +1899,18 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-var VALID_TRIAL_DURATIONS = /* @__PURE__ */ new Set([3, 4, 5, 6, 720, 2160, 4320, 8760]);
+import zlib from "node:zlib";
+var ORDERED_TRIAL_DURATIONS = [
+  3,
+  4,
+  5,
+  6,
+  720,
+  2160,
+  4320,
+  8760
+];
+var VALID_TRIAL_DURATIONS = new Set(ORDERED_TRIAL_DURATIONS);
 var DEFAULT_UNUSED_EXPIRY_HOURS = 72;
 var ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1e3;
 var REDEEM_WINDOW_MS = 5 * 60 * 1e3;
@@ -1912,6 +1923,7 @@ var MAX_IMPORT_CSV_ROWS = 2500;
 var LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
 var trialsById = /* @__PURE__ */ new Map();
 var trialIdByLookupHash = /* @__PURE__ */ new Map();
+var wipedLookupHashesInProcess = /* @__PURE__ */ new Set();
 var auditEvents = [];
 var trialRedemptionLocks = /* @__PURE__ */ new Set();
 var trialAttemptBuckets = /* @__PURE__ */ new Map();
@@ -1986,10 +1998,17 @@ function resolveDurableDataDir() {
   if (envDir) {
     return path.resolve(envDir);
   }
-  if (process.env.VERCEL === "1") {
+  if (process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)) {
     return path.join(os.tmpdir(), "autoelectric-lab-pro-data");
   }
-  return path.resolve(process.cwd(), ".data");
+  const localDir = path.resolve(process.cwd(), ".data");
+  try {
+    fs.mkdirSync(localDir, { recursive: true });
+    fs.accessSync(localDir, fs.constants.W_OK);
+    return localDir;
+  } catch {
+    return path.join(os.tmpdir(), "autoelectric-lab-pro-data");
+  }
 }
 function resolveTrialStoreFilePath() {
   if (customTrialStoreFilePath) {
@@ -2019,6 +2038,10 @@ function getHmacSecret() {
   }
   if (envSecret.length >= 16) {
     return envSecret;
+  }
+  const envAdminPin = resolveConfiguredMasterAdminPin().sanitized;
+  if (envAdminPin.length >= 4) {
+    return crypto.createHmac("sha256", "vecl:derived-hmac-secret:v1").update(envAdminPin, "utf8").digest("hex");
   }
   if (cachedHmacSecret) {
     return cachedHmacSecret;
@@ -2167,6 +2190,18 @@ function checkRateBucket(buckets, key, windowMs, maxAttempts, nowMs = Date.now()
 function checkTrialRedeemRateLimit(key, nowMs = Date.now()) {
   return checkRateBucket(trialAttemptBuckets, key, REDEEM_WINDOW_MS, REDEEM_MAX_ATTEMPTS, nowMs);
 }
+var SELF_SERVICE_WINDOW_MS = 15 * 60 * 1e3;
+var SELF_SERVICE_MAX_ATTEMPTS = 6;
+var selfServiceAttemptBuckets = /* @__PURE__ */ new Map();
+function checkSelfServiceRegisterRateLimit(key, nowMs = Date.now()) {
+  return checkRateBucket(
+    selfServiceAttemptBuckets,
+    key,
+    SELF_SERVICE_WINDOW_MS,
+    SELF_SERVICE_MAX_ATTEMPTS,
+    nowMs
+  );
+}
 var ADMIN_GLOBAL_WINDOW_MS = 15 * 60 * 1e3;
 var ADMIN_GLOBAL_MAX_ATTEMPTS = 40;
 var TRIAL_GLOBAL_WINDOW_MS = 5 * 60 * 1e3;
@@ -2248,15 +2283,64 @@ function isTrivialPinSequence(pin) {
   }
   return false;
 }
-function generatePlainTrialPin() {
-  for (let i = 0; i < 32; i++) {
-    const num = crypto.randomInt(1e7, 1e8);
-    const digits = String(num).padStart(8, "0");
-    if (!isTrivialPinSequence(digits)) {
-      return digits;
+function computeStatelessPinHmacTag(prefix4, secret) {
+  const digest = crypto.createHmac("sha256", secret).update(`vecl:stateless-trial-pin:v1:${prefix4}`, "utf8").digest();
+  const num = digest.readUInt32BE(0) % 1e4;
+  return String(num).padStart(4, "0");
+}
+function generatePlainTrialPin(durationHours = 4) {
+  const durIdx = Math.max(0, ORDERED_TRIAL_DURATIONS.indexOf(durationHours));
+  let secret = null;
+  try {
+    secret = getHmacSecret();
+  } catch {
+    secret = null;
+  }
+  for (let i = 0; i < 64; i++) {
+    if (secret) {
+      const seed3Num = crypto.randomInt(100, 1e3);
+      const seed3 = String(seed3Num).padStart(3, "0");
+      const d4 = String((durIdx + seed3Num) % 8);
+      const prefix4 = `${seed3}${d4}`;
+      const tag4 = computeStatelessPinHmacTag(prefix4, secret);
+      const digits = `${prefix4}${tag4}`;
+      if (!isTrivialPinSequence(digits)) {
+        return digits;
+      }
+    } else {
+      const num = crypto.randomInt(1e7, 1e8);
+      const digits = String(num).padStart(8, "0");
+      if (!isTrivialPinSequence(digits)) {
+        return digits;
+      }
     }
   }
   return String(crypto.randomInt(1e7, 1e8)).padStart(8, "0");
+}
+function verifyStatelessTrialPin(normalizedPin) {
+  if (!/^\d{8}$/.test(normalizedPin) || isTrivialPinSequence(normalizedPin)) {
+    return { valid: false };
+  }
+  const prefix4 = normalizedPin.slice(0, 4);
+  const tag4 = normalizedPin.slice(4, 8);
+  const seed3Num = Number(prefix4.slice(0, 3));
+  const d4Num = Number(prefix4[3]);
+  if (!Number.isInteger(seed3Num) || seed3Num < 100 || !Number.isInteger(d4Num) || d4Num < 0 || d4Num > 7) {
+    return { valid: false };
+  }
+  let secret;
+  try {
+    secret = getHmacSecret();
+  } catch {
+    return { valid: false };
+  }
+  const expectedTag4 = computeStatelessPinHmacTag(prefix4, secret);
+  if (!constantTimeUtf8DigestEquals(tag4, expectedTag4)) {
+    return { valid: false };
+  }
+  const durIdx = (d4Num - seed3Num % 8 + 8) % 8;
+  const durationHours = ORDERED_TRIAL_DURATIONS[durIdx] ?? 4;
+  return { valid: true, durationHours };
 }
 function computeEffectiveTrialStatus(record, nowMs = Date.now()) {
   if (record.revokedAtMs !== null) {
@@ -2751,15 +2835,16 @@ function createTrialPinRecord(params) {
   const durationHours = hours;
   const nowMs = params.nowMs ?? Date.now();
   const unusedExpiryHours = typeof params.unusedExpiryHours === "number" && Number.isFinite(params.unusedExpiryHours) && params.unusedExpiryHours >= 1 && params.unusedExpiryHours <= 8760 ? Math.floor(params.unusedExpiryHours) : DEFAULT_UNUSED_EXPIRY_HOURS;
-  let plainPin = generatePlainTrialPin();
+  let plainPin = generatePlainTrialPin(durationHours);
   let lookupHash = computePinLookupHash(plainPin);
   while (trialIdByLookupHash.has(lookupHash)) {
-    plainPin = generatePlainTrialPin();
+    plainPin = generatePlainTrialPin(durationHours);
     lookupHash = computePinLookupHash(plainPin);
   }
+  wipedLookupHashesInProcess.delete(lookupHash);
   const salt = crypto.randomBytes(16).toString("hex");
   const scryptHash = derivePinScryptDigest(plainPin, salt);
-  const trialId = `trial_${crypto.randomBytes(8).toString("hex")}`;
+  const trialId = `trial_${lookupHash.slice(0, 16)}`;
   const cleanNotes = typeof params.notes === "string" ? params.notes.trim().slice(0, 200) : "";
   const record = {
     trialId,
@@ -2806,7 +2891,16 @@ function signTrialSessionToken(record, nowMs = Date.now()) {
     trialId: record.trialId,
     deviceId: record.boundDeviceId || "",
     issuedAtMs: nowMs,
-    expiresAtMs
+    expiresAtMs,
+    maskedPin: record.maskedPin,
+    durationHours: record.durationHours,
+    unusedExpiryHours: record.unusedExpiryHours,
+    createdAtMs: record.createdAtMs,
+    unusedExpiresAtMs: record.unusedExpiresAtMs,
+    activatedAtMs: record.activatedAtMs ?? nowMs,
+    boundDeviceLabel: record.boundDeviceLabel,
+    notes: record.notes,
+    totalActivations: record.totalActivations ?? 1
   });
 }
 async function redeemTrialPin(params) {
@@ -2827,19 +2921,59 @@ async function redeemTrialPin(params) {
   trialRedemptionLocks.add(lookupHash);
   try {
     ensureTrialStoreLoaded();
-    const trialId = trialIdByLookupHash.get(lookupHash);
-    if (!trialId) {
-      throw new Error("PIN_NOT_FOUND");
+    let trialId = trialIdByLookupHash.get(lookupHash);
+    let existing = trialId ? trialsById.get(trialId) : void 0;
+    if ((!trialId || !existing) && !wipedLookupHashesInProcess.has(lookupHash)) {
+      const statelessCheck = verifyStatelessTrialPin(normalizedPin);
+      if (statelessCheck.valid && statelessCheck.durationHours) {
+        const reconstructedTrialId = `trial_${lookupHash.slice(0, 16)}`;
+        const alreadyById = trialsById.get(reconstructedTrialId);
+        if (alreadyById) {
+          trialId = reconstructedTrialId;
+          existing = alreadyById;
+          trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
+        } else {
+          const salt = crypto.randomBytes(16).toString("hex");
+          const scryptHash = derivePinScryptDigest(normalizedPin, salt);
+          const reconstructed = {
+            trialId: reconstructedTrialId,
+            maskedPin: `\u2022\u2022\u2022\u2022-${normalizedPin.slice(-4)}`,
+            pinLookupHash: lookupHash,
+            pinSalt: salt,
+            pinScryptHash: scryptHash,
+            durationHours: statelessCheck.durationHours,
+            maxDevices: 1,
+            unusedExpiryHours: DEFAULT_UNUSED_EXPIRY_HOURS,
+            createdAtMs: nowMs,
+            unusedExpiresAtMs: nowMs + DEFAULT_UNUSED_EXPIRY_HOURS * 36e5,
+            activatedAtMs: null,
+            expiresAtMs: null,
+            revokedAtMs: null,
+            revokeReason: null,
+            boundDeviceId: null,
+            boundDeviceLabel: null,
+            lastSeenAtMs: null,
+            notes: "",
+            deviceHistory: [],
+            totalActivations: 0
+          };
+          trialsById.set(reconstructedTrialId, reconstructed);
+          trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
+          trialId = reconstructedTrialId;
+          existing = reconstructed;
+        }
+      }
     }
-    const existing = trialsById.get(trialId);
-    if (!existing) {
+    if (!trialId || !existing) {
       throw new Error("PIN_NOT_FOUND");
     }
     const record = ensureBackfilledRecordHistory(existing);
     trialsById.set(trialId, record);
-    const candidateHash = derivePinScryptDigest(normalizedPin, record.pinSalt);
-    if (!constantTimeHexEquals(candidateHash, record.pinScryptHash)) {
-      throw new Error("PIN_NOT_FOUND");
+    if (record.pinSalt && record.pinScryptHash && !record.pinLookupHash.startsWith("imported:")) {
+      const candidateHash = derivePinScryptDigest(normalizedPin, record.pinSalt);
+      if (!constantTimeHexEquals(candidateHash, record.pinScryptHash)) {
+        throw new Error("PIN_NOT_FOUND");
+      }
     }
     const status = computeEffectiveTrialStatus(record, nowMs);
     if (status === "REVOKED") {
@@ -2927,9 +3061,49 @@ async function redeemTrialPin(params) {
     trialRedemptionLocks.delete(lookupHash);
   }
 }
+async function registerSelfServiceTrialPin(params) {
+  const nowMs = params.nowMs ?? Date.now();
+  const rawTechName = (params.technicianName || "").trim();
+  const cleanTechName = rawTechName.length >= 2 ? rawTechName.slice(0, 80) : "Technician";
+  const rawBayLabel = (params.bayLabel || "").trim();
+  const cleanBayLabel = rawBayLabel.length >= 2 ? rawBayLabel.slice(0, 80) : "Workstation Bay";
+  const deviceId = (params.deviceId || "").trim().slice(0, 128);
+  if (!deviceId || deviceId.length < 6) {
+    throw new Error("DEVICE_ID_REQUIRED");
+  }
+  const created = createTrialPinRecord({
+    durationHours: 4,
+    notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
+    actor: `Self-Service (${cleanTechName})`,
+    nowMs
+  });
+  const activated = await redeemTrialPin({
+    rawPin: created.plainPin,
+    deviceId,
+    deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
+    nowMs
+  });
+  return {
+    plainPin: created.plainPin,
+    formattedPin: created.formattedPin,
+    record: activated.record,
+    trialToken: activated.trialToken,
+    serverNowMs: activated.serverNowMs
+  };
+}
 function verifyTrialBearerToken(token, deviceIdHeader, nowMs = Date.now()) {
   ensureTrialStoreLoaded();
-  const verified = verifyHmacToken(token, "vecl_trial_v1");
+  let verified;
+  try {
+    verified = verifyHmacToken(token, "vecl_trial_v1");
+  } catch (err) {
+    return {
+      valid: false,
+      statusCode: 401,
+      code: "INVALID_TOKEN",
+      error: err instanceof Error ? err.message : "Invalid trial access token."
+    };
+  }
   if (!verified.valid || !verified.payload || verified.payload.kind !== "trial_v1") {
     return {
       valid: false,
@@ -2939,7 +3113,38 @@ function verifyTrialBearerToken(token, deviceIdHeader, nowMs = Date.now()) {
     };
   }
   const payload = verified.payload;
-  const record = trialsById.get(payload.trialId);
+  let record = trialsById.get(payload.trialId);
+  if (!record && payload.trialId && payload.deviceId && typeof payload.expiresAtMs === "number") {
+    const durationHours = typeof payload.durationHours === "number" && VALID_TRIAL_DURATIONS.has(payload.durationHours) ? payload.durationHours : 4;
+    const createdAtMs = typeof payload.createdAtMs === "number" ? payload.createdAtMs : payload.issuedAtMs;
+    const activatedAtMs = typeof payload.activatedAtMs === "number" ? payload.activatedAtMs : payload.issuedAtMs;
+    const unusedExpiryHours = typeof payload.unusedExpiryHours === "number" ? payload.unusedExpiryHours : DEFAULT_UNUSED_EXPIRY_HOURS;
+    const unusedExpiresAtMs = typeof payload.unusedExpiresAtMs === "number" ? payload.unusedExpiresAtMs : createdAtMs + unusedExpiryHours * 36e5;
+    const rehydrated = ensureBackfilledRecordHistory({
+      trialId: payload.trialId,
+      maskedPin: typeof payload.maskedPin === "string" && payload.maskedPin ? payload.maskedPin : "\u2022\u2022\u2022\u2022-TRIAL",
+      pinLookupHash: `rehydrated:${payload.trialId}`,
+      pinSalt: "",
+      pinScryptHash: "",
+      durationHours,
+      maxDevices: 1,
+      unusedExpiryHours,
+      createdAtMs,
+      unusedExpiresAtMs,
+      activatedAtMs,
+      expiresAtMs: payload.expiresAtMs,
+      revokedAtMs: null,
+      revokeReason: null,
+      boundDeviceId: payload.deviceId,
+      boundDeviceLabel: payload.boundDeviceLabel || "Technician Workstation",
+      lastSeenAtMs: nowMs,
+      notes: typeof payload.notes === "string" ? payload.notes : "",
+      totalActivations: typeof payload.totalActivations === "number" ? payload.totalActivations : 1
+    });
+    trialsById.set(payload.trialId, rehydrated);
+    record = rehydrated;
+    persistTrialStoreToDisk(nowMs);
+  }
   if (!record) {
     return {
       valid: false,
@@ -3498,6 +3703,139 @@ function importHistoricalAuditCsv(params) {
     snapshot: getAdminTrialAuditSnapshot(nowMs)
   };
 }
+var VAULT_TOKEN_PREFIX = "vecl_vault_v1";
+var MAX_VAULT_TRIALS = 80;
+var MAX_VAULT_AUDIT_EVENTS = 120;
+function deriveRegistryVaultKey() {
+  return crypto.createHash("sha256").update(`vecl:registry-vault-key:v1:${getHmacSecret()}`, "utf8").digest();
+}
+function exportEncryptedRegistryVault(nowMs = Date.now()) {
+  ensureTrialStoreLoaded();
+  try {
+    const key = deriveRegistryVaultKey();
+    const sortedTrials = Array.from(trialsById.values()).sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, MAX_VAULT_TRIALS);
+    const payload = {
+      schemaVersion: 2,
+      updatedAtMs: nowMs,
+      trials: sortedTrials,
+      auditLog: auditEvents.slice(0, MAX_VAULT_AUDIT_EVENTS)
+    };
+    const compressed = zlib.deflateRawSync(Buffer.from(JSON.stringify(payload), "utf8"));
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    return `${VAULT_TOKEN_PREFIX}.${iv.toString("base64url")}.${authTag.toString("base64url")}.${encrypted.toString("base64url")}`;
+  } catch {
+    return null;
+  }
+}
+function hydrateRegistryFromVaultToken(vaultToken, nowMs = Date.now()) {
+  ensureTrialStoreLoaded();
+  if (!vaultToken || typeof vaultToken !== "string") {
+    return { hydratedTrials: 0, hydratedEvents: 0 };
+  }
+  const parts = vaultToken.trim().split(".");
+  if (parts.length !== 4 || parts[0] !== VAULT_TOKEN_PREFIX || !parts[1] || !parts[2] || !parts[3]) {
+    return { hydratedTrials: 0, hydratedEvents: 0 };
+  }
+  try {
+    const key = deriveRegistryVaultKey();
+    const iv = Buffer.from(parts[1], "base64url");
+    const authTag = Buffer.from(parts[2], "base64url");
+    const ciphertext = Buffer.from(parts[3], "base64url");
+    if (iv.length !== 12 || authTag.length !== 16) {
+      return { hydratedTrials: 0, hydratedEvents: 0 };
+    }
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(authTag);
+    const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const rawJson = zlib.inflateRawSync(compressed).toString("utf8");
+    const parsed = JSON.parse(rawJson);
+    let hydratedTrials = 0;
+    let hydratedEvents = 0;
+    if (Array.isArray(parsed.trials)) {
+      for (const rawRec of parsed.trials) {
+        if (!rawRec || typeof rawRec.trialId !== "string" || typeof rawRec.pinLookupHash !== "string") {
+          continue;
+        }
+        if (wipedLookupHashesInProcess.has(rawRec.pinLookupHash)) {
+          continue;
+        }
+        const incoming = ensureBackfilledRecordHistory(rawRec);
+        const existing = trialsById.get(incoming.trialId);
+        if (!existing) {
+          trialsById.set(incoming.trialId, incoming);
+          if (!incoming.pinLookupHash.startsWith("imported:") && !incoming.pinLookupHash.startsWith("rehydrated:") && incoming.pinScryptHash) {
+            trialIdByLookupHash.set(incoming.pinLookupHash, incoming.trialId);
+          }
+          hydratedTrials += 1;
+        } else {
+          let mutated = false;
+          if (existing.pinLookupHash.startsWith("rehydrated:") && !incoming.pinLookupHash.startsWith("rehydrated:") && incoming.pinSalt && incoming.pinScryptHash) {
+            existing.pinLookupHash = incoming.pinLookupHash;
+            existing.pinSalt = incoming.pinSalt;
+            existing.pinScryptHash = incoming.pinScryptHash;
+            trialIdByLookupHash.set(incoming.pinLookupHash, existing.trialId);
+            mutated = true;
+          }
+          if (incoming.revokedAtMs !== null && existing.revokedAtMs === null) {
+            existing.revokedAtMs = incoming.revokedAtMs;
+            existing.revokeReason = incoming.revokeReason;
+            mutated = true;
+          }
+          if (incoming.activatedAtMs !== null && existing.activatedAtMs === null) {
+            existing.activatedAtMs = incoming.activatedAtMs;
+            existing.expiresAtMs = incoming.expiresAtMs;
+            existing.boundDeviceId = incoming.boundDeviceId;
+            existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.lastSeenAtMs = incoming.lastSeenAtMs;
+            existing.totalActivations = incoming.totalActivations;
+            existing.deviceHistory = incoming.deviceHistory;
+            mutated = true;
+          } else if ((incoming.lastSeenAtMs ?? 0) > (existing.lastSeenAtMs ?? 0)) {
+            existing.boundDeviceId = incoming.boundDeviceId;
+            existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.lastSeenAtMs = incoming.lastSeenAtMs;
+            existing.revokedAtMs = incoming.revokedAtMs;
+            existing.revokeReason = incoming.revokeReason;
+            existing.totalActivations = Math.max(
+              existing.totalActivations ?? 0,
+              incoming.totalActivations ?? 0
+            );
+            mutated = true;
+          }
+          if (mutated) {
+            trialsById.set(existing.trialId, ensureBackfilledRecordHistory(existing));
+            hydratedTrials += 1;
+          }
+        }
+      }
+    }
+    if (Array.isArray(parsed.auditLog)) {
+      const existingIds = new Set(auditEvents.map((e) => e.eventId));
+      for (const evt of parsed.auditLog) {
+        if (evt && typeof evt.eventId === "string" && !existingIds.has(evt.eventId)) {
+          existingIds.add(evt.eventId);
+          auditEvents.push(evt);
+          hydratedEvents += 1;
+        }
+      }
+      if (hydratedEvents > 0) {
+        auditEvents.sort((a, b) => b.timestampMs - a.timestampMs);
+        if (auditEvents.length > MAX_AUDIT_LOG_EVENTS) {
+          auditEvents.length = MAX_AUDIT_LOG_EVENTS;
+        }
+      }
+    }
+    if (hydratedTrials > 0 || hydratedEvents > 0) {
+      persistTrialStoreToDisk(nowMs);
+    }
+    return { hydratedTrials, hydratedEvents };
+  } catch {
+    return { hydratedTrials: 0, hydratedEvents: 0 };
+  }
+}
 
 // src/server/services/firebaseAuthMiddleware.ts
 var FIREBASE_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
@@ -3836,6 +4174,10 @@ async function requireAuthOrTrialSession(req, res, next) {
   }
   const token = authHeader.slice("Bearer ".length).trim();
   const deviceIdHeader = typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
+  const vaultHeader = typeof req.headers["x-vecl-trial-vault"] === "string" ? req.headers["x-vecl-trial-vault"].trim() : "";
+  if (vaultHeader) {
+    hydrateRegistryFromVaultToken(vaultHeader);
+  }
   const verified = await verifyAnyAccessBearerToken(token, deviceIdHeader);
   if (!verified.valid || !verified.authUser) {
     res.status(verified.statusCode || 401).json({
@@ -24314,6 +24656,7 @@ function createAutoelectricApiApp() {
     });
   };
   const TRIAL_SESSION_COOKIE_NAME = "vecl_trial_session";
+  const TRIAL_VAULT_COOKIE_NAME = "vecl_trial_registry_vault";
   const readCookieValue = (req, name) => {
     const rawCookie = req.headers.cookie;
     if (!rawCookie || typeof rawCookie !== "string") return void 0;
@@ -24331,6 +24674,16 @@ function createAutoelectricApiApp() {
       }
     }
     return void 0;
+  };
+  const hydrateTrialRegistryFromRequest = (req) => {
+    const headerVault = typeof req.headers["x-vecl-trial-vault"] === "string" ? req.headers["x-vecl-trial-vault"].trim() : void 0;
+    const cookieVault = readCookieValue(req, TRIAL_VAULT_COOKIE_NAME);
+    if (headerVault) {
+      hydrateRegistryFromVaultToken(headerVault);
+    }
+    if (cookieVault && cookieVault !== headerVault) {
+      hydrateRegistryFromVaultToken(cookieVault);
+    }
   };
   const isHttpsRequest = (req) => {
     if (req.secure) return true;
@@ -24364,6 +24717,7 @@ function createAutoelectricApiApp() {
         code: "TRIAL_STATUS_RATE_LIMITED"
       });
     }
+    hydrateTrialRegistryFromRequest(req);
     const deviceId = typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
     const authHeader = req.headers.authorization;
     const headerBearer = typeof authHeader === "string" && authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : void 0;
@@ -24379,6 +24733,7 @@ function createAutoelectricApiApp() {
         hasAccess: false,
         trial: null,
         trialToken: null,
+        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: Date.now()
       });
     }
@@ -24394,15 +24749,21 @@ function createAutoelectricApiApp() {
         hasAccess: false,
         trial: safeAccessState === "UNLICENSED" ? null : status.trial,
         trialToken: null,
+        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: status.serverNowMs
       });
     }
+    if (status.trialToken) {
+      setTrialSessionCookie(req, res, status.trialToken, status.trial?.expiresAtMs ?? null);
+    }
     return res.json({
       status: "SUCCESS",
-      ...status
+      ...status,
+      registryVaultToken: exportEncryptedRegistryVault()
     });
   });
   app2.post("/api/autoelectric/trial/redeem", smallJsonParser, async (req, res) => {
+    hydrateTrialRegistryFromRequest(req);
     const { pin, deviceId, deviceLabel } = req.body || {};
     const resolvedDeviceId = typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
     const ipRate = checkTrialRedeemRateLimit(
@@ -24451,6 +24812,7 @@ function createAutoelectricApiApp() {
         newlyActivated: result.newlyActivated,
         trial: result.record,
         trialToken: result.trialToken,
+        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: result.serverNowMs
       });
     } catch (err) {
@@ -24490,6 +24852,73 @@ function createAutoelectricApiApp() {
         }
       };
       const mapped = map[code] || { http: 400, message: "Unable to activate trial PIN." };
+      return res.status(mapped.http).json({ error: mapped.message, code });
+    }
+  });
+  app2.post("/api/autoelectric/trial/register", smallJsonParser, async (req, res) => {
+    hydrateTrialRegistryFromRequest(req);
+    const { technicianName, bayLabel, deviceId, durationHours } = req.body || {};
+    if (durationHours !== void 0 && durationHours !== null && durationHours !== 4) {
+      return res.status(403).json({
+        error: "Self-service trial registration is strictly limited to 4 hours. Extended durations require Master Admin issuance.",
+        code: "DURATION_NOT_PERMITTED"
+      });
+    }
+    const resolvedDeviceId = typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
+    const ipRate = checkSelfServiceRegisterRateLimit(
+      `trial-register-ip:${req.ip || req.socket.remoteAddress || "unknown"}`
+    );
+    if (!ipRate.allowed) {
+      res.setHeader("Retry-After", String(ipRate.retryAfterSec || 60));
+      return res.status(429).json({
+        error: `Too many trial registration attempts. Please wait ${ipRate.retryAfterSec}s before trying again.`,
+        code: "TRIAL_RATE_LIMITED"
+      });
+    }
+    if (resolvedDeviceId) {
+      const deviceRate = checkSelfServiceRegisterRateLimit(
+        `trial-register-dev:${resolvedDeviceId.slice(0, 80)}`
+      );
+      if (!deviceRate.allowed) {
+        res.setHeader("Retry-After", String(deviceRate.retryAfterSec || 60));
+        return res.status(429).json({
+          error: `Too many trial registration attempts for this device. Please wait ${deviceRate.retryAfterSec}s before trying again.`,
+          code: "TRIAL_RATE_LIMITED"
+        });
+      }
+    }
+    try {
+      const result = await registerSelfServiceTrialPin({
+        technicianName: typeof technicianName === "string" ? technicianName : "",
+        bayLabel: typeof bayLabel === "string" ? bayLabel : void 0,
+        deviceId: resolvedDeviceId
+      });
+      setTrialSessionCookie(req, res, result.trialToken, result.record.expiresAtMs);
+      return res.status(201).json({
+        status: "SUCCESS",
+        trial: result.record,
+        trialToken: result.trialToken,
+        plainPin: result.plainPin,
+        formattedPin: result.formattedPin,
+        registryVaultToken: exportEncryptedRegistryVault(),
+        serverNowMs: result.serverNowMs
+      });
+    } catch (err) {
+      const code = err instanceof Error ? err.message : "TRIAL_REGISTRATION_FAILED";
+      const map = {
+        DEVICE_ID_REQUIRED: {
+          http: 400,
+          message: "Workstation device identifier is required for single-device trial binding."
+        },
+        REDEMPTION_IN_PROGRESS: {
+          http: 409,
+          message: "Trial registration is currently in progress. Please wait a moment."
+        }
+      };
+      const mapped = map[code] || {
+        http: 400,
+        message: err instanceof Error ? err.message : "Unable to complete trial registration."
+      };
       return res.status(mapped.http).json({ error: mapped.message, code });
     }
   });
@@ -24681,22 +25110,46 @@ function createAutoelectricApiApp() {
     if (req.isPinAdmin) return "Master Admin";
     return "Admin";
   };
-  app2.get("/api/autoelectric/trial/admin/list", requirePinOrFirebaseAdmin, (_req, res) => {
+  app2.get("/api/autoelectric/trial/admin/list", requirePinOrFirebaseAdmin, (req, res) => {
+    hydrateTrialRegistryFromRequest(req);
     const snapshot = getAdminTrialAuditSnapshot();
     return res.json({
       status: "SUCCESS",
       trials: snapshot.trials,
       auditLog: snapshot.auditLog,
       summary: snapshot.summary,
+      registryVaultToken: exportEncryptedRegistryVault(),
       serverNowMs: snapshot.serverNowMs
     });
   });
+  app2.post(
+    "/api/autoelectric/trial/admin/sync-vault",
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      hydrateTrialRegistryFromRequest(req);
+      const { registryVaultToken } = req.body || {};
+      if (typeof registryVaultToken === "string" && registryVaultToken.trim()) {
+        hydrateRegistryFromVaultToken(registryVaultToken.trim());
+      }
+      const snapshot = getAdminTrialAuditSnapshot();
+      return res.json({
+        status: "SUCCESS",
+        trials: snapshot.trials,
+        auditLog: snapshot.auditLog,
+        summary: snapshot.summary,
+        registryVaultToken: exportEncryptedRegistryVault(),
+        serverNowMs: snapshot.serverNowMs
+      });
+    }
+  );
   app2.post(
     "/api/autoelectric/trial/admin/generate",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
     (req, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { durationHours, unusedExpiryHours, notes } = req.body || {};
         const created = createTrialPinRecord({
           durationHours: Number(durationHours),
@@ -24708,7 +25161,8 @@ function createAutoelectricApiApp() {
           status: "SUCCESS",
           plainPin: created.plainPin,
           formattedPin: created.formattedPin,
-          trial: created.record
+          trial: created.record,
+          registryVaultToken: exportEncryptedRegistryVault()
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to generate trial PIN.";
@@ -24722,6 +25176,7 @@ function createAutoelectricApiApp() {
     smallJsonParser,
     (req, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { trialId, revoked, reason } = req.body || {};
         if (!trialId || typeof trialId !== "string") {
           return res.status(400).json({ error: "Missing trialId", code: "INVALID_REQUEST" });
@@ -24734,7 +25189,8 @@ function createAutoelectricApiApp() {
         });
         return res.json({
           status: "SUCCESS",
-          trial: updated
+          trial: updated,
+          registryVaultToken: exportEncryptedRegistryVault()
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to update trial status.";
@@ -24748,6 +25204,7 @@ function createAutoelectricApiApp() {
     smallJsonParser,
     (req, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { trialId } = req.body || {};
         if (!trialId || typeof trialId !== "string") {
           return res.status(400).json({ error: "Missing trialId", code: "INVALID_REQUEST" });
@@ -24755,7 +25212,8 @@ function createAutoelectricApiApp() {
         const updated = resetTrialPinDevice(trialId, Date.now(), resolveAdminActor(req));
         return res.json({
           status: "SUCCESS",
-          trial: updated
+          trial: updated,
+          registryVaultToken: exportEncryptedRegistryVault()
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to reset device binding.";
@@ -24769,6 +25227,7 @@ function createAutoelectricApiApp() {
     csvImportJsonParser,
     (req, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { csvContent, filename } = req.body || {};
         if (typeof csvContent !== "string" || !csvContent.trim()) {
           return res.status(400).json({
@@ -24791,6 +25250,7 @@ function createAutoelectricApiApp() {
           trials: result.snapshot.trials,
           auditLog: result.snapshot.auditLog,
           summary: result.snapshot.summary,
+          registryVaultToken: exportEncryptedRegistryVault(),
           serverNowMs: result.snapshot.serverNowMs
         });
       } catch (err) {

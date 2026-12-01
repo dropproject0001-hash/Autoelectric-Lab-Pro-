@@ -8,6 +8,16 @@ import {
   getOrCreateWorkstationDeviceId,
 } from './licenseClientService';
 import { firebaseAuth } from '../lib/firebase';
+import {
+  fetchRegistryVaultFromFirestore,
+  getCachedRegistryVaultToken,
+  loadPersistedAdminSessionToken,
+  loadPersistedRegistryVaultToken,
+  loadPersistedTrialSessionToken,
+  savePersistedAdminSessionToken,
+  savePersistedRegistryVaultToken,
+  savePersistedTrialSessionToken,
+} from './trialFirestoreSyncService';
 
 export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
@@ -110,6 +120,7 @@ export interface TrialDeviceStatusResponse {
   hasAccess: boolean;
   trial: ClientTrialPinRecord | null;
   trialToken: string | null;
+  registryVaultToken?: string | null;
   serverNowMs: number;
 }
 
@@ -159,6 +170,7 @@ function notifyAdminSessionChanged(unlocked: boolean): void {
 export function notifyTrialLockedFromServer(code: string, message: string): void {
   if (code === 'TRIAL_EXPIRED' || code === 'TRIAL_REVOKED') {
     inMemoryTrialToken = null;
+    void savePersistedTrialSessionToken(null);
   }
   for (const listener of trialLockListeners) {
     try {
@@ -174,7 +186,9 @@ export function getActiveTrialToken(): string | null {
 }
 
 export function setActiveTrialToken(token: string | null): void {
-  inMemoryTrialToken = token && token.trim() ? token.trim() : null;
+  const next = token && token.trim() ? token.trim() : null;
+  inMemoryTrialToken = next;
+  void savePersistedTrialSessionToken(next);
 }
 
 export function getAdminPinToken(): string | null {
@@ -185,14 +199,27 @@ export function setAdminPinToken(token: string | null): void {
   const prev = inMemoryAdminToken;
   const next = token && token.trim() ? token.trim() : null;
   inMemoryAdminToken = next;
+  void savePersistedAdminSessionToken(next);
   if (Boolean(prev) !== Boolean(next)) {
     notifyAdminSessionChanged(Boolean(next));
   }
 }
 
 export async function getClientBearerToken(forceRefresh = false): Promise<string | null> {
+  if (!inMemoryTrialToken) {
+    const restoredTrial = await loadPersistedTrialSessionToken();
+    if (restoredTrial) {
+      inMemoryTrialToken = restoredTrial;
+    }
+  }
   if (inMemoryTrialToken) {
     return inMemoryTrialToken;
+  }
+  if (!inMemoryAdminToken) {
+    const restoredAdmin = await loadPersistedAdminSessionToken();
+    if (restoredAdmin) {
+      inMemoryAdminToken = restoredAdmin;
+    }
   }
   if (inMemoryAdminToken) {
     return inMemoryAdminToken;
@@ -212,9 +239,11 @@ export async function buildUnifiedApiHeaders(
   forceRefresh = false
 ): Promise<Record<string, string>> {
   const bearer = await getClientBearerToken(forceRefresh);
+  const vaultToken = getCachedRegistryVaultToken() || (await loadPersistedRegistryVaultToken());
   return {
     'X-VECL-Device-Id': getOrCreateWorkstationDeviceId(),
     ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+    ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
     ...extra,
   };
 }
@@ -233,10 +262,25 @@ export function inspectAndHandleTrialErrorPayload(
 
 export async function fetchTrialDeviceStatus(): Promise<TrialDeviceStatusResponse> {
   const deviceId = getOrCreateWorkstationDeviceId();
+  if (!inMemoryTrialToken) {
+    const persistedTrialToken = await loadPersistedTrialSessionToken();
+    if (persistedTrialToken) {
+      inMemoryTrialToken = persistedTrialToken;
+    }
+  }
+  if (!inMemoryAdminToken) {
+    const persistedAdminToken = await loadPersistedAdminSessionToken();
+    if (persistedAdminToken) {
+      setAdminPinToken(persistedAdminToken);
+    }
+  }
+  const vaultToken = await loadPersistedRegistryVaultToken();
+
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-VECL-Device-Id': deviceId,
     ...(inMemoryTrialToken ? { Authorization: `Bearer ${inMemoryTrialToken}` } : {}),
+    ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
   };
 
   const res = await fetch('/api/autoelectric/trial/status', {
@@ -251,9 +295,20 @@ export async function fetchTrialDeviceStatus(): Promise<TrialDeviceStatusRespons
     throw new Error(data.error || `Unable to check trial status (${res.status})`);
   }
 
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(
+      data.registryVaultToken,
+      data.trial ? [data.trial] : undefined
+    );
+  }
+
   if (data.hasAccess && data.trialToken) {
     setActiveTrialToken(data.trialToken);
-  } else {
+  } else if (
+    data.accessState === 'TRIAL_EXPIRED' ||
+    data.accessState === 'TRIAL_REVOKED' ||
+    data.accessState === 'UNLICENSED'
+  ) {
     setActiveTrialToken(null);
   }
 
@@ -270,12 +325,14 @@ export async function redeemTrialPinClient(
   serverNowMs: number;
 }> {
   const deviceId = getOrCreateWorkstationDeviceId();
+  const vaultToken = await loadPersistedRegistryVaultToken();
   const res = await fetch('/api/autoelectric/trial/redeem', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-VECL-Device-Id': deviceId,
+      ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
     },
     body: JSON.stringify({
       pin: rawPin.trim(),
@@ -289,6 +346,7 @@ export async function redeemTrialPinClient(
     newlyActivated?: boolean;
     trial?: ClientTrialPinRecord;
     trialToken?: string;
+    registryVaultToken?: string | null;
     serverNowMs?: number;
   };
 
@@ -297,10 +355,68 @@ export async function redeemTrialPinClient(
   }
 
   setActiveTrialToken(data.trialToken);
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
+  }
   return {
     newlyActivated: Boolean(data.newlyActivated),
     trial: data.trial,
     trialToken: data.trialToken,
+    serverNowMs: typeof data.serverNowMs === 'number' ? data.serverNowMs : Date.now(),
+  };
+}
+
+export async function registerSelfServiceTrialClient(params: {
+  technicianName: string;
+  bayLabel?: string;
+}): Promise<{
+  trial: ClientTrialPinRecord;
+  trialToken: string;
+  plainPin: string;
+  formattedPin: string;
+  serverNowMs: number;
+}> {
+  const deviceId = getOrCreateWorkstationDeviceId();
+  const vaultToken = await loadPersistedRegistryVaultToken();
+  const res = await fetch('/api/autoelectric/trial/register', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-VECL-Device-Id': deviceId,
+      ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
+    },
+    body: JSON.stringify({
+      technicianName: (params.technicianName || '').trim(),
+      bayLabel: (params.bayLabel || getDefaultWorkstationLabel()).trim(),
+      deviceId,
+    }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    trial?: ClientTrialPinRecord;
+    trialToken?: string;
+    plainPin?: string;
+    formattedPin?: string;
+    registryVaultToken?: string | null;
+    serverNowMs?: number;
+  };
+
+  if (!res.ok || !data.trial || !data.trialToken) {
+    throw new Error(data.error || `Self-service trial registration failed (${res.status}).`);
+  }
+
+  setActiveTrialToken(data.trialToken);
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
+  }
+
+  return {
+    trial: data.trial,
+    trialToken: data.trialToken,
+    plainPin: data.plainPin || '',
+    formattedPin: data.formattedPin || '',
     serverNowMs: typeof data.serverNowMs === 'number' ? data.serverNowMs : Date.now(),
   };
 }
@@ -426,10 +542,20 @@ export async function logoutAdminSessionClient(): Promise<void> {
 }
 
 async function buildAdminAuthHeaders(): Promise<Record<string, string>> {
+  if (!inMemoryAdminToken) {
+    const persisted = await loadPersistedAdminSessionToken();
+    if (persisted) {
+      inMemoryAdminToken = persisted;
+    }
+  }
   if (inMemoryAdminToken) {
+    const cloudVault = await fetchRegistryVaultFromFirestore();
+    const localVault = await loadPersistedRegistryVaultToken();
+    const vaultToken = cloudVault || localVault;
     return {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${inMemoryAdminToken}`,
+      ...(vaultToken ? { 'X-VECL-Trial-Vault': vaultToken } : {}),
     };
   }
   throw new Error('Unlock Administrator Console with the Master Admin PIN first.');
@@ -450,6 +576,7 @@ export async function fetchAdminTrialPinsList(): Promise<{
     trials?: ClientTrialPinRecord[];
     auditLog?: ClientTrialAuditEvent[];
     summary?: AdminTrialAuditSummary;
+    registryVaultToken?: string | null;
     serverNowMs?: number;
     error?: string;
   };
@@ -461,6 +588,9 @@ export async function fetchAdminTrialPinsList(): Promise<{
   }
   const trials = Array.isArray(data.trials) ? data.trials : [];
   const auditLog = Array.isArray(data.auditLog) ? data.auditLog : [];
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, trials);
+  }
   const summary: AdminTrialAuditSummary = data.summary ?? {
     totalPins: trials.length,
     activePins: trials.filter((t) => t.status === 'ACTIVE').length,
@@ -504,6 +634,7 @@ export async function generateAdminTrialPinClient(params: {
     plainPin?: string;
     formattedPin?: string;
     trial?: ClientTrialPinRecord;
+    registryVaultToken?: string | null;
     error?: string;
   };
   if (!res.ok || !data.plainPin || !data.formattedPin || !data.trial) {
@@ -511,6 +642,9 @@ export async function generateAdminTrialPinClient(params: {
       setAdminPinToken(null);
     }
     throw new Error(data.error || `Failed to generate trial PIN (${res.status}).`);
+  }
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
   }
   return {
     plainPin: data.plainPin,
@@ -532,6 +666,7 @@ export async function revokeAdminTrialPinClient(
   });
   const data = (await res.json().catch(() => ({}))) as {
     trial?: ClientTrialPinRecord;
+    registryVaultToken?: string | null;
     error?: string;
   };
   if (!res.ok || !data.trial) {
@@ -539,6 +674,9 @@ export async function revokeAdminTrialPinClient(
       setAdminPinToken(null);
     }
     throw new Error(data.error || `Failed to update trial PIN status (${res.status}).`);
+  }
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
   }
   return data.trial;
 }
@@ -552,6 +690,7 @@ export async function resetAdminTrialDeviceClient(trialId: string): Promise<Clie
   });
   const data = (await res.json().catch(() => ({}))) as {
     trial?: ClientTrialPinRecord;
+    registryVaultToken?: string | null;
     error?: string;
   };
   if (!res.ok || !data.trial) {
@@ -559,6 +698,9 @@ export async function resetAdminTrialDeviceClient(trialId: string): Promise<Clie
       setAdminPinToken(null);
     }
     throw new Error(data.error || `Failed to reset device binding (${res.status}).`);
+  }
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial]);
   }
   return data.trial;
 }
@@ -586,6 +728,7 @@ export async function importAdminTrialAuditCsv(
     body: JSON.stringify({ csvContent, filename }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<ImportTrialAuditCsvResult> & {
+    registryVaultToken?: string | null;
     error?: string;
   };
   if (!res.ok) {
@@ -594,13 +737,17 @@ export async function importAdminTrialAuditCsv(
     }
     throw new Error(data.error || `Failed to import audit CSV (${res.status}).`);
   }
+  const trials = Array.isArray(data.trials) ? data.trials : [];
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, trials);
+  }
   return {
     importedEvents: Number(data.importedEvents ?? 0),
     skippedDuplicateEvents: Number(data.skippedDuplicateEvents ?? 0),
     importedTrials: Number(data.importedTrials ?? 0),
     skippedExistingTrials: Number(data.skippedExistingTrials ?? 0),
     skippedInvalidRows: Number(data.skippedInvalidRows ?? 0),
-    trials: Array.isArray(data.trials) ? data.trials : [],
+    trials,
     auditLog: Array.isArray(data.auditLog) ? data.auditLog : [],
     summary: data.summary ?? {
       totalPins: 0,
@@ -615,3 +762,4 @@ export async function importAdminTrialAuditCsv(
     serverNowMs: typeof data.serverNowMs === 'number' ? data.serverNowMs : Date.now(),
   };
 }
+

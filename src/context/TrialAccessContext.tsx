@@ -20,6 +20,7 @@ import {
   getAdminPinToken,
   PublicTrialDeviceUsage,
   redeemTrialPinClient,
+  registerSelfServiceTrialClient,
   setActiveTrialToken,
   setAdminPinToken,
   subscribeAdminSessionChanges,
@@ -70,6 +71,14 @@ interface TrialAccessContextValue {
     newlyActivated: boolean;
     trial: ClientTrialPinRecord;
   }>;
+  registerSelfServiceTrial: (params: {
+    technicianName: string;
+    bayLabel?: string;
+  }) => Promise<{
+    trial: ClientTrialPinRecord;
+    plainPin: string;
+    formattedPin: string;
+  }>;
   refreshAccessStatus: () => Promise<void>;
   markAdminSessionActive: (active: boolean) => void;
   enterBenchAsAdmin: () => void;
@@ -106,6 +115,9 @@ const TrialAccessContext = createContext<TrialAccessContextValue>({
   closeAccessModal: () => {},
   clearLockNotice: () => {},
   redeemTrialPin: async () => {
+    throw new Error('TrialAccessProvider not mounted');
+  },
+  registerSelfServiceTrial: async () => {
     throw new Error('TrialAccessProvider not mounted');
   },
   refreshAccessStatus: async () => {},
@@ -305,6 +317,26 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [computeRemaining]
   );
 
+  const registerSelfServiceTrial = useCallback(
+    async (params: { technicianName: string; bayLabel?: string }) => {
+      const res = await registerSelfServiceTrialClient(params);
+      const skew = res.serverNowMs - Date.now();
+      setServerSkewMs(skew);
+      setTrialRecord(res.trial);
+      setExpiresAtMs(res.trial.expiresAtMs);
+      setRemainingSeconds(computeRemaining(res.trial.expiresAtMs, skew));
+      setAccessMode('TRIAL_ACTIVE');
+      setIsManuallyLocked(false);
+      setLockNotice(null);
+      return {
+        trial: res.trial,
+        plainPin: res.plainPin,
+        formattedPin: res.formattedPin,
+      };
+    },
+    [computeRemaining]
+  );
+
   const refreshAdminAuditData = useCallback(async () => {
     setAdminAuditLoading(true);
     setAdminAuditError(null);
@@ -434,6 +466,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
       closeAccessModal,
       clearLockNotice,
       redeemTrialPin,
+      registerSelfServiceTrial,
       refreshAccessStatus,
       markAdminSessionActive,
       enterBenchAsAdmin,
@@ -469,6 +502,7 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
       closeAccessModal,
       clearLockNotice,
       redeemTrialPin,
+      registerSelfServiceTrial,
       refreshAccessStatus,
       markAdminSessionActive,
       enterBenchAsAdmin,

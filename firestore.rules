@@ -602,6 +602,65 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidTrialRegistryVaultDoc(data, userId, vaultId) {
+      return vaultId == 'primary' &&
+        data.keys().hasAll([
+          'id', 'ownerId', 'encryptedVaultToken', 'trialCount',
+          'activeCount', 'schemaVersion', 'vaultUpdatedAtMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'encryptedVaultToken', 'trialCount',
+          'activeCount', 'schemaVersion', 'vaultUpdatedAtMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == vaultId &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.encryptedVaultToken is string &&
+        data.encryptedVaultToken.size() >= 16 &&
+        data.encryptedVaultToken.size() <= 240000 &&
+        data.trialCount is int && data.trialCount >= 0 && data.trialCount <= 500 &&
+        data.activeCount is int && data.activeCount >= 0 && data.activeCount <= 500 &&
+        data.schemaVersion == 2 &&
+        data.vaultUpdatedAtMs is number && data.vaultUpdatedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrialPinRegistryDoc(data, userId, trialId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'maskedPin', 'durationHours', 'status',
+          'unusedExpiryHours', 'trialCreatedAtMs', 'unusedExpiresAtMs',
+          'notes', 'totalDevicesUsed', 'totalActivations',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'maskedPin', 'durationHours', 'status',
+          'unusedExpiryHours', 'trialCreatedAtMs', 'unusedExpiresAtMs',
+          'activatedAtMs', 'expiresAtMs', 'revokedAtMs', 'revokeReason',
+          'boundDeviceLabel', 'notes', 'totalDevicesUsed', 'totalActivations',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == trialId &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.maskedPin is string && data.maskedPin.size() >= 4 && data.maskedPin.size() <= 32 &&
+        data.durationHours in [3, 4, 5, 6, 720, 2160, 4320, 8760] &&
+        data.status in ['UNUSED', 'ACTIVE', 'EXPIRED', 'REVOKED'] &&
+        data.unusedExpiryHours is int && data.unusedExpiryHours >= 1 && data.unusedExpiryHours <= 8760 &&
+        data.trialCreatedAtMs is number && data.trialCreatedAtMs >= 0 &&
+        data.unusedExpiresAtMs is number && data.unusedExpiresAtMs >= 0 &&
+        (!('activatedAtMs' in data) || data.activatedAtMs == null || (data.activatedAtMs is number && data.activatedAtMs >= 0)) &&
+        (!('expiresAtMs' in data) || data.expiresAtMs == null || (data.expiresAtMs is number && data.expiresAtMs >= 0)) &&
+        (!('revokedAtMs' in data) || data.revokedAtMs == null || (data.revokedAtMs is number && data.revokedAtMs >= 0)) &&
+        (!('revokeReason' in data) || data.revokeReason == null || (data.revokeReason is string && data.revokeReason.size() <= 200)) &&
+        (!('boundDeviceLabel' in data) || data.boundDeviceLabel == null || (data.boundDeviceLabel is string && data.boundDeviceLabel.size() <= 120)) &&
+        data.notes is string && data.notes.size() <= 200 &&
+        data.totalDevicesUsed is int && data.totalDevicesUsed >= 0 && data.totalDevicesUsed <= 100 &&
+        data.totalActivations is int && data.totalActivations >= 0 && data.totalActivations <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Users private profile (PII isolated strictly to verified owner)
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerified() && isOwner(userId);
@@ -1025,6 +1084,59 @@ service cloud.firestore {
             isVerified() && isOwner(userId) && ownsFaultSequenceExisting(userId, sequenceId);
         }
       }
+
+      // Encrypted Trial PIN Registry Vault Snapshots (Serverless Cold-Start Rehydration)
+      match /trialRegistryVaults/{vaultId} {
+        allow get: if isValidId(userId) && isValidId(vaultId) && vaultId == 'primary' && isVerified() && isOwner(userId);
+        allow list: if isVerified() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(vaultId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidTrialRegistryVaultDoc(incoming(), userId, vaultId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(vaultId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidTrialRegistryVaultDoc(incoming(), userId, vaultId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'encryptedVaultToken', 'trialCount', 'activeCount',
+            'schemaVersion', 'vaultUpdatedAtMs', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(vaultId) && vaultId == 'primary' && isVerified() && isOwner(userId);
+      }
+
+      // Sanitized Trial PIN Registry Metadata Synced to Cloud Firestore
+      match /trialPinRegistry/{trialId} {
+        allow get: if isValidId(userId) && isValidId(trialId) && isVerified() && isOwner(userId);
+        allow list: if isVerified() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(trialId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidTrialPinRegistryDoc(incoming(), userId, trialId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(trialId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidTrialPinRegistryDoc(incoming(), userId, trialId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'maskedPin', 'durationHours', 'status', 'unusedExpiryHours',
+            'trialCreatedAtMs', 'unusedExpiresAtMs', 'activatedAtMs',
+            'expiresAtMs', 'revokedAtMs', 'revokeReason', 'boundDeviceLabel',
+            'notes', 'totalDevicesUsed', 'totalActivations', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(trialId) && isVerified() && isOwner(userId);
+      }
     }
   }
 }
+

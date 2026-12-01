@@ -90,14 +90,18 @@ import {
 import {
   changeClaimedAdminPin,
   checkAdminPinRateLimit,
+  checkSelfServiceRegisterRateLimit,
   checkTrialRedeemGlobalRateLimit,
   checkTrialRedeemRateLimit,
   createTrialPinRecord,
+  exportEncryptedRegistryVault,
   getAdminPinConfigStatus,
   getAdminTrialAuditSnapshot,
   getTrialStatusForDevice,
+  hydrateRegistryFromVaultToken,
   importHistoricalAuditCsv,
   redeemTrialPin,
+  registerSelfServiceTrialPin,
   resetTrialPinDevice,
   revokeAdminSessionToken,
   revokeAllAdminSessionTokens,
@@ -622,6 +626,7 @@ export function createAutoelectricApiApp(): express.Express {
   };
 
   const TRIAL_SESSION_COOKIE_NAME = 'vecl_trial_session';
+  const TRIAL_VAULT_COOKIE_NAME = 'vecl_trial_registry_vault';
 
   const readCookieValue = (req: express.Request, name: string): string | undefined => {
     const rawCookie = req.headers.cookie;
@@ -640,6 +645,20 @@ export function createAutoelectricApiApp(): express.Express {
       }
     }
     return undefined;
+  };
+
+  const hydrateTrialRegistryFromRequest = (req: express.Request): void => {
+    const headerVault =
+      typeof req.headers['x-vecl-trial-vault'] === 'string'
+        ? req.headers['x-vecl-trial-vault'].trim()
+        : undefined;
+    const cookieVault = readCookieValue(req, TRIAL_VAULT_COOKIE_NAME);
+    if (headerVault) {
+      hydrateRegistryFromVaultToken(headerVault);
+    }
+    if (cookieVault && cookieVault !== headerVault) {
+      hydrateRegistryFromVaultToken(cookieVault);
+    }
   };
 
   const isHttpsRequest = (req: express.Request): boolean => {
@@ -686,6 +705,8 @@ export function createAutoelectricApiApp(): express.Express {
       });
     }
 
+    hydrateTrialRegistryFromRequest(req);
+
     // Read deviceId strictly from request header (never query string) to avoid URL/log leakage
     const deviceId =
       typeof req.headers['x-vecl-device-id'] === 'string'
@@ -709,6 +730,7 @@ export function createAutoelectricApiApp(): express.Express {
         hasAccess: false,
         trial: null,
         trialToken: null,
+        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: Date.now(),
       });
     }
@@ -729,17 +751,24 @@ export function createAutoelectricApiApp(): express.Express {
         hasAccess: false,
         trial: safeAccessState === 'UNLICENSED' ? null : status.trial,
         trialToken: null,
+        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: status.serverNowMs,
       });
+    }
+
+    if (status.trialToken) {
+      setTrialSessionCookie(req, res, status.trialToken, status.trial?.expiresAtMs ?? null);
     }
 
     return res.json({
       status: 'SUCCESS',
       ...status,
+      registryVaultToken: exportEncryptedRegistryVault(),
     });
   });
 
   app.post('/api/autoelectric/trial/redeem', smallJsonParser, async (req, res) => {
+    hydrateTrialRegistryFromRequest(req);
     const { pin, deviceId, deviceLabel } = req.body || {};
     const resolvedDeviceId =
       typeof deviceId === 'string' && deviceId.trim()
@@ -800,6 +829,7 @@ export function createAutoelectricApiApp(): express.Express {
         newlyActivated: result.newlyActivated,
         trial: result.record,
         trialToken: result.trialToken,
+        registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: result.serverNowMs,
       });
     } catch (err: unknown) {
@@ -841,6 +871,89 @@ export function createAutoelectricApiApp(): express.Express {
         },
       };
       const mapped = map[code] || { http: 400, message: 'Unable to activate trial PIN.' };
+      return res.status(mapped.http).json({ error: mapped.message, code });
+    }
+  });
+
+  app.post('/api/autoelectric/trial/register', smallJsonParser, async (req, res) => {
+    hydrateTrialRegistryFromRequest(req);
+    const { technicianName, bayLabel, deviceId, durationHours } = req.body || {};
+
+    // Reject any unauthorized duration requests from non-admins (enforces strict 4-hour rule)
+    if (durationHours !== undefined && durationHours !== null && durationHours !== 4) {
+      return res.status(403).json({
+        error:
+          'Self-service trial registration is strictly limited to 4 hours. Extended durations require Master Admin issuance.',
+        code: 'DURATION_NOT_PERMITTED',
+      });
+    }
+
+    const resolvedDeviceId =
+      typeof deviceId === 'string' && deviceId.trim()
+        ? deviceId.trim()
+        : typeof req.headers['x-vecl-device-id'] === 'string'
+          ? req.headers['x-vecl-device-id'].trim()
+          : '';
+
+    // Enforce per-IP and per-device rate limiting
+    const ipRate = checkSelfServiceRegisterRateLimit(
+      `trial-register-ip:${req.ip || req.socket.remoteAddress || 'unknown'}`
+    );
+    if (!ipRate.allowed) {
+      res.setHeader('Retry-After', String(ipRate.retryAfterSec || 60));
+      return res.status(429).json({
+        error: `Too many trial registration attempts. Please wait ${ipRate.retryAfterSec}s before trying again.`,
+        code: 'TRIAL_RATE_LIMITED',
+      });
+    }
+
+    if (resolvedDeviceId) {
+      const deviceRate = checkSelfServiceRegisterRateLimit(
+        `trial-register-dev:${resolvedDeviceId.slice(0, 80)}`
+      );
+      if (!deviceRate.allowed) {
+        res.setHeader('Retry-After', String(deviceRate.retryAfterSec || 60));
+        return res.status(429).json({
+          error: `Too many trial registration attempts for this device. Please wait ${deviceRate.retryAfterSec}s before trying again.`,
+          code: 'TRIAL_RATE_LIMITED',
+        });
+      }
+    }
+
+    try {
+      const result = await registerSelfServiceTrialPin({
+        technicianName: typeof technicianName === 'string' ? technicianName : '',
+        bayLabel: typeof bayLabel === 'string' ? bayLabel : undefined,
+        deviceId: resolvedDeviceId,
+      });
+
+      setTrialSessionCookie(req, res, result.trialToken, result.record.expiresAtMs);
+
+      return res.status(201).json({
+        status: 'SUCCESS',
+        trial: result.record,
+        trialToken: result.trialToken,
+        plainPin: result.plainPin,
+        formattedPin: result.formattedPin,
+        registryVaultToken: exportEncryptedRegistryVault(),
+        serverNowMs: result.serverNowMs,
+      });
+    } catch (err: unknown) {
+      const code = err instanceof Error ? err.message : 'TRIAL_REGISTRATION_FAILED';
+      const map: Record<string, { http: number; message: string }> = {
+        DEVICE_ID_REQUIRED: {
+          http: 400,
+          message: 'Workstation device identifier is required for single-device trial binding.',
+        },
+        REDEMPTION_IN_PROGRESS: {
+          http: 409,
+          message: 'Trial registration is currently in progress. Please wait a moment.',
+        },
+      };
+      const mapped = map[code] || {
+        http: 400,
+        message: err instanceof Error ? err.message : 'Unable to complete trial registration.',
+      };
       return res.status(mapped.http).json({ error: mapped.message, code });
     }
   });
@@ -1052,16 +1165,40 @@ export function createAutoelectricApiApp(): express.Express {
     return 'Admin';
   };
 
-  app.get('/api/autoelectric/trial/admin/list', requirePinOrFirebaseAdmin, (_req, res) => {
+  app.get('/api/autoelectric/trial/admin/list', requirePinOrFirebaseAdmin, (req, res) => {
+    hydrateTrialRegistryFromRequest(req);
     const snapshot = getAdminTrialAuditSnapshot();
     return res.json({
       status: 'SUCCESS',
       trials: snapshot.trials,
       auditLog: snapshot.auditLog,
       summary: snapshot.summary,
+      registryVaultToken: exportEncryptedRegistryVault(),
       serverNowMs: snapshot.serverNowMs,
     });
   });
+
+  app.post(
+    '/api/autoelectric/trial/admin/sync-vault',
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      hydrateTrialRegistryFromRequest(req);
+      const { registryVaultToken } = req.body || {};
+      if (typeof registryVaultToken === 'string' && registryVaultToken.trim()) {
+        hydrateRegistryFromVaultToken(registryVaultToken.trim());
+      }
+      const snapshot = getAdminTrialAuditSnapshot();
+      return res.json({
+        status: 'SUCCESS',
+        trials: snapshot.trials,
+        auditLog: snapshot.auditLog,
+        summary: snapshot.summary,
+        registryVaultToken: exportEncryptedRegistryVault(),
+        serverNowMs: snapshot.serverNowMs,
+      });
+    }
+  );
 
   app.post(
     '/api/autoelectric/trial/admin/generate',
@@ -1069,6 +1206,7 @@ export function createAutoelectricApiApp(): express.Express {
     smallJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { durationHours, unusedExpiryHours, notes } = req.body || {};
         const created = createTrialPinRecord({
           durationHours: Number(durationHours),
@@ -1082,6 +1220,7 @@ export function createAutoelectricApiApp(): express.Express {
           plainPin: created.plainPin,
           formattedPin: created.formattedPin,
           trial: created.record,
+          registryVaultToken: exportEncryptedRegistryVault(),
         });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Failed to generate trial PIN.';
@@ -1096,6 +1235,7 @@ export function createAutoelectricApiApp(): express.Express {
     smallJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { trialId, revoked, reason } = req.body || {};
         if (!trialId || typeof trialId !== 'string') {
           return res.status(400).json({ error: 'Missing trialId', code: 'INVALID_REQUEST' });
@@ -1109,6 +1249,7 @@ export function createAutoelectricApiApp(): express.Express {
         return res.json({
           status: 'SUCCESS',
           trial: updated,
+          registryVaultToken: exportEncryptedRegistryVault(),
         });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Failed to update trial status.';
@@ -1123,6 +1264,7 @@ export function createAutoelectricApiApp(): express.Express {
     smallJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { trialId } = req.body || {};
         if (!trialId || typeof trialId !== 'string') {
           return res.status(400).json({ error: 'Missing trialId', code: 'INVALID_REQUEST' });
@@ -1131,6 +1273,7 @@ export function createAutoelectricApiApp(): express.Express {
         return res.json({
           status: 'SUCCESS',
           trial: updated,
+          registryVaultToken: exportEncryptedRegistryVault(),
         });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Failed to reset device binding.';
@@ -1145,6 +1288,7 @@ export function createAutoelectricApiApp(): express.Express {
     csvImportJsonParser,
     (req: AuthenticatedRequest, res) => {
       try {
+        hydrateTrialRegistryFromRequest(req);
         const { csvContent, filename } = req.body || {};
         if (typeof csvContent !== 'string' || !csvContent.trim()) {
           return res.status(400).json({
@@ -1167,6 +1311,7 @@ export function createAutoelectricApiApp(): express.Express {
           trials: result.snapshot.trials,
           auditLog: result.snapshot.auditLog,
           summary: result.snapshot.summary,
+          registryVaultToken: exportEncryptedRegistryVault(),
           serverNowMs: result.snapshot.serverNowMs,
         });
       } catch (err: unknown) {

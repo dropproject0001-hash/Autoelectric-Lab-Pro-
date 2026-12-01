@@ -2599,6 +2599,137 @@ async function main() {
     }
   });
 
+  // 34. Serverless Cold-Start Persistence: Created Trial PINs & Active Trial Sessions Survive Container Restarts & Browser Refreshes
+  await runTest('Created Trial PIN accounts and active trial sessions survive Vercel serverless cold starts and browser refreshes without dissolving', async () => {
+    const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'vecl-coldstart-a-'));
+    const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'vecl-coldstart-b-'));
+    const tmpDirC = fs.mkdtempSync(path.join(os.tmpdir(), 'vecl-coldstart-c-'));
+    const tmpDirD = fs.mkdtempSync(path.join(os.tmpdir(), 'vecl-coldstart-d-'));
+
+    const prevMasterPin = process.env.VECL_ADMIN_MASTER_PIN;
+    const prevStrictSecrets = process.env.VECL_STRICT_PRODUCTION_SECRETS;
+    process.env.VECL_ADMIN_MASTER_PIN = '88442211';
+    process.env.VECL_STRICT_PRODUCTION_SECRETS = 'false';
+
+    setTrialStoreFilePathForTests(path.join(tmpDirA, 'trials-a.json'));
+    resetTrialStoreForTests();
+
+    const app = createAutoelectricApiApp();
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Instance A: Master Admin logs in and creates a 30-day (720h) Trial PIN
+      const adminRes = await fetch(`${baseUrl}/api/autoelectric/trial/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ masterPin: '88442211' }),
+      });
+      assert.equal(adminRes.status, 200);
+      const { adminToken } = (await adminRes.json()) as { adminToken: string };
+
+      const genRes = await fetch(`${baseUrl}/api/autoelectric/trial/admin/generate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ durationHours: 720, notes: 'Bay 5 Cold-Start Survival Test' }),
+      });
+      assert.equal(genRes.status, 201);
+      const genBody = (await genRes.json()) as {
+        plainPin: string;
+        trial: { trialId: string; durationHours: number };
+        registryVaultToken?: string;
+      };
+      assert.equal(genBody.trial.durationHours, 720);
+      assert.ok(genBody.registryVaultToken?.startsWith('vecl_vault_v1.'));
+
+      // Simulate Vercel serverless cold-start into Instance B (completely empty disk & memory store)
+      setTrialStoreFilePathForTests(path.join(tmpDirB, 'trials-b.json'));
+
+      // Technician redeems the 8-digit PIN on cold-started Instance B (even without vault header)
+      const techDeviceId = 'vecl_dev_coldstart_tech_bay5';
+      const redeemRes = await fetch(`${baseUrl}/api/autoelectric/trial/redeem`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-VECL-Device-Id': techDeviceId },
+        body: JSON.stringify({
+          pin: genBody.plainPin,
+          deviceId: techDeviceId,
+          deviceLabel: 'Bay 5 Scope Cart',
+        }),
+      });
+      assert.equal(redeemRes.status, 200);
+      const redeemBody = (await redeemRes.json()) as {
+        newlyActivated: boolean;
+        trial: { trialId: string; durationHours: number; status: string };
+        trialToken: string;
+        registryVaultToken?: string;
+      };
+      assert.equal(redeemBody.newlyActivated, true);
+      assert.equal(redeemBody.trial.trialId, genBody.trial.trialId);
+      assert.equal(redeemBody.trial.durationHours, 720);
+      assert.equal(redeemBody.trial.status, 'ACTIVE');
+      assert.ok(redeemBody.trialToken.startsWith('vecl_trial_v1.'));
+
+      const setCookieHeader = redeemRes.headers.get('set-cookie') || '';
+      const cookiePair = setCookieHeader.split(';')[0];
+
+      // Simulate another 1+ minute Vercel serverless spin-down into Instance C (empty disk & memory)
+      setTrialStoreFilePathForTests(path.join(tmpDirC, 'trials-c.json'));
+
+      // Technician refreshes browser on cold-started Instance C -> session remains TRIAL_ACTIVE!
+      const refreshStatusRes = await fetch(`${baseUrl}/api/autoelectric/trial/status`, {
+        method: 'GET',
+        headers: {
+          'X-VECL-Device-Id': techDeviceId,
+          Cookie: cookiePair,
+        },
+      });
+      assert.equal(refreshStatusRes.status, 200);
+      const refreshStatusBody = (await refreshStatusRes.json()) as {
+        hasAccess: boolean;
+        accessState: string;
+        trialToken: string | null;
+        trial: { trialId: string; durationHours: number; status: string; remainingSeconds: number } | null;
+      };
+      assert.equal(refreshStatusBody.hasAccess, true);
+      assert.equal(refreshStatusBody.accessState, 'TRIAL_ACTIVE');
+      assert.ok(refreshStatusBody.trialToken?.startsWith('vecl_trial_v1.'));
+      assert.equal(refreshStatusBody.trial?.trialId, genBody.trial.trialId);
+      assert.equal(refreshStatusBody.trial?.durationHours, 720);
+      assert.ok((refreshStatusBody.trial?.remainingSeconds ?? 0) > 719 * 3600);
+
+      // Simulate cold-started Instance D where Admin refreshes Admin Console with X-VECL-Trial-Vault
+      setTrialStoreFilePathForTests(path.join(tmpDirD, 'trials-d.json'));
+      const adminListRes = await fetch(`${baseUrl}/api/autoelectric/trial/admin/list`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'X-VECL-Trial-Vault': genBody.registryVaultToken || '',
+        },
+      });
+      assert.equal(adminListRes.status, 200);
+      const adminListBody = (await adminListRes.json()) as {
+        trials: Array<{ trialId: string; notes: string; durationHours: number }>;
+      };
+      assert.equal(adminListBody.trials.length, 1);
+      assert.equal(adminListBody.trials[0].trialId, genBody.trial.trialId);
+      assert.equal(adminListBody.trials[0].notes, 'Bay 5 Cold-Start Survival Test');
+    } finally {
+      if (prevMasterPin === undefined) delete process.env.VECL_ADMIN_MASTER_PIN;
+      else process.env.VECL_ADMIN_MASTER_PIN = prevMasterPin;
+      if (prevStrictSecrets === undefined) delete process.env.VECL_STRICT_PRODUCTION_SECRETS;
+      else process.env.VECL_STRICT_PRODUCTION_SECRETS = prevStrictSecrets;
+      server.close();
+      resetTrialStoreForTests();
+      setTrialStoreFilePathForTests(null);
+      fs.rmSync(tmpDirA, { recursive: true, force: true });
+      fs.rmSync(tmpDirB, { recursive: true, force: true });
+      fs.rmSync(tmpDirC, { recursive: true, force: true });
+      fs.rmSync(tmpDirD, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\nAutomotive Integration Test Summary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) {
     process.exitCode = 1;
