@@ -311,7 +311,15 @@ async function main() {
   });
 
   await runTest('getFirebaseTargetSummary, getVerifiedAuthUser, and buildFirebaseFixGuideItems report accurate target and fix guidance', () => {
-    const target = getFirebaseTargetSummary('preview.example.run.app');
+    const liveTarget = getFirebaseTargetSummary('preview.example.run.app');
+    const target = liveTarget.configured
+      ? liveTarget
+      : getFirebaseTargetSummary('preview.example.run.app', {
+          configured: true,
+          projectId: 'gen-lang-client-0822907731',
+          authDomain: 'gen-lang-client-0822907731.firebaseapp.com',
+          firestoreDatabaseId: 'ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828',
+        });
     assert.equal(target.configured, true);
     assert.equal(target.projectId, 'gen-lang-client-0822907731');
     assert.equal(

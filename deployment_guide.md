@@ -18,7 +18,7 @@ This guide provides end-to-end instructions and ready-to-run shell scripts (**Li
 | **Firebase Project ID** | `gen-lang-client-0822907731` |
 | **Firebase Project Number / Sender ID** | `7481410566` |
 | **Firebase Web App ID** | `1:7481410566:web:7924ac419ec8615bb16f87` |
-| **Firestore Named Database ID** | `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82` |
+| **Firestore Named Database ID** | `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828` |
 | **Default Cloud Run Region** | `asia-southeast1` |
 | **Primary Git Publish Branch** | `main` |
 
@@ -222,7 +222,7 @@ scripts\deploy\setup-production-env.cmd --from-cli --deploy-rules
 ## 5. Step 3 — Standardizing `firebase-applet-config.json`
 
 ### Why Standardization Matters
-1. `src/lib/firebase.ts` directly imports `../../firebase-applet-config.json` at Vite build time so the production client bundle always connects to **`gen-lang-client-0822907731`** and named database **`ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`** (preventing silent fallback to `(default)` or stale `VITE_*` variables).
+1. `src/lib/firebase.ts` directly imports `../../firebase-applet-config.json` at Vite build time so the production client bundle always connects to **`gen-lang-client-0822907731`** and named database **`ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`** (preventing silent fallback to `(default)` or stale `VITE_*` variables).
 2. `.gitignore` intentionally ignores `firebase-applet-config.json` so environment-specific client configs are never accidentally committed across branches.
 
 ### Canonical `firebase-applet-config.json` Schema
@@ -232,7 +232,7 @@ scripts\deploy\setup-production-env.cmd --from-cli --deploy-rules
   "appId": "1:7481410566:web:7924ac419ec8615bb16f87",
   "apiKey": "<FETCHED_FROM_FIREBASE_CONSOLE_OR_CLI>",
   "authDomain": "gen-lang-client-0822907731.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82",
+  "firestoreDatabaseId": "ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828",
   "storageBucket": "gen-lang-client-0822907731.firebasestorage.app",
   "messagingSenderId": "7481410566",
   "measurementId": "",
@@ -294,11 +294,11 @@ Ensure `.firebaserc` maps `default` to `gen-lang-client-0822907731`:
   }
 }
 ```
-Ensure `firebase.json` targets the named database `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`:
+Ensure `firebase.json` targets the named database `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`:
 ```json
 {
   "firestore": {
-    "database": "ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82",
+    "database": "ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828",
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   }
@@ -313,7 +313,7 @@ npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
 npx --yes firebase-tools deploy \
   --only firestore:rules,firestore:indexes \
-  --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82 \
+  --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828 \
   --project gen-lang-client-0822907731
 ```
 
@@ -323,7 +323,7 @@ npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
 npx --yes firebase-tools deploy `
   --only firestore:rules,firestore:indexes `
-  --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82 `
+  --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828 `
   --project gen-lang-client-0822907731
 ```
 
@@ -333,7 +333,7 @@ npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
 npx --yes firebase-tools deploy ^
   --only firestore:rules,firestore:indexes ^
-  --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82 ^
+  --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828 ^
   --project gen-lang-client-0822907731
 ```
 
@@ -353,7 +353,7 @@ npm run release:check
 This validates:
 1. `.gitignore` rules & zero hardcoded secrets in `src/`, `scripts/`, and `server.ts`
 2. Zero tracked/staged secrets in Git
-3. `.firebaserc`, `firebase.json`, and `firebase-applet-config.json` alignment (`gen-lang-client-0822907731` + `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`)
+3. `.firebaserc`, `firebase.json`, and `firebase-applet-config.json` alignment (`gen-lang-client-0822907731` + `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`)
 4. `npm run rules:verify` (`@firebase/eslint-plugin-security-rules` + blueprint match check)
 5. `npm run lint` (`tsc --noEmit`)
 6. `npm run build` (`vite build`)
@@ -547,7 +547,7 @@ npx --yes firebase-tools apphosting:backends:create --project gen-lang-client-08
 ### Common Migration Issues & Fixes
 | Symptom | Root Cause | Fix |
 |---|---|---|
-| `Missing or insufficient permissions` on Firestore | Rules not deployed to named DB `ai-studio-autoelectriclabp-...` or client connected to `(default)` | Run `npm run firebase:standardize:check` and `npm run rules:deploy` |
+| `Missing or insufficient permissions` on Firestore | Rules not deployed to named DB `ai-studio-virtualeculaboem-...` or client connected to `(default)` | Run `npm run firebase:standardize:check` and `npm run rules:deploy` |
 | `Vite build failed: Could not resolve "../../firebase-applet-config.json"` | File is gitignored and wasn't bootstrapped in CI/clone | Run `npm run firebase:standardize -- --from-cli` (or set `FIREBASE_APPLET_CONFIG_JSON`) before `npm run build` |
 | `auth/unauthorized-domain` on Google login | Live hostname missing from Firebase Auth allowlist | Add the Cloud Run / App Hosting domain in Firebase Console → Authentication → Settings → Authorized domains |
 | Container exits or 503 on Cloud Run | Missing `NODE_ENV=production` or `dist/` not built | Verify `Dockerfile` runs `npm run build` and sets `ENV NODE_ENV=production` |

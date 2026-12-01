@@ -7,7 +7,7 @@ This handbook provides copy-paste-ready commands for **Windows Command Prompt (C
 | **Package Name** | `autoelectric-lab-pro` |
 | **Git Publish Branch** | `main` (merged via dedicated `release/*` branch) |
 | **Firebase Project ID** | `gen-lang-client-0822907731` |
-| **Firestore Database ID** | `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82` |
+| **Firestore Database ID** | `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828` |
 | **Cloud Run Region** | `asia-southeast1` |
 | **Runtime Server Entry** | `server.ts` (`NODE_ENV=production npm start`, binds `0.0.0.0:$PORT`) |
 | **Pre-Merge Gate Command** | `npm run release:check` (or `npm run release:check:quick`) |
@@ -19,7 +19,7 @@ This handbook provides copy-paste-ready commands for **Windows Command Prompt (C
 | Area | Summary of Updates Included |
 |---|---|
 | **Oscilloscope Transient Zoom** | Lab-bench horizontal (`1×–50×`) & vertical (`1×–10×`) zoom, drag-box transient capture with auto-HOLD, cursor-anchored wheel zoom, pan, hover probe HUD, calibrated `µs/div`–`ms/div` grid, and minimap scrubber across `Oscilloscope.tsx`, `D3OscilloscopeView.tsx`, `PinWaveformOscilloscope.tsx`, `OscilloscopeZoomControls.tsx`, `oscilloscopeZoomUtils.ts`, and `SignalGenerator.ts`. |
-| **Firebase & Firestore Rules** | Re-provisioned project/database alignment (`gen-lang-client-0822907731` / `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`), direct client config binding in `src/lib/firebase.ts`, and verified owner-scoped `firestore.rules` + `firebase-blueprint.json`. |
+| **Firebase & Firestore Rules** | Re-provisioned project/database alignment (`gen-lang-client-0822907731` / `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`), direct client config binding in `src/lib/firebase.ts`, and verified owner-scoped `firestore.rules` + `firebase-blueprint.json`. |
 | **Fault Builder Offline Sync** | Optimistic IndexedDB sync queue with exponential-backoff auto-retry on Firestore background failures and non-intrusive sync status indicator in `LabStatusFooter`. |
 | **AI Resilience & Security** | Multi-key Gemini `QuotaManager` rotation, WebSocket Origin hardening, rate limiting, `safeExternalUrl.ts`, in-memory lease tokens, sanitized error responses, and MIT SPDX headers. |
 | **Release Automation** | Cross-platform pre-merge preflight gate (`scripts/preflight-release-check.mjs`, `npm run release:check`). |
@@ -182,7 +182,7 @@ git diff -- server.ts src/lib/firebase.ts
 ```
 - Confirm `package.json` keeps `"start": "tsx server.ts"`, `"build": "vite build"`, `"rules:verify"`, `"rules:deploy"`, and `"release:check"`.
 - Confirm `.gitignore` still excludes `.env*`, `!.env.example`, `.data/`, `.aistudio/`, `public/assets/aistudio/`, and `firebase-applet-config.json`.
-- Confirm `.firebaserc` points to `gen-lang-client-0822907731` and `firebase.json` points to `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`.
+- Confirm `.firebaserc` points to `gen-lang-client-0822907731` and `firebase.json` points to `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`.
 - Confirm your local `firebase-applet-config.json` exists before running the build step (see **Section 3** below).
 
 ---
@@ -249,7 +249,7 @@ git push origin main --follow-tags
 ## 3. Secret Hygiene & `firebase-applet-config.json` Bootstrap
 
 ### Crucial Build-Time Detail
-`src/lib/firebase.ts` imports `../../firebase-applet-config.json` directly so the production frontend is strictly bound to project `gen-lang-client-0822907731` and database `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`. Meanwhile, `.gitignore` intentionally excludes `firebase-applet-config.json` so workspace credentials are never pushed to GitHub.
+`src/lib/firebase.ts` imports `../../firebase-applet-config.json` directly so the production frontend is strictly bound to project `gen-lang-client-0822907731` and database `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`. Meanwhile, `.gitignore` intentionally excludes `firebase-applet-config.json` so workspace credentials are never pushed to GitHub.
 
 Therefore, on a fresh GitHub clone (or inside Cloud Build / App Hosting CI), you must bootstrap `firebase-applet-config.json` locally **before** running `npm run build` — while keeping it untracked by Git.
 
@@ -278,7 +278,7 @@ fi
 
 Fill in the public Firebase Web App fields from **Firebase Console → Project settings → Your apps → `ai-studio-applet-webapp`** (for `gen-lang-client-0822907731`):
 - `projectId`: `"gen-lang-client-0822907731"`
-- `firestoreDatabaseId`: `"ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82"`
+- `firestoreDatabaseId`: `"ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828"`
 - `apiKey`, `appId`, `authDomain`, `storageBucket`, `messagingSenderId`: exact values from Firebase Console.
 
 Verify Git still ignores it:
@@ -306,30 +306,30 @@ git check-ignore -v firebase-applet-config.json
 
 ## 4. Deploy Firestore Security Rules & Indexes (`gen-lang-client-0822907731`)
 
-Deploy rules and indexes directly to the named database `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`.
+Deploy rules and indexes directly to the named database `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`.
 
 ### Windows Command Prompt (CMD)
 ```cmd
 npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
-npx --yes firebase-tools deploy --only firestore:rules --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82
-npx --yes firebase-tools deploy --only firestore:indexes --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82
+npx --yes firebase-tools deploy --only firestore:rules --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828
+npx --yes firebase-tools deploy --only firestore:indexes --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828
 ```
 
 ### Windows PowerShell
 ```powershell
 npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
-npx --yes firebase-tools deploy --only firestore:rules --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82
-npx --yes firebase-tools deploy --only firestore:indexes --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82
+npx --yes firebase-tools deploy --only firestore:rules --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828
+npx --yes firebase-tools deploy --only firestore:indexes --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828
 ```
 
 ### Linux / macOS Bash
 ```bash
 npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
-npx --yes firebase-tools deploy --only firestore:rules --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82
-npx --yes firebase-tools deploy --only firestore:indexes --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82
+npx --yes firebase-tools deploy --only firestore:rules --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828
+npx --yes firebase-tools deploy --only firestore:indexes --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828
 ```
 
 ### Mandatory Post-Deploy Auth Domain Step
@@ -507,7 +507,7 @@ Follow the interactive prompt to link your GitHub repository and select branch `
 ### Post-Deploy Smoke Checklist
 1. Open the published HTTPS URL and confirm zero console errors on initial load.
 2. Sign in with Google (`rubenllego12@gmail.com`) and verify zero `Missing or insufficient permissions` Firestore errors in DevTools console.
-3. Save a bench session and a fault sequence; reload the page and confirm both hydrate cleanly from Firestore (`ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`).
+3. Save a bench session and a fault sequence; reload the page and confirm both hydrate cleanly from Firestore (`ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`).
 4. Open the **Oscilloscope** view, test horizontal zoom (`1×–50×`), vertical zoom (`1×–10×`), drag-box transient zoom (auto-HOLD), hover probe HUD, and the minimap scrubber.
 5. Open the **Fault Builder**, toggle browser DevTools **Offline**, save a sequence, confirm the **Lab Status footer** shows the queued sync indicator, then return **Online** and confirm automatic retry completes.
 6. Test an AI diagnostic query to verify server-side `/api/*` Gemini proxy + `QuotaManager` works with your production secret.

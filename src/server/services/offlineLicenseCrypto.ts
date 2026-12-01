@@ -52,7 +52,11 @@ function resolveOfflineDataDir(): string {
   if (envDir) {
     return path.resolve(envDir);
   }
-  if (process.env.VERCEL === '1') {
+  if (
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV) ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+  ) {
     return path.join(os.tmpdir(), 'autoelectric-lab-pro-data');
   }
   return path.resolve(process.cwd(), '.data');

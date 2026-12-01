@@ -111,6 +111,26 @@ function gate1SecretAndIgnoreHygiene() {
     scanFile(serverPath);
   }
 
+  // Also scan root dotfiles & configuration files (e.g. .env.example, vercel.json, firebase.json, README.md)
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
+    const isRootConfigOrEnv =
+      /^\s*\.\s*env/i.test(name) ||
+      /\.(json|md|mjs|cjs|js|ts|ya?ml|sh|ps1|cmd)$/i.test(name);
+    if (!isRootConfigOrEnv) continue;
+    if (name === 'package-lock.json' || name === 'bun.lock') continue;
+    if (/^\s*\.\s*env/i.test(name) && name !== '.env.example') {
+      // Do not fail on local untracked .env files in Gate 1 (Gate 2 enforces git tracking),
+      // EXCEPT catch typo files like ". env" that bypass .gitignore.
+      if (/^\.\s+env/i.test(name)) {
+        findings.push(`${name} (malformed space-prefixed env filename)`);
+      }
+      continue;
+    }
+    scanFile(path.join(rootDir, name));
+  }
+
   if (findings.length > 0) {
     recordGate(
       '1. Secret & .gitignore Hygiene',
@@ -124,7 +144,7 @@ function gate1SecretAndIgnoreHygiene() {
   recordGate(
     '1. Secret & .gitignore Hygiene',
     'PASS',
-    'All required .gitignore rules present; zero hardcoded secrets detected in src/, scripts/, server.ts',
+    'All required .gitignore rules present; zero hardcoded secrets detected in src/, scripts/, server.ts, and root configs',
     Date.now() - start
   );
   return true;
@@ -164,6 +184,15 @@ function gate2GitTrackingAndBranchGuard() {
 
   const trackedRun = runProcess('git', ['ls-files', '--', ...forbiddenTracked, 'public/assets/aistudio'], { capture: true });
   const stagedRun = runProcess('git', ['diff', '--cached', '--name-only', '--', ...forbiddenTracked, 'public/assets/aistudio'], { capture: true });
+  const allTrackedRun = runProcess('git', ['ls-files'], { capture: true });
+  const envTypoTracked = String(allTrackedRun.stdout || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((file) => {
+      if (!file) return false;
+      const base = path.basename(file);
+      return /^\s*\.\s*env/i.test(base) && base !== '.env.example';
+    });
 
   const trackedLeaks = String(trackedRun.stdout || '')
     .split(/\r?\n/)
@@ -174,7 +203,7 @@ function gate2GitTrackingAndBranchGuard() {
     .map((s) => s.trim())
     .filter((file) => file && !allowedAistudioBranding.has(file));
 
-  const leaks = Array.from(new Set([...trackedLeaks, ...stagedLeaks]));
+  const leaks = Array.from(new Set([...trackedLeaks, ...stagedLeaks, ...envTypoTracked]));
   if (leaks.length > 0) {
     recordGate(
       '2. Git Tracking & Branch Guard',

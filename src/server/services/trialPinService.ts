@@ -166,6 +166,7 @@ const LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
 const trialsById = new Map<string, TrialPinRecord>();
 const trialIdByLookupHash = new Map<string, string>();
 const wipedLookupHashesInProcess = new Set<string>();
+const revokedTrialIdsInProcess = new Set<string>();
 const auditEvents: TrialAuditEvent[] = [];
 const trialRedemptionLocks = new Set<string>();
 const trialAttemptBuckets = new Map<string, number[]>();
@@ -176,6 +177,10 @@ let adminSessionMinIssuedAtMs = 0;
 let storedAdminCredential: AdminPinCredentialRecord | null = null;
 let customTrialStoreFilePath: string | null = null;
 let cachedHmacSecret: string | null = null;
+let cachedDerivedPinFingerprint: string | null = null;
+let cachedDerivedPinSecret: string | null = null;
+let warnedPinDerivedHmacSecret = false;
+const PIN_DERIVATION_FINGERPRINT_KEY = crypto.randomBytes(32);
 let isTrialStoreLoaded = false;
 
 function hashDeviceIdentifier(deviceId: string): string {
@@ -313,14 +318,34 @@ function getHmacSecret(): string {
   if (envSecret.length >= 16) {
     return envSecret;
   }
-  // In non-strict mode, if VECL_ADMIN_MASTER_PIN is configured on the server environment,
-  // derive a deterministic 256-bit HMAC secret from it so serverless cold starts share the same signing key.
+  // In non-strict mode ONLY, if VECL_ADMIN_MASTER_PIN is configured without VECL_LICENSE_HMAC_SECRET,
+  // stretch it with scrypt (N=16384, r=8, p=1) instead of a single fast hash so offline brute-force is
+  // severely slowed, and warn operators to configure a dedicated 32+ char VECL_LICENSE_HMAC_SECRET.
   const envAdminPin = resolveConfiguredMasterAdminPin().sanitized;
   if (envAdminPin.length >= 4) {
-    return crypto
-      .createHmac('sha256', 'vecl:derived-hmac-secret:v1')
+    const pinFp = crypto
+      .createHmac('sha256', PIN_DERIVATION_FINGERPRINT_KEY)
       .update(envAdminPin, 'utf8')
       .digest('hex');
+    if (cachedDerivedPinSecret && cachedDerivedPinFingerprint === pinFp) {
+      return cachedDerivedPinSecret;
+    }
+    if (!warnedPinDerivedHmacSecret) {
+      warnedPinDerivedHmacSecret = true;
+      console.warn(
+        '[TrialPinService] VECL_LICENSE_HMAC_SECRET is unset; deriving a scrypt-stretched fallback key from VECL_ADMIN_MASTER_PIN in non-strict mode. Set a dedicated 32+ character VECL_LICENSE_HMAC_SECRET for production.'
+      );
+    }
+    const stretched = crypto
+      .scryptSync(envAdminPin, 'vecl:derived-hmac-secret:scrypt:v2', 32, {
+        N: 16384,
+        r: 8,
+        p: 1,
+      })
+      .toString('hex');
+    cachedDerivedPinFingerprint = pinFp;
+    cachedDerivedPinSecret = stretched;
+    return stretched;
   }
   if (cachedHmacSecret) {
     return cachedHmacSecret;
@@ -461,8 +486,11 @@ function ensureTrialStoreLoaded(): void {
 export function setTrialStoreFilePathForTests(filePath: string | null): void {
   customTrialStoreFilePath = filePath;
   cachedHmacSecret = null;
+  cachedDerivedPinFingerprint = null;
+  cachedDerivedPinSecret = null;
   isTrialStoreLoaded = false;
   wipedLookupHashesInProcess.clear();
+  revokedTrialIdsInProcess.clear();
 }
 
 export function resetTrialStoreForTests(): void {
@@ -471,6 +499,7 @@ export function resetTrialStoreForTests(): void {
   }
   trialsById.clear();
   trialIdByLookupHash.clear();
+  revokedTrialIdsInProcess.clear();
   auditEvents.length = 0;
   trialRedemptionLocks.clear();
   trialAttemptBuckets.clear();
@@ -1437,13 +1466,22 @@ export async function redeemTrialPin(params: {
     let trialId = trialIdByLookupHash.get(lookupHash);
     let existing = trialId ? trialsById.get(trialId) : undefined;
 
-    // Serverless Cold-Start Rehydration:
-    // If this serverless instance cold-started and its in-memory registry does not yet have
-    // the PIN record, verify the 8-digit PIN's cryptographic HMAC tag and reconstruct the record.
-    if ((!trialId || !existing) && !wipedLookupHashesInProcess.has(lookupHash)) {
+    // Serverless Cold-Start Rehydration (non-strict preview/dev mode only):
+    // Disabled by default in strict production mode because 8-digit PINs only hold a 4-digit (~13.3-bit)
+    // HMAC tag, which must not allow stateless PIN minting without durable server storage.
+    const allowStatelessPinRehydration =
+      !isStrictProductionSecrets() ||
+      (process.env.VECL_ALLOW_STATELESS_TRIAL_PIN_REHYDRATION ?? '').trim().toLowerCase() === 'true';
+
+    if (allowStatelessPinRehydration && (!trialId || !existing) && !wipedLookupHashesInProcess.has(lookupHash)) {
       const statelessCheck = verifyStatelessTrialPin(normalizedPin);
-      if (statelessCheck.valid && statelessCheck.durationHours) {
-        const reconstructedTrialId = `trial_${lookupHash.slice(0, 16)}`;
+      const candidateTrialId = `trial_${lookupHash.slice(0, 16)}`;
+      if (
+        statelessCheck.valid &&
+        statelessCheck.durationHours &&
+        !revokedTrialIdsInProcess.has(candidateTrialId)
+      ) {
+        const reconstructedTrialId = candidateTrialId;
         const alreadyById = trialsById.get(reconstructedTrialId);
         if (alreadyById) {
           trialId = reconstructedTrialId;
@@ -1688,8 +1726,14 @@ export function verifyTrialBearerToken(
   // Serverless Cold-Start Rehydration:
   // When a Vercel serverless instance spins down and cold-starts, trialsById in memory is empty,
   // but the client's HMAC-SHA256 signed vecl_trial_v1 token is cryptographically verified.
-  // Rehydrate the active TrialPinRecord from the signed token payload so refreshes never dissolve active trials.
-  if (!record && payload.trialId && payload.deviceId && typeof payload.expiresAtMs === 'number') {
+  // Never rehydrate a trial ID that has an active revocation tombstone in this process.
+  if (
+    !record &&
+    payload.trialId &&
+    !revokedTrialIdsInProcess.has(payload.trialId) &&
+    payload.deviceId &&
+    typeof payload.expiresAtMs === 'number'
+  ) {
     const durationHours: TrialDurationHours =
       typeof payload.durationHours === 'number' && VALID_TRIAL_DURATIONS.has(payload.durationHours)
         ? (payload.durationHours as TrialDurationHours)
@@ -1965,6 +2009,7 @@ export function setTrialPinRevocation(params: {
   if (params.revoked) {
     record.revokedAtMs = nowMs;
     record.revokeReason = (params.reason || 'Revoked by administrator').trim().slice(0, 200);
+    revokedTrialIdsInProcess.add(record.trialId);
     appendAuditEvent({
       eventType: 'REVOKED',
       record,
@@ -1977,6 +2022,7 @@ export function setTrialPinRevocation(params: {
   } else {
     record.revokedAtMs = null;
     record.revokeReason = null;
+    revokedTrialIdsInProcess.delete(record.trialId);
     appendAuditEvent({
       eventType: 'RESTORED',
       record,
@@ -2450,6 +2496,9 @@ export function importHistoricalAuditCsv(params: {
 const VAULT_TOKEN_PREFIX = 'vecl_vault_v1';
 const MAX_VAULT_TRIALS = 80;
 const MAX_VAULT_AUDIT_EVENTS = 120;
+const MAX_VAULT_TOKEN_CHARS = 240_000;
+const MAX_VAULT_DECOMPRESSED_BYTES = 512 * 1024;
+export const MAX_VAULT_HEADER_BYTES = 8192;
 
 interface EncryptedVaultPayload {
   schemaVersion: 2;
@@ -2465,12 +2514,24 @@ function deriveRegistryVaultKey(): Buffer {
     .digest();
 }
 
+function computeVaultRetentionPriority(rec: TrialPinRecord): number {
+  // Never let ephemeral 4-hour self-service trials evict paid commercial licenses or revocation tombstones.
+  if (rec.revokedAtMs !== null) return 3;
+  if (rec.durationHours > 4) return 2;
+  if (!rec.notes.startsWith('Self-Service:')) return 1;
+  return 0;
+}
+
 export function exportEncryptedRegistryVault(nowMs = Date.now()): string | null {
   ensureTrialStoreLoaded();
   try {
     const key = deriveRegistryVaultKey();
     const sortedTrials = Array.from(trialsById.values())
-      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .sort((a, b) => {
+        const priDiff = computeVaultRetentionPriority(b) - computeVaultRetentionPriority(a);
+        if (priDiff !== 0) return priDiff;
+        return b.createdAtMs - a.createdAtMs;
+      })
       .slice(0, MAX_VAULT_TRIALS);
     const payload: EncryptedVaultPayload = {
       schemaVersion: 2,
@@ -2494,7 +2555,7 @@ export function hydrateRegistryFromVaultToken(
   nowMs = Date.now()
 ): { hydratedTrials: number; hydratedEvents: number } {
   ensureTrialStoreLoaded();
-  if (!vaultToken || typeof vaultToken !== 'string') {
+  if (!vaultToken || typeof vaultToken !== 'string' || vaultToken.length > MAX_VAULT_TOKEN_CHARS) {
     return { hydratedTrials: 0, hydratedEvents: 0 };
   }
   const parts = vaultToken.trim().split('.');
@@ -2514,7 +2575,9 @@ export function hydrateRegistryFromVaultToken(
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);
     const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    const rawJson = zlib.inflateRawSync(compressed).toString('utf8');
+    const rawJson = zlib
+      .inflateRawSync(compressed, { maxOutputLength: MAX_VAULT_DECOMPRESSED_BYTES })
+      .toString('utf8');
     const parsed = JSON.parse(rawJson) as Partial<EncryptedVaultPayload>;
 
     let hydratedTrials = 0;
@@ -2531,6 +2594,13 @@ export function hydrateRegistryFromVaultToken(
         const incoming = ensureBackfilledRecordHistory(rawRec);
         const existing = trialsById.get(incoming.trialId);
         if (!existing) {
+          if (revokedTrialIdsInProcess.has(incoming.trialId) && incoming.revokedAtMs === null) {
+            incoming.revokedAtMs = nowMs;
+            incoming.revokeReason = incoming.revokeReason || 'Revoked by administrator';
+          }
+          if (incoming.revokedAtMs !== null) {
+            revokedTrialIdsInProcess.add(incoming.trialId);
+          }
           trialsById.set(incoming.trialId, incoming);
           if (
             !incoming.pinLookupHash.startsWith('imported:') &&
@@ -2554,9 +2624,12 @@ export function hydrateRegistryFromVaultToken(
             trialIdByLookupHash.set(incoming.pinLookupHash, existing.trialId);
             mutated = true;
           }
+          // Monotonic revocation: a vault merge may propagate a revocation, but must NEVER un-revoke
+          // an already-revoked record (prevents stale/replayed vault snapshots from resurrecting access).
           if (incoming.revokedAtMs !== null && existing.revokedAtMs === null) {
             existing.revokedAtMs = incoming.revokedAtMs;
             existing.revokeReason = incoming.revokeReason;
+            revokedTrialIdsInProcess.add(existing.trialId);
             mutated = true;
           }
           if (incoming.activatedAtMs !== null && existing.activatedAtMs === null) {
@@ -2572,8 +2645,11 @@ export function hydrateRegistryFromVaultToken(
             existing.boundDeviceId = incoming.boundDeviceId;
             existing.boundDeviceLabel = incoming.boundDeviceLabel;
             existing.lastSeenAtMs = incoming.lastSeenAtMs;
-            existing.revokedAtMs = incoming.revokedAtMs;
-            existing.revokeReason = incoming.revokeReason;
+            if (incoming.revokedAtMs !== null) {
+              existing.revokedAtMs = existing.revokedAtMs ?? incoming.revokedAtMs;
+              existing.revokeReason = existing.revokeReason || incoming.revokeReason;
+              revokedTrialIdsInProcess.add(existing.trialId);
+            }
             existing.totalActivations = Math.max(
               existing.totalActivations ?? 0,
               incoming.totalActivations ?? 0

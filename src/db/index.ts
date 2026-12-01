@@ -3,21 +3,35 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
+  var _drizzleDb: NodePgDatabase<typeof schema> | undefined;
+}
+
+function resolveSslConfig(): boolean | { rejectUnauthorized: boolean } | undefined {
+  const mode = (process.env.SQL_SSL || process.env.PGSSLMODE || '').trim().toLowerCase();
+  if (!mode || mode === 'disable' || mode === 'false' || mode === '0') {
+    return undefined;
+  }
+  if (mode === 'no-verify') {
+    return { rejectUnauthorized: false };
+  }
+  return { rejectUnauthorized: true };
 }
 
 export const createPool = () => {
   if (!global._postgresPool) {
+    const ssl = resolveSslConfig();
     global._postgresPool = new Pool({
       host: process.env.SQL_HOST,
       user: process.env.SQL_USER,
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
+      ...(ssl ? { ssl } : {}),
       max: 10,
       connectionTimeoutMillis: 15000,
     });
@@ -29,6 +43,18 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
+export function getDb(): NodePgDatabase<typeof schema> {
+  if (!global._drizzleDb) {
+    global._drizzleDb = drizzle(createPool(), { schema });
+  }
+  return global._drizzleDb;
+}
 
-export const db = drizzle(pool, { schema });
+// Lazy proxy avoids opening a Postgres pool on serverless cold starts when SQL routes are unused.
+export const db: NodePgDatabase<typeof schema> = new Proxy({} as NodePgDatabase<typeof schema>, {
+  get(_target, prop, receiver) {
+    const instance = getDb();
+    const value = Reflect.get(instance, prop, receiver);
+    return typeof value === 'function' ? value.bind(instance) : value;
+  },
+});
