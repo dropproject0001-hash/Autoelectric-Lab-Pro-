@@ -140,23 +140,37 @@ async function runM4GatewayTests(): Promise<void> {
   }
   console.log('  PASS: 4. Unauthenticated HTTP requests to /api/autoelectric/ai/gateway rejected (401)');
 
-  // 5. Client bundle scan verifies zero API keys in dist/assets/*.js
+  // 5. Client bundle scan verifies zero secret AI API keys in dist/assets/*.js
   const distAssetsDir = path.resolve(process.cwd(), 'dist', 'assets');
   if (fs.existsSync(distAssetsDir)) {
+    let publicFirebaseWebApiKey = (process.env.VITE_FIREBASE_API_KEY || '').trim();
+    const appletConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!publicFirebaseWebApiKey && fs.existsSync(appletConfigPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(appletConfigPath, 'utf8')) as { apiKey?: string };
+        publicFirebaseWebApiKey = String(parsed?.apiKey || '').trim();
+      } catch {
+        // Ignore malformed local file
+      }
+    }
     const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith('.js'));
     // Word-bounded secret pattern: catches real Google (AIza + 35 chars) & OpenAI (sk-...) keys
     // without false-positiving on random 4-byte substrings inside WebLLM base64 WASM binaries.
-    const secretRe = new RegExp('\\bAI' + 'za[0-9A-Za-z_-]{35}\\b|\\bsk' + '-[0-9A-Za-z]{20,}\\b');
+    const secretRe = new RegExp('\\bAI' + 'za[0-9A-Za-z_-]{35}\\b|\\bsk' + '-[0-9A-Za-z]{20,}\\b', 'g');
     for (const file of jsFiles) {
       const content = fs.readFileSync(path.join(distAssetsDir, file), 'utf8');
+      const matches = content.match(secretRe) || [];
+      const leakedSecrets = matches.filter(
+        (key) => !(publicFirebaseWebApiKey && key === publicFirebaseWebApiKey)
+      );
       assert.equal(
-        secretRe.test(content),
-        false,
-        `Client bundle asset ${file} must never contain an API key`
+        leakedSecrets.length,
+        0,
+        `Client bundle asset ${file} must never contain a secret AI API key`
       );
     }
   }
-  console.log('  PASS: 5. Client bundle scan confirms zero API keys in built frontend assets');
+  console.log('  PASS: 5. Client bundle scan confirms zero secret AI API keys in built frontend assets');
 
   resetGeminiFreeTierGatewayForTests();
   console.log('\nM4 Gemini Free-Tier Gateway Suite Summary: 5 passed, 0 failed\n');

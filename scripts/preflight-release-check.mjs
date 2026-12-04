@@ -119,7 +119,7 @@ function gate1SecretAndIgnoreHygiene() {
       /^\s*\.\s*env/i.test(name) ||
       /\.(json|md|mjs|cjs|js|ts|ya?ml|sh|ps1|cmd)$/i.test(name);
     if (!isRootConfigOrEnv) continue;
-    if (name === 'package-lock.json' || name === 'bun.lock') continue;
+    if (name === 'package-lock.json' || name === 'bun.lock' || name === 'firebase-applet-config.json') continue;
     if (/^\s*\.\s*env/i.test(name) && name !== '.env.example') {
       // Do not fail on local untracked .env files in Gate 1 (Gate 2 enforces git tracking),
       // EXCEPT catch typo files like ". env" that bypass .gitignore.
@@ -375,7 +375,7 @@ function main() {
       skipBuild ? 'Skipped via CLI flag' : null
     ),
     runNpmGate(
-      '7. Full 30-Suite Simulation, AI & Security Tests',
+      '7. Full 41-Suite Simulation, AI & Security Tests',
       'test',
       skipTests ? 'Skipped via CLI flag' : null
     ),
