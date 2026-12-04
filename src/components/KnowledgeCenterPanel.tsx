@@ -28,6 +28,7 @@ import { SYSTEM_CATEGORIES } from '../data/automotiveKnowledgeSeed';
 import { SystemCategoryId } from '../types/automotiveKnowledge';
 import { playCockpitTabDetent, playRotaryEncoderTick } from '../utils/audioFeedback';
 import { resolveLatestOemKnowledgeTimestamp } from '../utils/oemCountingMonitor';
+import { toSafeExternalHttpUrl } from '../utils/safeExternalUrl';
 import { OemCountingMonitor } from './OemCountingMonitor';
 
 interface KnowledgeCenterPanelProps {
@@ -346,15 +347,20 @@ export const KnowledgeCenterPanel: React.FC<KnowledgeCenterPanelProps> = ({
                 Saved in the local OEM knowledge database without duplication. Deep fuse-box cavity maps are not fabricated until individual model diagrams are ingested.
               </p>
             </div>
-            <a
-              href={selectedManufacturerRecord.catalogUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#19C8F5]/15 text-[#19C8F5] hover:bg-[#19C8F5]/25 transition whitespace-nowrap shrink-0"
-            >
-              <span>Open OEM Model Index</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            {(() => {
+              const safeCatalogUrl = toSafeExternalHttpUrl(selectedManufacturerRecord.catalogUrl);
+              return safeCatalogUrl ? (
+                <a
+                  href={safeCatalogUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#19C8F5]/15 text-[#19C8F5] hover:bg-[#19C8F5]/25 transition whitespace-nowrap shrink-0"
+                >
+                  <span>Open OEM Model Index</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : null;
+            })()}
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center py-20 px-4 rounded-xl border border-[#203653] bg-[#0A1220]/60 text-center my-auto">
@@ -410,17 +416,20 @@ export const KnowledgeCenterPanel: React.FC<KnowledgeCenterPanelProps> = ({
                       </button>
                     )}
 
-                    {reference.source.originalUrl && (
-                      <a
-                        href={reference.source.originalUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#203653]/50 text-[#EAF3FF] hover:bg-[#203653] transition ml-auto"
-                      >
-                        <span>Source Link</span>
-                        <ExternalLink className="h-3.5 w-3.5 text-[#91A4BD]" />
-                      </a>
-                    )}
+                    {(() => {
+                      const safeOriginalUrl = toSafeExternalHttpUrl(reference.source.originalUrl);
+                      return safeOriginalUrl ? (
+                        <a
+                          href={safeOriginalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#203653]/50 text-[#EAF3FF] hover:bg-[#203653] transition ml-auto"
+                        >
+                          <span>Source Link</span>
+                          <ExternalLink className="h-3.5 w-3.5 text-[#91A4BD]" />
+                        </a>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
               </div>

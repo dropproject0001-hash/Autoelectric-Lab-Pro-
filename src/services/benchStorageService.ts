@@ -14,6 +14,7 @@ import {
   writeBatch,
   onSnapshot,
   query,
+  runTransaction,
   where,
   serverTimestamp,
   Timestamp,
@@ -699,27 +700,44 @@ export async function syncUserProfile(
   }
 
   try {
-    const snap = await getDoc(userRef);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        tx.set(userRef, {
+          uid,
+          email: safeEmail,
+          displayName: safeName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+      const existingData = snap.data() as Record<string, unknown>;
+      const allowedKeys = new Set(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']);
+      const hasValidCreatedAt = existingData.createdAt instanceof Timestamp;
+      const isAlreadyStrictSchema =
+        existingData.uid === uid &&
+        typeof existingData.email === 'string' &&
+        hasValidCreatedAt &&
+        existingData.updatedAt instanceof Timestamp &&
+        Object.keys(existingData).every((k) => allowedKeys.has(k));
 
-    if (!snap.exists()) {
-      await setDoc(userRef, {
-        uid,
-        email: safeEmail,
-        displayName: safeName,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(
-        userRef,
-        {
+      if (isAlreadyStrictSchema) {
+        tx.update(userRef, {
           email: safeEmail,
           displayName: safeName,
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+        });
+      } else {
+        tx.set(userRef, {
+          uid,
+          email: safeEmail,
+          displayName: safeName,
+          createdAt: hasValidCreatedAt ? existingData.createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
     await markMutationSynced(uid, 'users', uid, undefined, {
       expectedVersion: stamp.version,
       expectedUpdatedAtMs: stamp.updatedAtMs,
@@ -3648,16 +3666,47 @@ async function replayFirestoreMutation(
   if (!db || isLocalWorkstationUid(uid)) return;
   if (colName === 'users') {
     const userRef = doc(db, 'users', uid);
-    const snap = await getDoc(userRef);
-    await setDoc(
-      userRef,
-      {
-        ...(payload as Record<string, unknown>),
-        ...(snap.exists() ? {} : { createdAt: serverTimestamp() }),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const p = payload as Record<string, unknown>;
+    const safeEmail = String(p.email || '').trim().slice(0, 254);
+    if (safeEmail.length < 3) return;
+    const safeName = typeof p.displayName === 'string' ? p.displayName.trim().slice(0, 120) : '';
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        tx.set(userRef, {
+          uid,
+          email: safeEmail,
+          displayName: safeName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+      const existingData = snap.data() as Record<string, unknown>;
+      const allowedKeys = new Set(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']);
+      const hasValidCreatedAt = existingData.createdAt instanceof Timestamp;
+      const isAlreadyStrictSchema =
+        existingData.uid === uid &&
+        typeof existingData.email === 'string' &&
+        hasValidCreatedAt &&
+        existingData.updatedAt instanceof Timestamp &&
+        Object.keys(existingData).every((k) => allowedKeys.has(k));
+      if (isAlreadyStrictSchema) {
+        tx.update(userRef, {
+          email: safeEmail,
+          displayName: safeName,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(userRef, {
+          uid,
+          email: safeEmail,
+          displayName: safeName,
+          createdAt: hasValidCreatedAt ? existingData.createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
     return;
   }
 

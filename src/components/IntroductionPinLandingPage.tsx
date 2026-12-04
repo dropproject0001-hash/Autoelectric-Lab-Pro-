@@ -64,6 +64,7 @@ import {
   ClientTrialPinRecord,
   fetchAdminPinConfigStatus,
   fetchAdminTrialPinsList,
+  formatStaffRoleLabel,
   formatTrialDurationLabel,
   generateAdminTrialPinClient,
   loginAdminMasterPinClient,
@@ -72,8 +73,9 @@ import {
   revokeAdminTrialPinClient,
   setAdminPinToken,
   setupFirstRunAdminPinClient,
-  TRIAL_DURATION_PRESETS,
+  STAFF_DURATION_PRESETS,
   TrialDurationHours,
+  TrialRegistrationError,
 } from '../services/trialPinClientService';
 
 type LandingGateTab = 'SELF_SERVICE_TRIAL' | 'PIN_ENTRY' | 'ADMIN_MASTER';
@@ -128,6 +130,7 @@ function formatShortTime(ms: number | null): string {
 export const IntroductionPinLandingPage: React.FC = () => {
   const shouldReduceMotion = useReducedMotion();
   const {
+    user: googleUser,
     signInWithGoogle,
     isSigningIn,
     authError,
@@ -137,23 +140,34 @@ export const IntroductionPinLandingPage: React.FC = () => {
   const {
     accessMode,
     trialRecord,
+    deviceTrialEligibility,
+    replacedByDeviceLabel,
     lockNotice,
     isAdminUnlocked,
     isMasterAdminOrOwner,
+    staffRole,
+    staffDisplayName,
+    isSuperAdmin,
     clearLockNotice,
     redeemTrialPin,
     registerSelfServiceTrial,
     confirmPendingTrialEntry,
     markAdminSessionActive,
     enterBenchAsAdmin,
+    loginAdminWithGoogle,
   } = useTrialAccess();
 
   const [landingStage, setLandingStage] = useState<'WELCOME_INTRO' | 'PIN_GATE'>(() =>
-    accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED' || Boolean(lockNotice)
+    accessMode === 'TRIAL_EXPIRED' ||
+    accessMode === 'TRIAL_REVOKED' ||
+    accessMode === 'SESSION_REPLACED' ||
+    Boolean(lockNotice)
       ? 'PIN_GATE'
       : 'WELCOME_INTRO'
   );
-  const [activeTab, setActiveTab] = useState<LandingGateTab>('SELF_SERVICE_TRIAL');
+  const [activeTab, setActiveTab] = useState<LandingGateTab>(() =>
+    accessMode === 'SESSION_REPLACED' ? 'PIN_ENTRY' : 'SELF_SERVICE_TRIAL'
+  );
   const [techName, setTechName] = useState('');
   const [techBay, setTechBay] = useState(() => getDefaultWorkstationLabel());
   const [isRegisteringSelfService, setIsRegisteringSelfService] = useState(false);
@@ -323,8 +337,17 @@ export const IntroductionPinLandingPage: React.FC = () => {
   }, [loadAdminConfigAndList]);
 
   useEffect(() => {
-    if (authError || lockNotice || accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED') {
+    if (
+      authError ||
+      lockNotice ||
+      accessMode === 'TRIAL_EXPIRED' ||
+      accessMode === 'TRIAL_REVOKED' ||
+      accessMode === 'SESSION_REPLACED'
+    ) {
       setLandingStage('PIN_GATE');
+      if (accessMode === 'SESSION_REPLACED') {
+        setActiveTab('PIN_ENTRY');
+      }
     }
   }, [authError, lockNotice, accessMode]);
 
@@ -356,8 +379,12 @@ export const IntroductionPinLandingPage: React.FC = () => {
           `4-Hour Free Pass activated for ${trimmedName}! PIN: ${res.formattedPin} (saved for workstation recovery).`
         );
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Unable to complete trial registration.';
-        setErrorMsg(msg);
+        if (err instanceof TrialRegistrationError && err.code === 'DEVICE_TRIAL_ALREADY_USED') {
+          setErrorMsg(null);
+        } else {
+          const msg = err instanceof Error ? err.message : 'Unable to complete trial registration.';
+          setErrorMsg(msg);
+        }
         playSystemLockSound();
       } finally {
         setIsRegisteringSelfService(false);
@@ -530,23 +557,52 @@ export const IntroductionPinLandingPage: React.FC = () => {
     setSuccessMsg(null);
     if (!masterPinInput.trim()) {
       playSystemLockSound('error');
-      setErrorMsg('Enter the Master Admin PIN.');
+      setErrorMsg('Enter your Super Admin, Admin, or Professor PIN.');
       return;
     }
     setLoading(true);
     try {
-      await loginAdminMasterPinClient(masterPinInput.trim());
+      const result = await loginAdminMasterPinClient(masterPinInput.trim());
       playAccessGrantedChime();
       setMasterPinInput('');
       setShowMasterPin(false);
       markAdminSessionActive(true);
       const list = await fetchAdminTrialPinsList();
       setAdminTrials(list.trials);
-      setSuccessMsg('Admin Master authenticated. Generate trial PINs below or enter the bench lab.');
+      setSuccessMsg(
+        `${formatStaffRoleLabel(result.profile.role)} (${result.profile.displayName}) authenticated. Generate 4h–1y access PINs below or enter the bench lab.`
+      );
     } catch (err: unknown) {
       playSystemLockSound('error');
-      setErrorMsg(err instanceof Error ? err.message : 'Incorrect Master Admin PIN.');
+      setErrorMsg(err instanceof Error ? err.message : 'Incorrect Staff or Master Admin PIN.');
       void loadAdminConfigAndList();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleStaffLogin = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLoading(true);
+    try {
+      if (!googleUser) {
+        await signInWithGoogle();
+      }
+      const profile = await loginAdminWithGoogle();
+      playAccessGrantedChime();
+      const list = await fetchAdminTrialPinsList();
+      setAdminTrials(list.trials);
+      setSuccessMsg(
+        `${formatStaffRoleLabel(profile.role)} (${profile.displayName}) authenticated via Google.`
+      );
+    } catch (err: unknown) {
+      playSystemLockSound('error');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Google account is not assigned as Super Admin, Admin, or Professor.'
+      );
     } finally {
       setLoading(false);
     }
@@ -610,10 +666,10 @@ export const IntroductionPinLandingPage: React.FC = () => {
       const list = await fetchAdminTrialPinsList();
       setAdminTrials(list.trials);
       setSuccessMsg(
-        `Issued ${res.formattedPin} (${formatTrialDurationLabel(res.trial.durationHours, 'full')} single-device trial PIN).`
+        `Issued ${res.formattedPin} (${formatTrialDurationLabel(res.trial.durationHours, 'full')} switchable single-session pass).`
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate 8-digit trial PIN.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate 8-digit access PIN.');
     } finally {
       setLoading(false);
     }
@@ -687,6 +743,8 @@ export const IntroductionPinLandingPage: React.FC = () => {
 
   const pinSlots = Array.from({ length: 8 }, (_, idx) => pinDigits[idx] ?? '');
   const isExpiredOrRevoked = accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED';
+  const isSessionReplaced = accessMode === 'SESSION_REPLACED';
+  const hasUsedFreeTrialOnDevice = Boolean(deviceTrialEligibility?.hasUsedFreeTrial);
 
   return (
     <div className="relative isolate min-h-[100dvh] w-full overflow-x-hidden aelp-luxury-shell text-[#EAF3FF] font-body flex flex-col">
@@ -1058,21 +1116,21 @@ export const IntroductionPinLandingPage: React.FC = () => {
             {/* Hairline Key-Value Policy Table (Zero Cards-Within-Cards) */}
             <div className="border-t border-[#203653] pt-5 space-y-3.5 text-sm">
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 border-b border-[#203653]/60 pb-3">
-                <span className="font-medium text-[#91A4BD]">Access Rule</span>
+                <span className="font-medium text-[#91A4BD]">Free Trial Rule</span>
                 <span className="font-mono text-xs sm:text-sm text-[#EAF3FF]">
-                  Verified 8-digit Admin PIN required prior to entry
+                  1 complimentary 4-hour pass per device (device-locked)
                 </span>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 border-b border-[#203653]/60 pb-3">
-                <span className="font-medium text-[#91A4BD]">Trial Window</span>
+                <span className="font-medium text-[#91A4BD]">Extended Passes</span>
                 <span className="font-mono text-xs sm:text-sm text-[#EAF3FF] tabular-nums">
-                  3h–6h or 30d / 3m / 6m / 1y from first login
+                  4h–1 year issued by Super Admin, Admin, or Professor
                 </span>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 border-b border-[#203653]/60 pb-3">
-                <span className="font-medium text-[#91A4BD]">Workstation Lock</span>
+                <span className="font-medium text-[#91A4BD]">Multi-Device Policy</span>
                 <span className="font-mono text-xs sm:text-sm text-[#EAF3FF] tabular-nums">
-                  Single device limit ({workstationId.slice(0, 14)}...)
+                  Staff passes switch devices · 1 active session ({workstationId.slice(0, 12)}...)
                 </span>
               </div>
             </div>
@@ -1232,14 +1290,18 @@ export const IntroductionPinLandingPage: React.FC = () => {
               className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs backdrop-blur-md transition-colors ${
                 isExpiredOrRevoked
                   ? 'border-[#FF4D62]/60 bg-[#2A0E15]/85 text-[#FFC2CA] shadow-[0_0_24px_rgba(255,77,98,0.18)]'
-                  : isAdminUnlocked
-                    ? 'border-[#20D889]/55 bg-[#0A261B]/80 text-[#9BF3CB] shadow-[0_0_24px_rgba(32,216,137,0.15)]'
-                    : 'border-[#19C8F5]/35 bg-[#0E192A]/85 text-[#C7DCF5] shadow-[0_0_24px_rgba(25,200,245,0.14)]'
+                  : isSessionReplaced
+                    ? 'border-[#FFB020]/60 bg-[#231907]/85 text-[#FFE0A3] shadow-[0_0_24px_rgba(255,176,32,0.16)]'
+                    : isAdminUnlocked
+                      ? 'border-[#20D889]/55 bg-[#0A261B]/80 text-[#9BF3CB] shadow-[0_0_24px_rgba(32,216,137,0.15)]'
+                      : 'border-[#19C8F5]/35 bg-[#0E192A]/85 text-[#C7DCF5] shadow-[0_0_24px_rgba(25,200,245,0.14)]'
               }`}
             >
               <span className="flex items-center gap-2 font-medium">
                 {isExpiredOrRevoked ? (
                   <AlertTriangle className="h-4 w-4 text-[#FF4D62] shrink-0" aria-hidden="true" />
+                ) : isSessionReplaced ? (
+                  <AlertTriangle className="h-4 w-4 text-[#FFB020] shrink-0" aria-hidden="true" />
                 ) : isAdminUnlocked ? (
                   <Unlock className="h-4 w-4 text-[#20D889] shrink-0" aria-hidden="true" />
                 ) : (
@@ -1247,12 +1309,14 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 )}
                 <span>
                   {accessMode === 'TRIAL_REVOKED'
-                    ? 'Bench Lab Locked · Trial PIN Revoked'
+                    ? 'Bench Lab Locked · Access PIN Revoked'
                     : accessMode === 'TRIAL_EXPIRED'
-                      ? 'Bench Lab Locked · Trial Session Expired'
-                      : isAdminUnlocked
-                        ? 'Admin Master Verified · Ready to Enter Bench Lab'
-                        : 'Bench Lab Locked · Verification Required'}
+                      ? 'Bench Lab Locked · Session Expired'
+                      : isSessionReplaced
+                        ? 'Auto-Logged Out · Signed In On Another Device'
+                        : isAdminUnlocked
+                          ? `${formatStaffRoleLabel(staffRole)} Verified · Ready to Enter Bench Lab`
+                          : 'Bench Lab Locked · Verification Required'}
                 </span>
               </span>
               <span className="font-mono text-[10.5px] uppercase tracking-wider text-[#19C8F5] tabular-nums">
@@ -1347,7 +1411,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 ) : (
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <span>Admin Master</span>
+                <span>Staff / Admin</span>
               </button>
             </div>
 
@@ -1355,14 +1419,32 @@ export const IntroductionPinLandingPage: React.FC = () => {
             {(lockNotice || errorMsg || authError) && (
               <div
                 role="alert"
-                className="rounded-lg border border-[#FF4D62]/50 bg-[#2A0E15] px-3.5 py-2.5 text-xs text-[#FFC2CA] space-y-2.5"
+                data-testid={isSessionReplaced && !errorMsg && !authError ? 'session-replaced-banner' : undefined}
+                className={`rounded-lg border px-3.5 py-2.5 text-xs space-y-2.5 ${
+                  isSessionReplaced && !errorMsg && !authError
+                    ? 'border-[#FFB020]/55 bg-[#231907] text-[#FFE0A3]'
+                    : 'border-[#FF4D62]/50 bg-[#2A0E15] text-[#FFC2CA]'
+                }`}
               >
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle
-                    className="h-4 w-4 text-[#FF4D62] shrink-0 mt-0.5"
+                    className={`h-4 w-4 shrink-0 mt-0.5 ${
+                      isSessionReplaced && !errorMsg && !authError
+                        ? 'text-[#FFB020]'
+                        : 'text-[#FF4D62]'
+                    }`}
                     aria-hidden="true"
                   />
-                  <span className="leading-relaxed">{errorMsg || authError || lockNotice}</span>
+                  <div className="space-y-1 leading-relaxed">
+                    <div>{errorMsg || authError || lockNotice}</div>
+                    {isSessionReplaced && !errorMsg && !authError && (
+                      <div className="font-mono text-[11px] text-[#FFD88A]/90">
+                        {replacedByDeviceLabel
+                          ? `Active workstation: ${replacedByDeviceLabel}. Re-enter your 8-digit PIN below to transfer access back to this workstation.`
+                          : 'Re-enter your 8-digit PIN below to transfer the single active session back to this workstation.'}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {!errorMsg &&
@@ -1501,99 +1583,167 @@ export const IntroductionPinLandingPage: React.FC = () => {
               </div>
             )}
 
-            {/* TAB: SELF-SERVICE 4-HOUR TRIAL REGISTRATION */}
+            {/* TAB: SELF-SERVICE 4-HOUR TRIAL REGISTRATION (ONE DEVICE, ONE TRIAL ONLY) */}
             {activeTab === 'SELF_SERVICE_TRIAL' && !registeredPass && (
-              <form onSubmit={handleSelfServiceSubmit} className="space-y-4">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label
-                      htmlFor="self-service-tech-name"
-                      className="block text-sm font-semibold text-[#EAF3FF]"
-                    >
-                      Technician Name / Trainee ID
-                    </label>
-                    <span className="font-mono text-[11px] text-[#19C8F5] font-medium">
-                      Self-Service
-                    </span>
-                  </div>
-                  <div className="relative">
-                    <User
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6F849F]"
+              hasUsedFreeTrialOnDevice ? (
+                <div
+                  data-testid="device-trial-already-used-card"
+                  className="rounded-xl border border-[#FFB020]/50 bg-[#181207]/90 p-4 space-y-3.5"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle
+                      className="h-5 w-5 text-[#FFB020] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
-                    <input
-                      id="self-service-tech-name"
-                      type="text"
-                      value={techName}
-                      onChange={(e) => {
-                        setTechName(e.target.value);
-                        if (errorMsg) setErrorMsg(null);
-                      }}
-                      placeholder="e.g. Ruben Llego / Diagnostic Tech"
-                      maxLength={80}
-                      autoComplete="name"
-                      className="w-full min-h-[44px] rounded-lg border border-[#203653] bg-[#050A12] pl-10 pr-3 text-sm text-[#EAF3FF] placeholder-[#6F849F] focus:border-[#19C8F5] focus:outline-none focus:ring-1 focus:ring-[#19C8F5]"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="self-service-bay-label"
-                    className="block text-xs font-semibold text-[#91A4BD]"
-                  >
-                    Shop Bay / Workstation Label
-                  </label>
-                  <div className="relative">
-                    <Laptop
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6F849F]"
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="self-service-bay-label"
-                      type="text"
-                      value={techBay}
-                      onChange={(e) => setTechBay(e.target.value)}
-                      placeholder="e.g. Bay 2 Scope Cart"
-                      maxLength={80}
-                      className="w-full min-h-[44px] rounded-lg border border-[#203653] bg-[#050A12] pl-10 pr-3 font-mono text-xs text-[#EAF3FF] placeholder-[#6F849F] focus:border-[#19C8F5] focus:outline-none focus:ring-1 focus:ring-[#19C8F5]"
-                    />
-                  </div>
-                </div>
-
-                {/* Locked 4-Hour Duration Badge */}
-                <div className="rounded-lg border border-[#19C8F5]/35 bg-[#081729]/80 p-3 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#19C8F5]">
-                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Trial Window: 4 Hours (Complimentary)</span>
+                    <div className="space-y-1">
+                      <h3 className="font-hud text-sm font-bold text-[#FFE0A3] tracking-wide">
+                        Device Free Trial Already Used
+                      </h3>
+                      <p className="text-xs leading-relaxed text-[#D9E8FA]">
+                        Each device is limited to one complimentary 4-hour free trial. This workstation
+                        is marked as having already registered a trial account and cannot generate
+                        another free trial.
+                      </p>
                     </div>
-                    <span className="font-mono text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-[#19C8F5]/20 text-[#19C8F5] border border-[#19C8F5]/40">
-                      Fixed 4h Pass
-                    </span>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-[#91A4BD]">
-                    Grants instant single-workstation lease with full MNA bench solver, dual-channel oscilloscope, and AI diagnostics. Extended durations (30 days to 1 year) are managed by Shop Admin.
+
+                  <div className="rounded-lg border border-[#203653] bg-[#060C16] p-3 font-mono text-[11px] tabular-nums space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#91A4BD]">Marked Device</span>
+                      <span className="text-[#EAF3FF] font-semibold">
+                        {deviceTrialEligibility?.maskedDeviceId || `${workstationId.slice(0, 14)}...`}
+                      </span>
+                    </div>
+                    {deviceTrialEligibility?.claimedAtMs && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#91A4BD]">Trial Claimed</span>
+                        <span className="text-[#FFB020] font-semibold">
+                          {new Date(deviceTrialEligibility.claimedAtMs).toLocaleString()}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#91A4BD]">Next Step</span>
+                      <span className="text-[#19C8F5]">Redeem Staff-Issued 8-Digit PIN</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="switch-to-staff-pin-entry-btn"
+                    onClick={() => {
+                      playCockpitTabDetent();
+                      setActiveTab('PIN_ENTRY');
+                      setErrorMsg(null);
+                      window.requestAnimationFrame(() => pinInputRef.current?.focus());
+                    }}
+                    className="w-full min-h-[44px] rounded-lg bg-[#1677FF] hover:bg-[#3B8BFF] text-white font-hud font-bold text-xs uppercase tracking-wider inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <KeyRound className="h-4 w-4" aria-hidden="true" />
+                    <span>Enter Staff-Issued Access PIN</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <p className="text-[11px] text-[#91A4BD] leading-relaxed text-center">
+                    Extended accounts (4 hours to 1 year) are issued by a Super Admin, Admin, or
+                    Professor and can switch across devices (one active session at a time).
                   </p>
                 </div>
+              ) : (
+                <form onSubmit={handleSelfServiceSubmit} className="space-y-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="self-service-tech-name"
+                        className="block text-sm font-semibold text-[#EAF3FF]"
+                      >
+                        Technician Name / Trainee ID
+                      </label>
+                      <span className="font-mono text-[11px] text-[#19C8F5] font-medium">
+                        1 Trial Per Device
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <User
+                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6F849F]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="self-service-tech-name"
+                        type="text"
+                        value={techName}
+                        onChange={(e) => {
+                          setTechName(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        placeholder="e.g. Ruben Llego / Diagnostic Tech"
+                        maxLength={80}
+                        autoComplete="name"
+                        className="w-full min-h-[44px] rounded-lg border border-[#203653] bg-[#050A12] pl-10 pr-3 text-sm text-[#EAF3FF] placeholder-[#6F849F] focus:border-[#19C8F5] focus:outline-none focus:ring-1 focus:ring-[#19C8F5]"
+                        required
+                      />
+                    </div>
+                  </div>
 
-                <button
-                  type="submit"
-                  disabled={isRegisteringSelfService || !techName.trim()}
-                  className="w-full min-h-[46px] rounded-lg bg-[#19C8F5] hover:bg-[#38BDF8] disabled:opacity-50 text-[#050A12] font-hud font-bold text-sm tracking-wider uppercase inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-[#19C8F5]/20"
-                >
-                  {isRegisteringSelfService ? (
-                    <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Sparkles className="h-4 w-4 text-[#050A12]" aria-hidden="true" />
-                  )}
-                  <span>
-                    {isRegisteringSelfService ? 'Activating 4-Hour Pass...' : 'Activate 4-Hour Free Pass'}
-                  </span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </form>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="self-service-bay-label"
+                      className="block text-xs font-semibold text-[#91A4BD]"
+                    >
+                      Shop Bay / Workstation Label
+                    </label>
+                    <div className="relative">
+                      <Laptop
+                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6F849F]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="self-service-bay-label"
+                        type="text"
+                        value={techBay}
+                        onChange={(e) => setTechBay(e.target.value)}
+                        placeholder="e.g. Bay 2 Scope Cart"
+                        maxLength={80}
+                        className="w-full min-h-[44px] rounded-lg border border-[#203653] bg-[#050A12] pl-10 pr-3 font-mono text-xs text-[#EAF3FF] placeholder-[#6F849F] focus:border-[#19C8F5] focus:outline-none focus:ring-1 focus:ring-[#19C8F5]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Locked 4-Hour Duration Badge */}
+                  <div className="rounded-lg border border-[#19C8F5]/35 bg-[#081729]/80 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#19C8F5]">
+                        <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Free Trial Window: 4 Hours Only</span>
+                      </div>
+                      <span className="font-mono text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-[#19C8F5]/20 text-[#19C8F5] border border-[#19C8F5]/40">
+                        One Per Device
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-[#91A4BD]">
+                      Each device receives one complimentary 4-hour trial locked to this workstation.
+                      Longer durations (4 hours to 1 year) with switchable multi-device access are
+                      issued by a Super Admin, Admin, or Professor.
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isRegisteringSelfService || !techName.trim()}
+                    className="w-full min-h-[46px] rounded-lg bg-[#19C8F5] hover:bg-[#38BDF8] disabled:opacity-50 text-[#050A12] font-hud font-bold text-sm tracking-wider uppercase inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-[#19C8F5]/20"
+                  >
+                    {isRegisteringSelfService ? (
+                      <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="h-4 w-4 text-[#050A12]" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isRegisteringSelfService ? 'Activating 4-Hour Pass...' : 'Activate 4-Hour Free Pass'}
+                    </span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </form>
+              )
             )}
 
             {/* TAB 2: TECHNICIAN 8-DIGIT PIN ENTRY */}
@@ -1767,7 +1917,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                   <label className="block">
                     <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[#91A4BD]">
                       <Laptop className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Workstation Name (Single-Device Binding)</span>
+                      <span>Workstation Name (Active Session Label)</span>
                     </span>
                     <input
                       type="text"
@@ -1799,9 +1949,9 @@ export const IntroductionPinLandingPage: React.FC = () => {
                       }}
                       className="text-xs text-[#91A4BD] hover:text-[#FFB020] transition-colors cursor-pointer"
                     >
-                      Have a Master Admin PIN?{' '}
+                      Super Admin, Admin, or Professor?{' '}
                       <span className="underline text-[#FFB020] font-medium">
-                        Switch to Admin Master Login
+                        Switch to Staff &amp; Admin Console
                       </span>
                     </button>
                   </div>
@@ -1905,10 +2055,10 @@ export const IntroductionPinLandingPage: React.FC = () => {
                     <form onSubmit={handleAdminMasterLogin} className="space-y-3.5">
                       <div>
                         <h2 className="text-sm font-semibold text-[#EAF3FF]">
-                          Admin Master Verification
+                          Super Admin, Admin &amp; Professor Console
                         </h2>
                         <p className="text-xs text-[#91A4BD] mt-1">
-                          Enter the Master Admin PIN to issue 8-digit trial PINs (3h to 1 year) or open the bench lab directly as administrator.
+                          Enter your Master Admin PIN or assigned Staff PIN (Admin / Professor) to issue 4h–1y switchable passes, or unlock with your assigned Google account.
                         </p>
                       </div>
                       {adminConfig.envPinPolicyError && (
@@ -1932,13 +2082,13 @@ export const IntroductionPinLandingPage: React.FC = () => {
                           spellCheck={false}
                           value={masterPinInput}
                           onChange={(e) => setMasterPinInput(e.target.value)}
-                          placeholder="Enter Master Admin PIN"
+                          placeholder="Enter Super Admin, Admin, or Professor PIN"
                           className="w-full rounded-md border border-[#203653] bg-[#050A12] pl-3.5 pr-10 py-2.5 font-mono text-sm text-[#EAF3FF] placeholder:text-[#5F748E] focus:border-[#FFB020] focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => setShowMasterPin((v) => !v)}
-                          aria-label={showMasterPin ? 'Hide Master PIN' : 'Show Master PIN'}
+                          aria-label={showMasterPin ? 'Hide Staff PIN' : 'Show Staff PIN'}
                           className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#91A4BD] hover:text-[#EAF3FF] cursor-pointer"
                         >
                           {showMasterPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -1949,17 +2099,30 @@ export const IntroductionPinLandingPage: React.FC = () => {
                         disabled={loading || !masterPinInput.trim()}
                         className="w-full min-h-[46px] rounded-md bg-[#FFB020] px-4 py-2.5 text-sm font-semibold text-[#060B14] transition-colors hover:bg-[#FFC24D] disabled:opacity-50 cursor-pointer"
                       >
-                        {loading ? 'Verifying...' : 'Unlock Admin Generator'}
+                        {loading ? 'Verifying...' : 'Unlock Staff & Admin Console'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={loading || isSigningIn}
+                        onClick={() => void handleGoogleStaffLogin()}
+                        className="w-full min-h-[42px] rounded-md border border-[#203653] bg-[#0E192A] px-4 py-2 text-xs font-semibold text-[#EAF3FF] hover:border-[#19C8F5]/70 hover:bg-[#132238] disabled:opacity-50 cursor-pointer inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <LogIn className="h-3.5 w-3.5 text-[#19C8F5]" aria-hidden="true" />
+                        <span>Unlock with Assigned Google Staff Account</span>
                       </button>
                     </form>
                   )
                 ) : (
                   <div className="space-y-4">
-                    {/* Admin Quick Entry + Lock Row */}
+                    {/* Admin Quick Entry + Role Badge + Lock Row */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#203653]">
-                      <span className="flex items-center gap-1.5 text-xs font-semibold text-[#20D889]">
-                        <Unlock className="h-4 w-4" aria-hidden="true" />
-                        <span>Admin Master Verified</span>
+                      <span className="flex items-center gap-2 text-xs font-semibold text-[#20D889]">
+                        <Unlock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{staffDisplayName || formatStaffRoleLabel(staffRole)}</span>
+                        <span className="rounded border border-[#FFB020]/50 bg-[#FFB020]/12 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#FFB020]">
+                          {formatStaffRoleLabel(staffRole)}
+                        </span>
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -1973,7 +2136,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                           <span>Enter Bench Lab</span>
                           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
-                        {!adminConfig?.masterEnvConfigured && (
+                        {isSuperAdmin && !adminConfig?.masterEnvConfigured && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1995,7 +2158,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {showChangePinForm && !adminConfig?.masterEnvConfigured && (
+                    {isSuperAdmin && showChangePinForm && !adminConfig?.masterEnvConfigured && (
                       <form
                         onSubmit={handleChangeMasterPin}
                         className="rounded-lg border border-[#FFB020]/45 bg-[#050A12] p-3.5 space-y-2.5"
@@ -2038,19 +2201,19 @@ export const IntroductionPinLandingPage: React.FC = () => {
                       </form>
                     )}
 
-                    {/* Issue New 8-Digit Trial PIN */}
+                    {/* Issue New 8-Digit Staff-Issued Pass (4h to 1 Year) */}
                     <form onSubmit={handleGeneratePin} className="space-y-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
                         <span className="text-xs font-semibold text-[#EAF3FF]">
-                          Generate 8-Digit Technician PIN
+                          Generate 8-Digit Access PIN (4h–1y)
                         </span>
-                        <span className="text-[11px] font-mono text-[#91A4BD]">
-                          Single device · Starts on login
+                        <span className="text-[11px] font-mono text-[#19C8F5]">
+                          Switchable devices · 1 active session
                         </span>
                       </div>
 
                       <div className="grid grid-cols-4 gap-2">
-                        {TRIAL_DURATION_PRESETS.map((preset) => (
+                        {STAFF_DURATION_PRESETS.map((preset) => (
                           <button
                             key={preset.hours}
                             type="button"
@@ -2072,7 +2235,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                           type="text"
                           value={trialNotes}
                           onChange={(e) => setTrialNotes(e.target.value)}
-                          placeholder="Technician / Bay note (optional)"
+                          placeholder="Student / Technician / Bay note (optional)"
                           maxLength={100}
                           className="flex-1 rounded-md border border-[#203653] bg-[#050A12] px-3 py-2 text-xs text-[#EAF3FF] placeholder:text-[#5F748E] focus:border-[#FFB020] focus:outline-none"
                         />
@@ -2094,7 +2257,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                           <span>
                             Issued {formatTrialDurationLabel(generatedPinBanner.durationHours, 'full')} PIN
                           </span>
-                          <span className="font-mono">Single Device Only</span>
+                          <span className="font-mono">Switchable · 1 Active Session</span>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-mono text-2xl font-bold tracking-wider text-white tabular-nums">
@@ -2127,7 +2290,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                     <div className="space-y-2 border-t border-[#203653] pt-3">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-[#EAF3FF]">
-                          Issued Trial PIN Registry ({adminTrials.length})
+                          Issued Access PIN Registry ({adminTrials.length})
                         </span>
                         <button
                           type="button"
@@ -2141,7 +2304,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
 
                       {adminTrials.length === 0 ? (
                         <p className="text-xs text-[#91A4BD] py-2">
-                          No 8-digit trial PINs issued yet.
+                          No 8-digit access PINs issued yet.
                         </p>
                       ) : (
                         <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
@@ -2151,10 +2314,13 @@ export const IntroductionPinLandingPage: React.FC = () => {
                               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#203653] bg-[#050A12] px-3 py-2 text-xs font-mono tabular-nums"
                             >
                               <div className="min-w-0">
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-bold text-[#EAF3FF]">{rec.maskedPin}</span>
                                   <span className="text-[#91A4BD]">
                                     {formatTrialDurationLabel(rec.durationHours, 'short')}
+                                  </span>
+                                  <span className="rounded border border-[#203653] bg-[#0A1220] px-1.5 py-0.2 text-[9.5px] text-[#B8CAE2]">
+                                    {formatStaffRoleLabel(rec.issuedByRole)}
                                   </span>
                                   <span
                                     className={

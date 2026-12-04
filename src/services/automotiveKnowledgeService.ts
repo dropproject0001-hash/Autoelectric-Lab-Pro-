@@ -23,6 +23,7 @@ import {
   migrateCatalogV1ToV2,
   validateKnowledgeRecordProvenance,
 } from './knowledgeMigrationService';
+import { toSafeExternalHttpUrl } from '../utils/safeExternalUrl';
 import {
   buildArchiveOrgToyotaRepairReferences,
   buildArchiveOrgToyotaVehicleModels,
@@ -566,13 +567,27 @@ export function importCatalogFromJson(jsonString: string): CatalogImportResult {
     const beforeMfgCount = current.manufacturers.length;
     const beforeRefCount = current.repairReferences.length;
 
+    const sanitizedManufacturers = (parsed.manufacturers || []).map((m) => ({
+      ...m,
+      catalogUrl: toSafeExternalHttpUrl(m?.catalogUrl) || '',
+    }));
+    const sanitizedReferences = parsed.repairReferences.map((r) => ({
+      ...r,
+      source: r?.source
+        ? {
+            ...r.source,
+            originalUrl: toSafeExternalHttpUrl(r.source.originalUrl) || '',
+          }
+        : r.source,
+    }));
+
     const mergedRaw = deduplicateCatalog({
       ...current,
       ...parsed,
       generatedAt: pickLatestIsoTimestamp(current.generatedAt, parsed.generatedAt),
-      manufacturers: [...current.manufacturers, ...(parsed.manufacturers || [])],
+      manufacturers: [...current.manufacturers, ...sanitizedManufacturers],
       vehicles: [...current.vehicles, ...parsed.vehicles],
-      repairReferences: [...current.repairReferences, ...parsed.repairReferences],
+      repairReferences: [...current.repairReferences, ...sanitizedReferences],
       systems:
         parsed.systems && parsed.systems.length > 0 ? parsed.systems : current.systems,
     });

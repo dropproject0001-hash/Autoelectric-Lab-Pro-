@@ -121,7 +121,11 @@ async function startServer() {
     });
 
     // Serve HTML with Vite dev transform for script loading
-    app.use('*', async (req, res, next) => {
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
       const url = req.originalUrl;
       try {
         const vite = await vitePromise;
@@ -144,7 +148,11 @@ async function startServer() {
     const distPath = path.resolve(rootDir, 'dist');
     app.use(express.static(distPath));
 
-    app.use('*', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }

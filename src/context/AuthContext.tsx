@@ -12,7 +12,7 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, runTransaction, serverTimestamp, Timestamp } from 'firebase/firestore';
 import {
   db,
   firebaseAuth,
@@ -78,43 +78,87 @@ const AuthContext = createContext<AuthContextValue>({
   retryCloudSync: async () => {},
 });
 
+const USER_PROFILE_ALLOWED_KEYS = new Set(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']);
+const inFlightProfileSyncs = new Map<string, Promise<void>>();
+
 async function ensureUserProfileDocument(user: User): Promise<void> {
   if (!db || !user.uid || !user.email || !user.emailVerified) return;
-  const profilePath = `users/${user.uid}`;
-  const profileRef = doc(db, 'users', user.uid);
   const cleanEmail = user.email.trim().slice(0, 254);
+  if (cleanEmail.length < 3) return;
   const cleanDisplayName = user.displayName ? user.displayName.trim().slice(0, 120) : undefined;
 
-  try {
-    const existingSnap = await getDoc(profileRef);
-    if (existingSnap.exists()) {
-      const updatePayload: Record<string, unknown> = {
-        email: cleanEmail,
-        updatedAt: serverTimestamp(),
-      };
-      if (cleanDisplayName !== undefined) {
-        updatePayload.displayName = cleanDisplayName;
-      }
-      await updateDoc(profileRef, updatePayload);
-    } else {
-      const createPayload: Record<string, unknown> = {
-        uid: user.uid,
-        email: cleanEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (cleanDisplayName !== undefined) {
-        createPayload.displayName = cleanDisplayName;
-      }
-      await setDoc(profileRef, createPayload);
-    }
-  } catch (err) {
-    try {
-      handleFirestoreError(err, OperationType.WRITE, profilePath);
-    } catch {
-      // Non-fatal: offline IndexedDB storage remains operational
-    }
+  const existingPromise = inFlightProfileSyncs.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
   }
+
+  const profilePath = `users/${user.uid}`;
+  const profileRef = doc(db, 'users', user.uid);
+
+  const syncPromise = (async () => {
+    try {
+      await runTransaction(db, async (tx) => {
+        const existingSnap = await tx.get(profileRef);
+        if (!existingSnap.exists()) {
+          const createPayload: Record<string, unknown> = {
+            uid: user.uid,
+            email: cleanEmail,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (cleanDisplayName !== undefined) {
+            createPayload.displayName = cleanDisplayName;
+          }
+          tx.set(profileRef, createPayload);
+          return;
+        }
+
+        const existingData = existingSnap.data() as Record<string, unknown>;
+        const existingKeys = Object.keys(existingData);
+        const hasValidCreatedAt = existingData.createdAt instanceof Timestamp;
+        const isAlreadyStrictSchema =
+          existingData.uid === user.uid &&
+          typeof existingData.email === 'string' &&
+          hasValidCreatedAt &&
+          existingData.updatedAt instanceof Timestamp &&
+          existingKeys.every((key) => USER_PROFILE_ALLOWED_KEYS.has(key));
+
+        if (isAlreadyStrictSchema) {
+          const updatePayload: Record<string, unknown> = {
+            email: cleanEmail,
+            updatedAt: serverTimestamp(),
+          };
+          if (cleanDisplayName !== undefined) {
+            updatePayload.displayName = cleanDisplayName;
+          }
+          tx.update(profileRef, updatePayload);
+        } else {
+          // Migrate legacy/incomplete profile document cleanly to the strict schema
+          const migratedPayload: Record<string, unknown> = {
+            uid: user.uid,
+            email: cleanEmail,
+            createdAt: hasValidCreatedAt ? existingData.createdAt : serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (cleanDisplayName !== undefined) {
+            migratedPayload.displayName = cleanDisplayName;
+          }
+          tx.set(profileRef, migratedPayload);
+        }
+      });
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, profilePath);
+      } catch {
+        // Non-fatal: offline IndexedDB storage remains operational
+      }
+    } finally {
+      inFlightProfileSyncs.delete(user.uid);
+    }
+  })();
+
+  inFlightProfileSyncs.set(user.uid, syncPromise);
+  return syncPromise;
 }
 
 const SAFE_FIREBASE_PROJECT_ID_REGEX = /^[a-z0-9-]+$/;

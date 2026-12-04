@@ -10,6 +10,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { MasterAdminProof } from './adminMasterPinService';
 import {
   type PublicTrialPinRecord,
+  type StaffRole,
   verifyAdminSessionToken,
   verifyTrialBearerToken,
 } from './trialPinService';
@@ -27,6 +28,9 @@ export interface AuthenticatedRequest extends Request {
   authUser?: VerifiedFirebaseUser;
   trialAccess?: PublicTrialPinRecord;
   isPinAdmin?: boolean;
+  staffRole?: StaffRole;
+  staffId?: string | null;
+  staffDisplayName?: string;
   masterAdminProof?: MasterAdminProof;
 }
 
@@ -420,15 +424,19 @@ export interface VerifiedAccessResult {
   statusCode?: number;
   code?: string;
   error?: string;
+  replacedByDeviceLabel?: string | null;
   authUser?: VerifiedFirebaseUser;
   trialAccess?: PublicTrialPinRecord;
   isPinAdmin?: boolean;
+  staffRole?: StaffRole;
+  staffId?: string | null;
+  staffDisplayName?: string;
 }
 
 /**
  * Verifies any accepted workstation credential:
- * 1) Active 8-digit Trial PIN bearer token (vecl_trial_v1.*)
- * 2) Master Admin PIN session token (vecl_admin_v1.*)
+ * 1) Active 8-digit Trial/Pass PIN bearer token (vecl_trial_v1.*)
+ * 2) Staff/Master Admin PIN session token (vecl_admin_v1.*)
  * 3) Verified Firebase Auth ID token (Google Sign-In)
  */
 export async function verifyAnyAccessBearerToken(
@@ -453,6 +461,7 @@ export async function verifyAnyAccessBearerToken(
         statusCode: check.statusCode || 401,
         code: check.code || 'INVALID_TOKEN',
         error: check.error || 'Trial PIN session invalid.',
+        replacedByDeviceLabel: check.replacedByDeviceLabel ?? null,
       };
     }
     return {
@@ -468,7 +477,7 @@ export async function verifyAnyAccessBearerToken(
 
   if (token.startsWith('vecl_admin_v1.')) {
     const adminCheck = verifyAdminSessionToken(token);
-    if (!adminCheck.valid) {
+    if (!adminCheck.valid || !adminCheck.payload) {
       return {
         valid: false,
         statusCode: 401,
@@ -476,14 +485,18 @@ export async function verifyAnyAccessBearerToken(
         error: adminCheck.error || 'Admin session token invalid.',
       };
     }
+    const role: StaffRole = adminCheck.payload.role ?? 'SUPER_ADMIN';
     return {
       valid: true,
       authUser: {
-        uid: 'pin-admin:master',
-        email: null,
+        uid: adminCheck.payload.staffId ? `staff:${adminCheck.payload.staffId}` : 'pin-admin:master',
+        email: adminCheck.payload.email ?? null,
         emailVerified: true,
       },
       isPinAdmin: true,
+      staffRole: role,
+      staffId: adminCheck.payload.staffId ?? null,
+      staffDisplayName: adminCheck.payload.displayName ?? (role === 'SUPER_ADMIN' ? 'Super Admin' : role),
     };
   }
 
@@ -546,6 +559,9 @@ export async function requireAuthOrTrialSession(
       res.status(verified.statusCode || 401).json({
         error: verified.error || 'Authentication required.',
         code: verified.code || 'INVALID_TOKEN',
+        ...(verified.replacedByDeviceLabel
+          ? { replacedByDeviceLabel: verified.replacedByDeviceLabel }
+          : {}),
       });
       return;
     }
@@ -556,6 +572,9 @@ export async function requireAuthOrTrialSession(
     }
     if (verified.isPinAdmin) {
       req.isPinAdmin = true;
+      req.staffRole = verified.staffRole;
+      req.staffId = verified.staffId ?? null;
+      req.staffDisplayName = verified.staffDisplayName;
     }
     next();
   } catch (err) {

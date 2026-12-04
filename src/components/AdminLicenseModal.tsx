@@ -23,7 +23,9 @@ import {
   KeyRound,
   Laptop,
   Lock,
+  LogIn,
   LogOut,
+  MonitorOff,
   PlusCircle,
   RefreshCw,
   RotateCcw,
@@ -33,12 +35,15 @@ import {
   Sparkles,
   Unlock,
   Upload,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import {
   getDefaultWorkstationLabel,
   getOrCreateWorkstationDeviceId,
 } from '../services/licenseClientService';
+import { useAuth } from '../context/AuthContext';
 import {
   AccessModalTab,
   formatTrialCountdown,
@@ -46,19 +51,26 @@ import {
 } from '../context/TrialAccessContext';
 import {
   AdminPinConfigStatus,
+  AssignedStaffRole,
   changeAdminMasterPinClient,
+  ClientStaffIssuerRecord,
   ClientTrialPinRecord,
+  createStaffIssuerClient,
   fetchAdminPinConfigStatus,
+  formatStaffRoleLabel,
   formatTrialDurationLabel,
   generateAdminTrialPinClient,
   importAdminTrialAuditCsv,
   loginAdminMasterPinClient,
   logoutAdminSessionClient,
   resetAdminTrialDeviceClient,
+  resetClaimedFreeTrialDeviceClient,
   revokeAdminTrialPinClient,
+  rotateStaffIssuerPinClient,
   setAdminPinToken,
+  setStaffIssuerRevocationClient,
   setupFirstRunAdminPinClient,
-  TRIAL_DURATION_PRESETS,
+  STAFF_DURATION_PRESETS,
   TrialAuditEventType,
   TrialDurationHours,
   TrialPinStatus,
@@ -101,9 +113,11 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
   initialTab,
 }) => {
   const shouldReduceMotion = useReducedMotion();
+  const { user: googleUser, signInWithGoogle, isSigningIn } = useAuth();
   const {
     accessMode,
     trialRecord,
+    replacedByDeviceLabel,
     expiresAtMs,
     remainingSeconds,
     activeDeviceCount,
@@ -112,13 +126,19 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
     canUseExports,
     isAdminUnlocked,
     isMasterAdminOrOwner,
+    staffRole,
+    staffDisplayName,
+    isSuperAdmin,
     adminAuditTrials,
     adminAuditLog,
     adminAuditSummary,
+    adminStaffIssuers,
+    adminClaimedDevices,
     adminAuditServerSkewMs,
     adminAuditLoading,
     adminAuditError,
     refreshAdminAuditData,
+    loginAdminWithGoogle,
     lockNotice,
     initialModalTab,
     clearLockNotice,
@@ -137,7 +157,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
   const [pinDigits, setPinDigits] = useState('');
   const [deviceLabelInput, setDeviceLabelInput] = useState(() => getDefaultWorkstationLabel());
 
-  // Master Admin Auth & 3-6h Generator + Audit Log State
+  // Staff / Master Admin Auth & 4h-1y Generator + Governance Console State
   const [adminConfig, setAdminConfig] = useState<AdminPinConfigStatus | null>(null);
   const [masterPinInput, setMasterPinInput] = useState('');
   const [setupPinConfirm, setSetupPinConfirm] = useState('');
@@ -150,7 +170,9 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
   const [unusedPickupHours, setUnusedPickupHours] = useState<number>(72);
   const [trialNotesInput, setTrialNotesInput] = useState('');
   const [newlyGeneratedTrialPin, setNewlyGeneratedTrialPin] = useState<string | null>(null);
-  const [auditViewMode, setAuditViewMode] = useState<'REGISTRY' | 'AUDIT_STREAM'>('REGISTRY');
+  const [auditViewMode, setAuditViewMode] = useState<
+    'REGISTRY' | 'AUDIT_STREAM' | 'STAFF_ROLES' | 'MARKED_DEVICES'
+  >('REGISTRY');
   const [registryStatusFilter, setRegistryStatusFilter] = useState<'ALL' | TrialPinStatus>('ALL');
   const [auditEventFilter, setAuditEventFilter] = useState<'ALL' | TrialAuditEventType>('ALL');
   const [auditSearchQuery, setAuditSearchQuery] = useState('');
@@ -158,6 +180,20 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
   const [adminNowTickMs, setAdminNowTickMs] = useState<number>(() => Date.now());
   const [importingAuditCsv, setImportingAuditCsv] = useState(false);
   const auditCsvFileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  // Super Admin: Staff Issuer Management State
+  const [staffNameInput, setStaffNameInput] = useState('');
+  const [staffRoleInput, setStaffRoleInput] = useState<AssignedStaffRole>('PROFESSOR');
+  const [staffEmailInput, setStaffEmailInput] = useState('');
+  const [staffCustomPinInput, setStaffCustomPinInput] = useState('');
+  const [staffRoleFilter, setStaffRoleFilter] = useState<'ALL' | 'ADMIN' | 'PROFESSOR' | 'REVOKED'>('ALL');
+  const [newlyIssuedStaffPin, setNewlyIssuedStaffPin] = useState<{
+    displayName: string;
+    role: AssignedStaffRole;
+    formattedPin: string;
+    plainPin: string;
+  } | null>(null);
+  const [confirmResetDeviceHash, setConfirmResetDeviceHash] = useState<string | null>(null);
 
   const workstationDeviceId = useMemo(() => getOrCreateWorkstationDeviceId(), []);
 
@@ -270,6 +306,41 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
     });
   }, [adminAuditLog, auditEventFilter, auditSearchQuery]);
 
+  useEffect(() => {
+    if (!isSuperAdmin && (auditViewMode === 'STAFF_ROLES' || auditViewMode === 'MARKED_DEVICES')) {
+      setAuditViewMode('REGISTRY');
+    }
+  }, [auditViewMode, isSuperAdmin]);
+
+  const filteredStaffIssuers = useMemo(() => {
+    const q = auditSearchQuery.trim().toLowerCase();
+    return adminStaffIssuers.filter((staff) => {
+      if (staffRoleFilter === 'REVOKED' && staff.status !== 'REVOKED') return false;
+      if (
+        (staffRoleFilter === 'ADMIN' || staffRoleFilter === 'PROFESSOR') &&
+        (staff.role !== staffRoleFilter || staff.status !== 'ACTIVE')
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return [staff.displayName, staff.email || '', staff.role, staff.staffId]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [adminStaffIssuers, auditSearchQuery, staffRoleFilter]);
+
+  const filteredClaimedDevices = useMemo(() => {
+    const q = auditSearchQuery.trim().toLowerCase();
+    return adminClaimedDevices.filter((dev) => {
+      if (!q) return true;
+      return [dev.maskedDeviceId, dev.deviceLabel, dev.technicianName, dev.trialId]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [adminClaimedDevices, auditSearchQuery]);
+
   if (!isOpen || typeof document === 'undefined') return null;
 
   const handleKeypadPress = (value: string) => {
@@ -307,9 +378,11 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
       clearLockNotice();
       setPinDigits('');
       setSuccessMsg(
-        res.newlyActivated
-          ? `Trial PIN activated for ${formatTrialDurationLabel(res.trial.durationHours, 'full')} (bound strictly to this single workstation). All Pro AI tools & exports are unlocked.`
-          : `Workstation re-verified on active ${formatTrialDurationLabel(res.trial.durationHours, 'full')} trial session.`
+        res.tookOverFromLabel
+          ? `Access transferred from ${res.tookOverFromLabel}. Previous workstation was automatically logged out.`
+          : res.newlyActivated
+            ? `Access PIN activated for ${formatTrialDurationLabel(res.trial.durationHours, 'full')}. All Pro AI tools & exports are unlocked.`
+            : `Workstation re-verified on active ${formatTrialDurationLabel(res.trial.durationHours, 'full')} session.`
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to activate Trial PIN.');
@@ -359,20 +432,46 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     if (!masterPinInput.trim()) {
-      setErrorMsg('Enter the Master Admin PIN.');
+      setErrorMsg('Enter your Super Admin, Admin, or Professor PIN.');
       return;
     }
     setLoading(true);
     try {
-      await loginAdminMasterPinClient(masterPinInput.trim());
+      const result = await loginAdminMasterPinClient(masterPinInput.trim());
       setMasterPinInput('');
       setShowMasterPin(false);
       markAdminSessionActive(true);
       await loadAdminTrialRegistry();
-      setSuccessMsg('Administrator Trial PIN Console unlocked.');
+      setSuccessMsg(
+        `${formatStaffRoleLabel(result.profile.role)} (${result.profile.displayName}) unlocked the Console.`
+      );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Incorrect Master Admin PIN.');
+      setErrorMsg(err instanceof Error ? err.message : 'Incorrect Staff or Master Admin PIN.');
       void refreshAllAccessData(false);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleStaffUnlock = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLoading(true);
+    try {
+      if (!googleUser) {
+        await signInWithGoogle();
+      }
+      const profile = await loginAdminWithGoogle();
+      await loadAdminTrialRegistry();
+      setSuccessMsg(
+        `${formatStaffRoleLabel(profile.role)} (${profile.displayName}) unlocked the Console via Google.`
+      );
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Google account is not assigned as Super Admin, Admin, or Professor.'
+      );
     } finally {
       setLoading(false);
     }
@@ -440,11 +539,114 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
       setNewlyGeneratedTrialPin(created.formattedPin);
       setTrialNotesInput('');
       setSuccessMsg(
-        `Generated 8-digit PIN for ${formatTrialDurationLabel(created.trial.durationHours, 'full')} single-device Pro access. Countdown begins on first technician login.`
+        `Generated 8-digit PIN for ${formatTrialDurationLabel(created.trial.durationHours, 'full')} Pro access (switchable across devices, 1 active session at a time).`
       );
       await loadAdminTrialRegistry();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate Trial PIN.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate access PIN.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCreateStaffIssuer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setNewlyIssuedStaffPin(null);
+    if (staffNameInput.trim().length < 2) {
+      setErrorMsg('Enter a staff display name of at least 2 characters.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const created = await createStaffIssuerClient({
+        displayName: staffNameInput.trim(),
+        role: staffRoleInput,
+        email: staffEmailInput.trim() || undefined,
+        customPin: staffCustomPinInput.trim() || undefined,
+      });
+      setNewlyIssuedStaffPin({
+        displayName: created.staff.displayName,
+        role: created.staff.role,
+        formattedPin: created.formattedStaffPin,
+        plainPin: created.plainStaffPin,
+      });
+      setStaffNameInput('');
+      setStaffEmailInput('');
+      setStaffCustomPinInput('');
+      await loadAdminTrialRegistry();
+      setSuccessMsg(
+        `Assigned ${formatStaffRoleLabel(created.staff.role)} account for ${created.staff.displayName}. Copy their one-time Staff PIN now.`
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to assign staff account.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRotateStaffPin = async (staff: ClientStaffIssuerRecord) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setNewlyIssuedStaffPin(null);
+    setLoading(true);
+    try {
+      const rotated = await rotateStaffIssuerPinClient(staff.staffId);
+      setNewlyIssuedStaffPin({
+        displayName: rotated.staff.displayName,
+        role: rotated.staff.role,
+        formattedPin: rotated.formattedStaffPin,
+        plainPin: rotated.plainStaffPin,
+      });
+      await loadAdminTrialRegistry();
+      setSuccessMsg(
+        `Rotated Staff PIN for ${rotated.staff.displayName}. All previous sessions for this staff account were invalidated.`
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to rotate Staff PIN.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleToggleStaffRevocation = async (staff: ClientStaffIssuerRecord) => {
+    const nextRevoked = staff.status !== 'REVOKED';
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLoading(true);
+    try {
+      await setStaffIssuerRevocationClient(
+        staff.staffId,
+        nextRevoked,
+        nextRevoked ? 'Revoked by Super Admin' : undefined
+      );
+      await loadAdminTrialRegistry();
+      setSuccessMsg(
+        nextRevoked
+          ? `${staff.displayName} (${formatStaffRoleLabel(staff.role)}) revoked immediately.`
+          : `${staff.displayName} (${formatStaffRoleLabel(staff.role)}) restored.`
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update staff status.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetClaimedDevice = async (deviceIdHash: string, maskedDeviceId: string) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLoading(true);
+    try {
+      await resetClaimedFreeTrialDeviceClient(deviceIdHash);
+      setConfirmResetDeviceHash(null);
+      await loadAdminTrialRegistry();
+      setSuccessMsg(
+        `Cleared one-time free trial mark for ${maskedDeviceId}. That device may register one 4-hour free trial again.`
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset marked device.');
     } finally {
       setLoading(false);
     }
@@ -459,13 +661,13 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
       await revokeAdminTrialPinClient(
         rec.trialId,
         nextRevoked,
-        nextRevoked ? 'Revoked via Admin Trial Console' : undefined
+        nextRevoked ? 'Revoked via Staff & Admin Console' : undefined
       );
       await loadAdminTrialRegistry();
       await refreshAccessStatus();
-      setSuccessMsg(nextRevoked ? 'Trial PIN revoked immediately.' : 'Trial PIN restored.');
+      setSuccessMsg(nextRevoked ? 'Access PIN revoked immediately.' : 'Access PIN restored.');
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update Trial PIN status.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update access PIN status.');
     } finally {
       setLoading(false);
     }
@@ -478,7 +680,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
     try {
       await resetAdminTrialDeviceClient(trialId);
       await loadAdminTrialRegistry();
-      setSuccessMsg('Single-device workstation binding cleared (0/1). Ready for re-binding.');
+      setSuccessMsg('Active workstation binding cleared (0/1). Ready for next login.');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to reset device binding.');
     } finally {
@@ -694,15 +896,21 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
               </div>
               <div className="mt-1 font-bold flex items-center gap-1.5">
                 {accessMode === 'ADMIN' ? (
-                  <span className="text-[#FFB020]">● ADMIN PRO UNLOCKED</span>
+                  <span className="text-[#FFB020]">
+                    ● {formatStaffRoleLabel(staffRole).toUpperCase()} UNLOCKED
+                  </span>
                 ) : accessMode === 'TRIAL_ACTIVE' ? (
                   <span className={isExpiringSoon ? 'text-[#FFB020]' : 'text-[#20D889]'}>
-                    {isExpiringSoon ? '▲ TRIAL EXPIRING SOON' : '● PRO TRIAL ACTIVE'}
+                    {isExpiringSoon ? '▲ SESSION EXPIRING SOON' : '● PRO ACCESS ACTIVE'}
+                  </span>
+                ) : accessMode === 'SESSION_REPLACED' ? (
+                  <span className="text-[#FFB020]">
+                    ▲ SIGNED IN ELSEWHERE ({replacedByDeviceLabel || 'ANOTHER DEVICE'})
                   </span>
                 ) : accessMode === 'TRIAL_EXPIRED' ? (
-                  <span className="text-[#FF4D62]">✖ TRIAL EXPIRED (LOCKED)</span>
+                  <span className="text-[#FF4D62]">✖ SESSION EXPIRED (LOCKED)</span>
                 ) : accessMode === 'TRIAL_REVOKED' ? (
-                  <span className="text-[#FF4D62]">✖ TRIAL REVOKED (LOCKED)</span>
+                  <span className="text-[#FF4D62]">✖ ACCESS REVOKED (LOCKED)</span>
                 ) : (
                   <span className="text-[#91A4BD]">○ PIN VERIFICATION REQUIRED</span>
                 )}
@@ -913,10 +1121,10 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                 </div>
 
                 <div className="rounded-md border border-[#203653] bg-[#060B14] p-3 font-mono text-[11px] space-y-1 text-[#91A4BD]">
-                  <div className="font-bold uppercase text-[#EAF3FF]">Trial Access Policy</div>
-                  <p>• Grants Full Pro AI Vision, Grounded OEM Search, Chat &amp; all Exports for 3h–6h or 30d–1y.</p>
-                  <p>• Countdown starts on first login and locks strictly to this 1 workstation.</p>
-                  <p>• On expiry, AI &amp; exports lock immediately while bench wiring stays safe.</p>
+                  <div className="font-bold uppercase text-[#EAF3FF]">Access Policy</div>
+                  <p>• Free self-service trials are strictly 4 hours (1 trial per device, locked to original device).</p>
+                  <p>• Super Admin, Admin &amp; Professor passes (4h–1y) can switch devices, with 1 active session at a time.</p>
+                  <p>• Signing in on a second device automatically logs out the prior workstation.</p>
                 </div>
               </div>
             </form>
@@ -1023,11 +1231,11 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                     <div className="flex items-center gap-2 text-[#FFB020]">
                       <Lock className="h-4.5 w-4.5" aria-hidden="true" />
                       <h3 className="font-hud text-sm font-bold uppercase tracking-wider">
-                        Master Admin PIN Required
+                        Super Admin, Admin &amp; Professor Login
                       </h3>
                     </div>
                     <p className="font-mono text-xs text-[#91A4BD]">
-                      Enter the server Master Admin PIN to issue 3h–1y trial PINs, reset device locks, or revoke active trials.
+                      Enter the Master Admin PIN or an assigned Admin / Professor Staff PIN to issue 4h–1y switchable passes, or unlock with your assigned Google account.
                     </p>
                     {adminConfig.envPinPolicyError && (
                       <div className="rounded-md border border-[#FFB020]/55 bg-[#1B1408] p-2.5 font-mono text-[11px] text-[#FFE0A3] leading-relaxed">
@@ -1038,7 +1246,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                     )}
                     <div>
                       <label className="mb-1 block font-mono text-[10px] uppercase text-[#91A4BD]">
-                        Master Admin PIN
+                        Master Admin or Staff PIN
                       </label>
                       <div className="relative">
                         <input
@@ -1047,14 +1255,14 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                           spellCheck={false}
                           value={masterPinInput}
                           onChange={(e) => setMasterPinInput(e.target.value)}
-                          placeholder="Enter Master Admin PIN"
+                          placeholder="Enter Super Admin, Admin, or Professor PIN"
                           required
                           className="w-full rounded-md border border-[#203653] bg-[#060B14] pl-3 pr-10 py-2.5 font-mono text-sm tracking-widest text-white focus:border-[#FFB020] focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => setShowMasterPin((v) => !v)}
-                          aria-label={showMasterPin ? 'Hide Master PIN' : 'Show Master PIN'}
+                          aria-label={showMasterPin ? 'Hide Staff PIN' : 'Show Staff PIN'}
                           className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#91A4BD] hover:text-white cursor-pointer"
                         >
                           {showMasterPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -1067,7 +1275,16 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                       className="hw-btn inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-[#FFB020]/70 bg-[#FFB020]/18 px-4 py-2 font-hud text-xs font-bold uppercase tracking-wider text-[#FFB020] hover:bg-[#FFB020]/28 disabled:opacity-45 cursor-pointer"
                     >
                       <Unlock className="h-4 w-4" aria-hidden="true" />
-                      <span>{loading ? 'Verifying...' : 'Unlock Trial PIN Generator'}</span>
+                      <span>{loading ? 'Verifying...' : 'Unlock Staff & Admin Console'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading || isSigningIn}
+                      onClick={() => void handleGoogleStaffUnlock()}
+                      className="inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-md border border-[#203653] bg-[#060B14] px-3 py-2 font-mono text-xs font-semibold text-[#EAF3FF] hover:border-[#19C8F5]/70 hover:text-white disabled:opacity-45 cursor-pointer"
+                    >
+                      <LogIn className="h-3.5 w-3.5 text-[#19C8F5]" aria-hidden="true" />
+                      <span>Unlock with Assigned Google Account</span>
                     </button>
                   </form>
                 )
@@ -1080,16 +1297,33 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#203653] pb-2.5">
                       <div>
-                        <h3 className="font-hud text-xs font-bold uppercase tracking-[0.1em] text-[#FFB020]">
-                          Generate 8-Digit Pro PIN (3h–6h &amp; 30d–1y · Single Device)
-                        </h3>
-                        <p className="font-mono text-[10.5px] text-[#91A4BD]">
-                          Countdown begins when the technician logs in. Plaintext PIN is revealed once.
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-hud text-xs font-bold uppercase tracking-[0.1em] text-[#FFB020]">
+                            Generate 8-Digit Access PIN (4h–1y · Switchable Single-Session)
+                          </h3>
+                          <span
+                            data-testid="console-active-role-badge"
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase ${
+                              staffRole === 'SUPER_ADMIN'
+                                ? 'border-[#FFB020]/60 bg-[#FFB020]/15 text-[#FFB020]'
+                                : staffRole === 'PROFESSOR'
+                                  ? 'border-[#20D889]/55 bg-[#20D889]/14 text-[#20D889]'
+                                  : 'border-[#19C8F5]/55 bg-[#19C8F5]/14 text-[#19C8F5]'
+                            }`}
+                          >
+                            {formatStaffRoleLabel(staffRole)}
+                            {staffDisplayName && staffDisplayName !== formatStaffRoleLabel(staffRole)
+                              ? ` · ${staffDisplayName}`
+                              : ''}
+                          </span>
+                        </div>
+                        <p className="font-mono text-[10.5px] text-[#91A4BD] mt-0.5">
+                          Staff-issued passes can log in across devices (1 active session at a time; auto-logouts prior device).
                         </p>
                       </div>
                       {isAdminUnlocked && (
                         <div className="flex items-center gap-2">
-                          {!adminConfig?.masterEnvConfigured && (
+                          {isSuperAdmin && !adminConfig?.masterEnvConfigured && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1108,13 +1342,13 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                             className="inline-flex items-center gap-1 rounded border border-[#203653] bg-[#060B14] px-2.5 py-1 font-mono text-[10px] font-semibold uppercase text-[#91A4BD] hover:border-[#FF4D62]/60 hover:text-[#FF4D62] cursor-pointer whitespace-nowrap"
                           >
                             <LogOut className="h-3 w-3" aria-hidden="true" />
-                            <span>Lock Admin</span>
+                            <span>Lock Console</span>
                           </button>
                         </div>
                       )}
                     </div>
 
-                    {isAdminUnlocked && showChangePinForm && !adminConfig?.masterEnvConfigured && (
+                    {isAdminUnlocked && isSuperAdmin && showChangePinForm && !adminConfig?.masterEnvConfigured && (
                       <div className="rounded-md border border-[#FFB020]/45 bg-[#060B14] p-3 space-y-2.5">
                         <div className="font-mono text-[11px] font-bold uppercase text-[#FFB020]">
                           Rotate Claimed Master Admin PIN
@@ -1158,10 +1392,10 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
                       <div className="md:col-span-5">
                         <label className="mb-1.5 block font-mono text-[10px] uppercase text-[#91A4BD]">
-                          Duration Selection (Hours &amp; Long-Term)
+                          Duration Selection (4 Hours – 1 Year)
                         </label>
                         <div className="grid grid-cols-4 gap-1.5">
-                          {TRIAL_DURATION_PRESETS.map((preset) => {
+                          {STAFF_DURATION_PRESETS.map((preset) => {
                             const selected = trialDurationHours === preset.hours;
                             return (
                               <button
@@ -1381,7 +1615,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
 
                     {/* View Toggle + Filters + Search */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 rounded border border-[#203653] bg-[#060B14] p-0.5 font-mono text-[10.5px]">
+                      <div className="flex flex-wrap items-center gap-1 rounded border border-[#203653] bg-[#060B14] p-0.5 font-mono text-[10.5px]">
                         <button
                           type="button"
                           onClick={() => setAuditViewMode('REGISTRY')}
@@ -1391,7 +1625,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                               : 'text-[#91A4BD] hover:text-[#EAF3FF]'
                           }`}
                         >
-                          Recent PINs &amp; Usage ({adminAuditTrials.length})
+                          PINs &amp; Usage ({adminAuditTrials.length})
                         </button>
                         <button
                           type="button"
@@ -1405,6 +1639,36 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                           <History className="h-3 w-3" aria-hidden="true" />
                           <span>Security Audit Log ({adminAuditLog.length})</span>
                         </button>
+                        {isSuperAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid="console-tab-staff-roles"
+                              onClick={() => setAuditViewMode('STAFF_ROLES')}
+                              className={`rounded px-2.5 py-1 font-bold uppercase transition cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                                auditViewMode === 'STAFF_ROLES'
+                                  ? 'bg-[#132238] text-[#20D889]'
+                                  : 'text-[#91A4BD] hover:text-[#EAF3FF]'
+                              }`}
+                            >
+                              <Users className="h-3 w-3" aria-hidden="true" />
+                              <span>Staff Roles ({adminStaffIssuers.length})</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="console-tab-marked-devices"
+                              onClick={() => setAuditViewMode('MARKED_DEVICES')}
+                              className={`rounded px-2.5 py-1 font-bold uppercase transition cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                                auditViewMode === 'MARKED_DEVICES'
+                                  ? 'bg-[#132238] text-[#FFB020]'
+                                  : 'text-[#91A4BD] hover:text-[#EAF3FF]'
+                              }`}
+                            >
+                              <MonitorOff className="h-3 w-3" aria-hidden="true" />
+                              <span>Marked Devices ({adminClaimedDevices.length})</span>
+                            </button>
+                          </>
+                        )}
                       </div>
 
                       <div className="relative flex-1 min-w-[190px] max-w-xs">
@@ -1526,18 +1790,43 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                                     <React.Fragment key={tr.trialId}>
                                       <tr className="hover:bg-[#132238]/60 align-top">
                                         <td className="px-3 py-2 font-bold text-[#EAF3FF]">
-                                          <div className="flex items-center gap-1.5">
+                                          <div className="flex flex-wrap items-center gap-1.5">
                                             <span>{tr.maskedPin}</span>
                                             <span className="text-[9.5px] font-normal text-[#19C8F5]">
                                               ({formatTrialDurationLabel(tr.durationHours, 'short')})
                                             </span>
+                                            <span
+                                              className={`rounded border px-1 py-0.2 text-[9px] font-semibold uppercase ${
+                                                tr.issuedByRole === 'SELF_SERVICE'
+                                                  ? 'border-[#203653] bg-[#060B14] text-[#91A4BD]'
+                                                  : tr.issuedByRole === 'PROFESSOR'
+                                                    ? 'border-[#20D889]/45 bg-[#20D889]/10 text-[#20D889]'
+                                                    : tr.issuedByRole === 'ADMIN'
+                                                      ? 'border-[#19C8F5]/45 bg-[#19C8F5]/10 text-[#19C8F5]'
+                                                      : 'border-[#FFB020]/45 bg-[#FFB020]/10 text-[#FFB020]'
+                                              }`}
+                                            >
+                                              {formatStaffRoleLabel(tr.issuedByRole)}
+                                            </span>
                                           </div>
                                           <div className="text-[9.5px] font-normal text-[#91A4BD]">
                                             Created: {formatDate(tr.createdAtMs)}
+                                            {tr.allowDeviceSwitch ? (
+                                              <span className="ml-1.5 text-[#19C8F5]">
+                                                · Switchable{tr.sessionVersion ? ` v${tr.sessionVersion}` : ''}
+                                              </span>
+                                            ) : (
+                                              <span className="ml-1.5 text-[#91A4BD]">· Device-Locked</span>
+                                            )}
                                           </div>
                                           {tr.notes && (
                                             <div className="text-[10px] font-normal text-[#D9E8FA] mt-0.5">
                                               {tr.notes}
+                                            </div>
+                                          )}
+                                          {tr.lastTakeoverFromLabel && (
+                                            <div className="text-[9.5px] font-normal text-[#FFB020] mt-0.5">
+                                              Last takeover from {tr.lastTakeoverFromLabel}
                                             </div>
                                           )}
                                         </td>
@@ -1802,7 +2091,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                           </table>
                         </div>
                       </>
-                    ) : (
+                    ) : auditViewMode === 'AUDIT_STREAM' ? (
                       <>
                         <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
                           {(
@@ -1811,11 +2100,16 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                               'GENERATED',
                               'ACTIVATED',
                               'DEVICE_BIND',
-                              'REVERIFIED',
+                              'SESSION_TAKEOVER',
+                              'DEVICE_TRIAL_MARKED',
+                              'DEVICE_TRIAL_BLOCKED',
+                              'DEVICE_TRIAL_RESET',
+                              'STAFF_CREATED',
+                              'STAFF_PIN_ROTATED',
+                              'STAFF_REVOKED',
                               'DEVICE_RESET',
                               'REVOKED',
                               'RESTORED',
-                              'IMPORTED',
                             ] as const
                           ).map((evtOpt) => {
                             const selected = auditEventFilter === evtOpt;
@@ -1830,7 +2124,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                                     : 'border-[#203653] bg-[#060B14] text-[#91A4BD] hover:text-[#EAF3FF]'
                                 }`}
                               >
-                                {evtOpt.replace('_', ' ')}
+                                {evtOpt.replace(/_/g, ' ')}
                               </button>
                             );
                           })}
@@ -1842,7 +2136,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                               <tr className="border-b border-[#203653] bg-[#060B14] text-[10px] uppercase text-[#91A4BD]">
                                 <th className="px-3 py-2">Timestamp</th>
                                 <th className="px-3 py-2">Event</th>
-                                <th className="px-3 py-2">PIN</th>
+                                <th className="px-3 py-2">PIN / Ref</th>
                                 <th className="px-3 py-2">Actor / Workstation</th>
                                 <th className="px-3 py-2">Audit Detail</th>
                               </tr>
@@ -1863,17 +2157,22 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                                     <td className="px-3 py-2 whitespace-nowrap font-bold">
                                       <span
                                         className={
-                                          evt.eventType === 'REVOKED'
+                                          evt.eventType === 'REVOKED' ||
+                                          evt.eventType === 'STAFF_REVOKED' ||
+                                          evt.eventType === 'DEVICE_TRIAL_BLOCKED'
                                             ? 'text-[#FF4D62]'
-                                            : evt.eventType === 'GENERATED'
+                                            : evt.eventType === 'GENERATED' ||
+                                                evt.eventType === 'SESSION_TAKEOVER' ||
+                                                evt.eventType === 'STAFF_PIN_ROTATED'
                                               ? 'text-[#FFB020]'
                                               : evt.eventType === 'ACTIVATED' ||
-                                                  evt.eventType === 'RESTORED'
+                                                  evt.eventType === 'RESTORED' ||
+                                                  evt.eventType === 'STAFF_CREATED'
                                                 ? 'text-[#20D889]'
                                                 : 'text-[#19C8F5]'
                                         }
                                       >
-                                        {evt.eventType.replace('_', ' ')}
+                                        {evt.eventType.replace(/_/g, ' ')}
                                       </span>
                                     </td>
                                     <td className="px-3 py-2 whitespace-nowrap text-[#EAF3FF]">
@@ -1898,7 +2197,344 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
                           </table>
                         </div>
                       </>
-                    )}
+                    ) : auditViewMode === 'STAFF_ROLES' && isSuperAdmin ? (
+                      <div className="space-y-3" data-testid="staff-roles-panel">
+                        {/* Assign Admin / Professor Form */}
+                        <form
+                          onSubmit={handleCreateStaffIssuer}
+                          className="rounded-md border border-[#203653] bg-[#060B14] p-3 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 font-hud text-xs font-bold uppercase tracking-wider text-[#20D889]">
+                              <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Assign Admin or Professor Issuer Account</span>
+                            </div>
+                            <span className="font-mono text-[10px] text-[#91A4BD]">
+                              Can issue 4h–1y switchable passes · Cannot manage staff or reset device marks
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                            <div className="sm:col-span-3">
+                              <label className="mb-1 block font-mono text-[10px] uppercase text-[#91A4BD]">
+                                Display Name
+                              </label>
+                              <input
+                                type="text"
+                                value={staffNameInput}
+                                onChange={(e) => setStaffNameInput(e.target.value)}
+                                placeholder="e.g. Prof. Santos"
+                                maxLength={80}
+                                required
+                                className="w-full min-h-[36px] rounded border border-[#203653] bg-[#0A1220] px-2.5 font-mono text-xs text-[#EAF3FF] focus:border-[#20D889] focus:outline-none"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="mb-1 block font-mono text-[10px] uppercase text-[#91A4BD]">
+                                Role
+                              </label>
+                              <select
+                                value={staffRoleInput}
+                                onChange={(e) => setStaffRoleInput(e.target.value as AssignedStaffRole)}
+                                className="w-full min-h-[36px] rounded border border-[#203653] bg-[#0A1220] px-2 font-mono text-xs text-[#EAF3FF]"
+                              >
+                                <option value="PROFESSOR">Professor</option>
+                                <option value="ADMIN">Admin</option>
+                              </select>
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="mb-1 block font-mono text-[10px] uppercase text-[#91A4BD]">
+                                Google Email (Optional)
+                              </label>
+                              <input
+                                type="email"
+                                value={staffEmailInput}
+                                onChange={(e) => setStaffEmailInput(e.target.value)}
+                                placeholder="prof@academy.edu"
+                                className="w-full min-h-[36px] rounded border border-[#203653] bg-[#0A1220] px-2.5 font-mono text-xs text-[#EAF3FF] focus:border-[#20D889] focus:outline-none"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="mb-1 block font-mono text-[10px] uppercase text-[#91A4BD]">
+                                Custom PIN (Opt)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={staffCustomPinInput}
+                                onChange={(e) =>
+                                  setStaffCustomPinInput(e.target.value.replace(/\D/g, '').slice(0, 12))
+                                }
+                                placeholder="Auto 8-digit"
+                                className="w-full min-h-[36px] rounded border border-[#203653] bg-[#0A1220] px-2.5 font-mono text-xs text-[#EAF3FF] focus:border-[#20D889] focus:outline-none"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <button
+                                type="submit"
+                                disabled={loading || staffNameInput.trim().length < 2}
+                                className="min-h-[36px] w-full rounded border border-[#20D889]/70 bg-[#20D889]/18 px-3 font-hud text-[11px] font-bold uppercase tracking-wider text-[#20D889] hover:bg-[#20D889]/28 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                              >
+                                Assign Role
+                              </button>
+                            </div>
+                          </div>
+
+                          {newlyIssuedStaffPin && (
+                            <div
+                              data-testid="newly-issued-staff-pin-banner"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#20D889]/65 bg-[#0A261B] p-3"
+                            >
+                              <div>
+                                <div className="font-mono text-[10px] font-bold uppercase text-[#20D889]">
+                                  One-Time Staff PIN · {newlyIssuedStaffPin.displayName} ({formatStaffRoleLabel(newlyIssuedStaffPin.role)})
+                                </div>
+                                <div className="mt-0.5 font-mono text-xl font-bold tracking-[0.2em] text-white tabular-nums">
+                                  {newlyIssuedStaffPin.formattedPin}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyText(newlyIssuedStaffPin.formattedPin, 'Staff PIN')
+                                }
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded border border-[#20D889]/70 bg-[#060B14] px-3 py-1 font-mono text-xs font-bold text-[#20D889] hover:bg-[#20D889]/15 cursor-pointer"
+                              >
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Copy Staff PIN</span>
+                              </button>
+                            </div>
+                          )}
+                        </form>
+
+                        {/* Role Filter Row */}
+                        <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                          {(['ALL', 'PROFESSOR', 'ADMIN', 'REVOKED'] as const).map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setStaffRoleFilter(opt)}
+                              className={`rounded border px-2 py-0.5 font-bold uppercase cursor-pointer whitespace-nowrap ${
+                                staffRoleFilter === opt
+                                  ? 'border-[#20D889] bg-[#20D889]/15 text-[#20D889]'
+                                  : 'border-[#203653] bg-[#060B14] text-[#91A4BD] hover:text-[#EAF3FF]'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Staff Issuers Table */}
+                        <div className="overflow-x-auto rounded-md border border-[#203653] bg-[#0E192A]">
+                          <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
+                            <thead>
+                              <tr className="border-b border-[#203653] bg-[#060B14] text-[10px] uppercase text-[#91A4BD]">
+                                <th className="px-3 py-2">Staff Member</th>
+                                <th className="px-3 py-2">Role</th>
+                                <th className="px-3 py-2">Status</th>
+                                <th className="px-3 py-2">Issued</th>
+                                <th className="px-3 py-2">Last Login</th>
+                                <th className="px-3 py-2 text-right">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#203653]/70">
+                              {adminAuditLoading && adminStaffIssuers.length === 0 ? (
+                                <tr>
+                                  <td colSpan={6} className="px-3 py-5 text-center text-[#91A4BD]">
+                                    Loading assigned Admin &amp; Professor accounts...
+                                  </td>
+                                </tr>
+                              ) : filteredStaffIssuers.length === 0 ? (
+                                <tr>
+                                  <td colSpan={6} className="px-3 py-5 text-center text-[#91A4BD]">
+                                    {adminStaffIssuers.length === 0
+                                      ? 'No Admin or Professor accounts assigned yet. Use the form above to assign one.'
+                                      : 'No staff accounts match the active role or search filter.'}
+                                  </td>
+                                </tr>
+                              ) : (
+                                filteredStaffIssuers.map((staff) => (
+                                  <tr key={staff.staffId} className="hover:bg-[#132238]/60 align-middle">
+                                    <td className="px-3 py-2">
+                                      <div className="font-bold text-[#EAF3FF]">{staff.displayName}</div>
+                                      <div className="text-[9.5px] text-[#91A4BD]">
+                                        {staff.email || 'PIN login only'}
+                                      </div>
+                                    </td>
+                                    <td className="px-3 py-2 whitespace-nowrap">
+                                      <span
+                                        className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                          staff.role === 'PROFESSOR'
+                                            ? 'border-[#20D889]/50 bg-[#20D889]/12 text-[#20D889]'
+                                            : 'border-[#19C8F5]/50 bg-[#19C8F5]/12 text-[#19C8F5]'
+                                        }`}
+                                      >
+                                        {formatStaffRoleLabel(staff.role)}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-2 whitespace-nowrap">
+                                      <span
+                                        className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                          staff.status === 'ACTIVE'
+                                            ? 'border-[#20D889]/50 bg-[#20D889]/12 text-[#20D889]'
+                                            : 'border-[#FF4D62]/60 bg-[#FF4D62]/15 text-[#FF4D62]'
+                                        }`}
+                                      >
+                                        {staff.status}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-2 whitespace-nowrap text-[#EAF3FF]">
+                                      {staff.issuedCount}
+                                    </td>
+                                    <td className="px-3 py-2 whitespace-nowrap text-[#91A4BD]">
+                                      {staff.lastLoginAtMs
+                                        ? new Date(staff.lastLoginAtMs).toLocaleString()
+                                        : 'Never'}
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      <div className="flex items-center justify-end gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={loading}
+                                          onClick={() => void handleRotateStaffPin(staff)}
+                                          className="inline-flex items-center gap-1 rounded border border-[#19C8F5]/50 bg-[#19C8F5]/12 px-2 py-1 text-[10px] font-bold text-[#19C8F5] hover:bg-[#19C8F5]/22 cursor-pointer whitespace-nowrap"
+                                        >
+                                          <KeyRound className="h-3 w-3" />
+                                          <span>Rotate PIN</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={loading}
+                                          onClick={() => void handleToggleStaffRevocation(staff)}
+                                          className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-bold cursor-pointer whitespace-nowrap ${
+                                            staff.status === 'REVOKED'
+                                              ? 'border-[#FFB020]/60 bg-[#FFB020]/15 text-[#FFB020] hover:bg-[#FFB020]/25'
+                                              : 'border-[#FF4D62]/65 bg-[#FF4D62]/15 text-[#FF4D62] hover:bg-[#FF4D62]/25'
+                                          }`}
+                                        >
+                                          {staff.status === 'REVOKED' ? (
+                                            <ShieldCheck className="h-3 w-3" />
+                                          ) : (
+                                            <Ban className="h-3 w-3" />
+                                          )}
+                                          <span>{staff.status === 'REVOKED' ? 'Restore' : 'Revoke'}</span>
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : auditViewMode === 'MARKED_DEVICES' && isSuperAdmin ? (
+                      <div className="space-y-3" data-testid="marked-devices-panel">
+                        <div className="rounded-md border border-[#FFB020]/40 bg-[#181207] px-3 py-2.5 font-mono text-[11px] text-[#FFE0A3]">
+                          Devices listed below have already claimed their one-time 4-hour free trial and
+                          cannot generate another free trial. They may still enter any Staff-issued
+                          8-digit PIN, or you may reset a device mark below if an exception is needed.
+                        </div>
+
+                        <div className="overflow-x-auto rounded-md border border-[#203653] bg-[#0E192A]">
+                          <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
+                            <thead>
+                              <tr className="border-b border-[#203653] bg-[#060B14] text-[10px] uppercase text-[#91A4BD]">
+                                <th className="px-3 py-2">Masked Device ID</th>
+                                <th className="px-3 py-2">Workstation &amp; Technician</th>
+                                <th className="px-3 py-2">Trial ID</th>
+                                <th className="px-3 py-2">Claimed At</th>
+                                <th className="px-3 py-2 text-right">Governance</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#203653]/70">
+                              {adminAuditLoading && adminClaimedDevices.length === 0 ? (
+                                <tr>
+                                  <td colSpan={5} className="px-3 py-5 text-center text-[#91A4BD]">
+                                    Loading marked free-trial devices...
+                                  </td>
+                                </tr>
+                              ) : filteredClaimedDevices.length === 0 ? (
+                                <tr>
+                                  <td colSpan={5} className="px-3 py-5 text-center text-[#91A4BD]">
+                                    {adminClaimedDevices.length === 0
+                                      ? 'No devices have claimed a self-service 4-hour free trial yet.'
+                                      : 'No marked devices match the active search filter.'}
+                                  </td>
+                                </tr>
+                              ) : (
+                                filteredClaimedDevices.map((dev) => {
+                                  const confirming = confirmResetDeviceHash === dev.deviceIdHash;
+                                  return (
+                                    <tr
+                                      key={dev.deviceIdHash}
+                                      className="hover:bg-[#132238]/60 align-middle"
+                                    >
+                                      <td className="px-3 py-2 font-bold text-[#EAF3FF] whitespace-nowrap">
+                                        {dev.maskedDeviceId}
+                                      </td>
+                                      <td className="px-3 py-2">
+                                        <div className="text-[#EAF3FF] font-semibold">
+                                          {dev.technicianName || 'Technician'}
+                                        </div>
+                                        <div className="text-[9.5px] text-[#91A4BD]">
+                                          {dev.deviceLabel}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2 text-[#19C8F5] whitespace-nowrap">
+                                        {dev.trialId}
+                                      </td>
+                                      <td className="px-3 py-2 text-[#91A4BD] whitespace-nowrap">
+                                        {new Date(dev.claimedAtMs).toLocaleString()}
+                                      </td>
+                                      <td className="px-3 py-2">
+                                        <div className="flex items-center justify-end gap-1.5">
+                                          {confirming ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                disabled={loading}
+                                                onClick={() =>
+                                                  void handleResetClaimedDevice(
+                                                    dev.deviceIdHash,
+                                                    dev.maskedDeviceId
+                                                  )
+                                                }
+                                                className="rounded border border-[#FF4D62]/70 bg-[#FF4D62]/20 px-2 py-1 text-[10px] font-bold text-[#FFD1D8] hover:bg-[#FF4D62]/30 cursor-pointer whitespace-nowrap"
+                                              >
+                                                Confirm Reset
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmResetDeviceHash(null)}
+                                                className="rounded border border-[#203653] bg-[#060B14] px-2 py-1 text-[10px] text-[#91A4BD] hover:text-white cursor-pointer"
+                                              >
+                                                Cancel
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              disabled={loading}
+                                              onClick={() => setConfirmResetDeviceHash(dev.deviceIdHash)}
+                                              className="inline-flex items-center gap-1 rounded border border-[#FFB020]/60 bg-[#FFB020]/15 px-2 py-1 text-[10px] font-bold text-[#FFB020] hover:bg-[#FFB020]/25 cursor-pointer whitespace-nowrap"
+                                            >
+                                              <RotateCcw className="h-3 w-3" />
+                                              <span>Reset Trial Mark</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               )}

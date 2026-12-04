@@ -95,23 +95,33 @@ import {
   checkSelfServiceRegisterRateLimit,
   checkTrialRedeemGlobalRateLimit,
   checkTrialRedeemRateLimit,
+  createStaffIssuerAccount,
   createTrialPinRecord,
   exportEncryptedRegistryVault,
   getAdminPinConfigStatus,
   getAdminTrialAuditSnapshot,
+  getDeviceTrialEligibility,
   getTrialStatusForDevice,
   hydrateRegistryFromVaultToken,
   importHistoricalAuditCsv,
+  issueStaffSessionForVerifiedFirebaseUser,
+  listClaimedFreeTrialDevices,
+  listStaffIssuerAccounts,
   MAX_VAULT_HEADER_BYTES,
   redeemTrialPin,
   registerSelfServiceTrialPin,
+  resetClaimedFreeTrialDevice,
   resetTrialPinDevice,
   revokeAdminSessionToken,
   revokeAllAdminSessionTokens,
+  rotateStaffIssuerPin,
+  setStaffIssuerRevocation,
   setTrialPinRevocation,
   setupFirstRunAdminPin,
+  type AssignedStaffRole,
   verifyAdminSessionToken,
   verifyMasterAdminPinAndIssueToken,
+  verifyStaffOrMasterPinAndIssueToken,
 } from './services/trialPinService';
 import {
   generateSignedOfflineLicense,
@@ -709,7 +719,7 @@ export function createAutoelectricApiApp(): express.Express {
   );
 
   // ============================================================================
-  // 8-DIGIT NUMERIC TRIAL PIN & MASTER ADMIN PIN ROUTES
+  // 8-DIGIT NUMERIC TRIAL PIN, STAFF ROLE (SUPER ADMIN / ADMIN / PROFESSOR) ROUTES
   // ============================================================================
   const requirePinOrFirebaseAdmin: express.RequestHandler = (
     req: AuthenticatedRequest,
@@ -720,39 +730,63 @@ export function createAutoelectricApiApp(): express.Express {
       const authHeader = req.headers.authorization;
       if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
         return res.status(401).json({
-          error: 'Administrator authentication required. Unlock with the Master Admin PIN.',
+          error: 'Staff or Master Admin authentication required.',
           code: 'AUTH_REQUIRED',
         });
       }
       const token = authHeader.slice('Bearer '.length).trim();
       if (!token) {
         return res.status(401).json({
-          error: 'Administrator authentication required. Unlock with the Master Admin PIN.',
+          error: 'Staff or Master Admin authentication required.',
           code: 'AUTH_REQUIRED',
         });
       }
       if (token.startsWith('vecl_admin_v1.')) {
         const check = verifyAdminSessionToken(token);
-        if (!check.valid) {
+        if (!check.valid || !check.payload) {
           const status = check.code === 'LICENSE_HMAC_SECRET_MISSING_OR_WEAK' ? 503 : 401;
           return res.status(status).json({
-            error: check.error || 'Admin session token invalid or expired.',
+            error: check.error || 'Staff or Admin session token invalid or expired.',
             code: check.code || 'INVALID_TOKEN',
           });
         }
+        const role = check.payload.role ?? 'SUPER_ADMIN';
+        const displayName =
+          check.payload.displayName || (role === 'SUPER_ADMIN' ? 'Super Admin' : role);
         req.isPinAdmin = true;
-        req.authUser = { uid: 'pin-admin:master', email: null, emailVerified: true };
+        req.staffRole = role;
+        req.staffId = check.payload.staffId ?? null;
+        req.staffDisplayName = displayName;
+        req.authUser = {
+          uid: check.payload.staffId ? `staff:${check.payload.staffId}` : 'pin-admin:master',
+          email: check.payload.email ?? null,
+          emailVerified: true,
+        };
         next();
         return;
       }
 
       return res.status(401).json({
-        error: 'Master Admin PIN authentication is required for administrator endpoints.',
+        error: 'Valid Staff or Master Admin session authentication is required.',
         code: 'INVALID_TOKEN',
       });
     } catch (err) {
       return next(err);
     }
+  };
+
+  const requireSuperAdmin: express.RequestHandler = (
+    req: AuthenticatedRequest,
+    res,
+    next
+  ) => {
+    if (req.staffRole !== 'SUPER_ADMIN') {
+      return res.status(403).json({
+        error: 'Super Admin authorization is required for this governance action.',
+        code: 'SUPER_ADMIN_REQUIRED',
+      });
+    }
+    return next();
   };
 
   const TRIAL_SESSION_COOKIE_NAME = 'vecl_trial_session';
@@ -807,18 +841,20 @@ export function createAutoelectricApiApp(): express.Express {
     const maxAgeSec = expiresAtMs
       ? Math.max(60, Math.min(365 * 24 * 3600, Math.floor((expiresAtMs - Date.now()) / 1000)))
       : 3600;
-    const secureAttr = isHttpsRequest(req) ? '; Secure' : '';
+    const https = isHttpsRequest(req);
+    const cookiePolicy = https ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax';
     res.setHeader(
       'Set-Cookie',
-      `${TRIAL_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api/autoelectric/trial; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secureAttr}`
+      `${TRIAL_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api/autoelectric/trial; HttpOnly; ${cookiePolicy}; Max-Age=${maxAgeSec}`
     );
   };
 
   const clearTrialSessionCookie = (req: express.Request, res: express.Response) => {
-    const secureAttr = isHttpsRequest(req) ? '; Secure' : '';
+    const https = isHttpsRequest(req);
+    const cookiePolicy = https ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax';
     res.setHeader(
       'Set-Cookie',
-      `${TRIAL_SESSION_COOKIE_NAME}=; Path=/api/autoelectric/trial; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`
+      `${TRIAL_SESSION_COOKIE_NAME}=; Path=/api/autoelectric/trial; HttpOnly; ${cookiePolicy}; Max-Age=0`
     );
   };
 
@@ -826,7 +862,7 @@ export function createAutoelectricApiApp(): express.Express {
 
   app.get('/api/autoelectric/trial/status', (req, res) => {
     const ipKey = `trial-status:${req.ip || req.socket.remoteAddress || 'unknown'}`;
-    const rateCheck = checkBucket(trialStatusIpBuckets, ipKey, 30, Date.now());
+    const rateCheck = checkBucket(trialStatusIpBuckets, ipKey, 90, Date.now());
     if (!rateCheck.allowed) {
       res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
       return res.status(429).json({
@@ -847,6 +883,7 @@ export function createAutoelectricApiApp(): express.Express {
         : undefined;
     const cookieToken = readCookieValue(req, TRIAL_SESSION_COOKIE_NAME);
     const candidateToken = headerBearer || cookieToken;
+    const deviceTrialEligibility = getDeviceTrialEligibility(deviceId);
 
     if (!candidateToken || !candidateToken.startsWith('vecl_trial_v1.')) {
       if (cookieToken) {
@@ -858,6 +895,8 @@ export function createAutoelectricApiApp(): express.Express {
         hasAccess: false,
         trial: null,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: Date.now(),
       });
     }
@@ -866,6 +905,18 @@ export function createAutoelectricApiApp(): express.Express {
     if (!status.hasAccess) {
       if (cookieToken) {
         clearTrialSessionCookie(req, res);
+      }
+      if (status.accessState === 'SESSION_REPLACED') {
+        return res.json({
+          status: 'SUCCESS',
+          accessState: 'SESSION_REPLACED',
+          hasAccess: false,
+          trial: null,
+          trialToken: null,
+          replacedByDeviceLabel: status.replacedByDeviceLabel ?? null,
+          deviceTrialEligibility: status.deviceTrialEligibility,
+          serverNowMs: status.serverNowMs,
+        });
       }
       // Do not leak trial metadata or mint a token if bearer/cookie verification failed
       const safeAccessState =
@@ -878,6 +929,8 @@ export function createAutoelectricApiApp(): express.Express {
         hasAccess: false,
         trial: safeAccessState === 'UNLICENSED' ? null : status.trial,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility: status.deviceTrialEligibility,
         serverNowMs: status.serverNowMs,
       });
     }
@@ -935,7 +988,7 @@ export function createAutoelectricApiApp(): express.Express {
     try {
       if (!pin || typeof pin !== 'string') {
         return res.status(400).json({
-          error: 'Enter a valid 8-digit numeric trial PIN (XXXX-XXXX).',
+          error: 'Enter a valid 8-digit numeric access PIN (XXXX-XXXX).',
           code: 'INVALID_PIN_FORMAT',
         });
       }
@@ -951,6 +1004,7 @@ export function createAutoelectricApiApp(): express.Express {
       return res.json({
         status: 'SUCCESS',
         newlyActivated: result.newlyActivated,
+        tookOverFromLabel: result.tookOverFromLabel,
         trial: result.record,
         trialToken: result.trialToken,
         serverNowMs: result.serverNowMs,
@@ -960,40 +1014,40 @@ export function createAutoelectricApiApp(): express.Express {
       const map: Record<string, { http: number; message: string }> = {
         INVALID_PIN_FORMAT: {
           http: 400,
-          message: 'Trial PIN must be exactly 8 numeric digits (XXXX-XXXX).',
+          message: 'Access PIN must be exactly 8 numeric digits (XXXX-XXXX).',
         },
         DEVICE_ID_REQUIRED: {
           http: 400,
-          message: 'Workstation device identifier is required for single-device trial binding.',
+          message: 'Workstation device identifier is required for session binding.',
         },
         PIN_NOT_FOUND: {
           http: 404,
-          message: 'Trial PIN not recognized. Verify the 8-digit PIN with your administrator.',
+          message: 'Access PIN not recognized. Verify the 8-digit PIN with your Super Admin, Admin, or Professor.',
         },
         TRIAL_REVOKED: {
           http: 403,
-          message: 'This trial PIN has been revoked by the administrator.',
+          message: 'This access PIN has been revoked by an administrator.',
         },
         UNUSED_TRIAL_EXPIRED: {
           http: 403,
-          message: 'This unused trial PIN has passed its pickup expiration window.',
+          message: 'This unused access PIN has passed its pickup expiration window.',
         },
         TRIAL_EXPIRED: {
           http: 403,
           message:
-            'Your trial PIN has expired. AI tools and local exports are locked. Enter a new 8-digit Trial PIN.',
+            'Your access PIN has expired. AI tools and local exports are locked. Enter a new 8-digit PIN.',
         },
         DEVICE_LIMIT_REACHED: {
           http: 403,
           message:
-            'Single-device limit reached. This 8-digit trial PIN is already bound to another workstation.',
+            'Single-device trial limit reached. Self-service 4-hour trials are locked to their original device. Ask a Super Admin, Admin, or Professor for a switchable account pass.',
         },
         REDEMPTION_IN_PROGRESS: {
           http: 409,
-          message: 'Trial activation is already in progress. Please wait a moment.',
+          message: 'Access activation is already in progress. Please wait a moment.',
         },
       };
-      const mapped = map[code] || { http: 400, message: 'Unable to activate trial PIN.' };
+      const mapped = map[code] || { http: 400, message: 'Unable to activate access PIN.' };
       return res.status(mapped.http).json({ error: mapped.message, code });
     }
   });
@@ -1001,11 +1055,11 @@ export function createAutoelectricApiApp(): express.Express {
   app.post('/api/autoelectric/trial/register', smallJsonParser, async (req, res) => {
     const { technicianName, bayLabel, deviceId, durationHours } = req.body || {};
 
-    // Reject any unauthorized duration requests from non-admins (enforces strict 4-hour rule)
+    // Reject any unauthorized duration requests from non-staff (enforces strict 4-hour rule)
     if (durationHours !== undefined && durationHours !== null && durationHours !== 4) {
       return res.status(403).json({
         error:
-          'Self-service trial registration is strictly limited to 4 hours. Extended durations require Master Admin issuance.',
+          'Self-service free trial registration is strictly limited to 4 hours. Longer durations require a Super Admin, Admin, or Professor.',
         code: 'DURATION_NOT_PERMITTED',
       });
     }
@@ -1057,25 +1111,47 @@ export function createAutoelectricApiApp(): express.Express {
         trialToken: result.trialToken,
         plainPin: result.plainPin,
         formattedPin: result.formattedPin,
+        deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId),
         serverNowMs: result.serverNowMs,
       });
     } catch (err: unknown) {
-      const code = err instanceof Error ? err.message : 'TRIAL_REGISTRATION_FAILED';
-      const map: Record<string, { http: number; message: string }> = {
+      const rawCode = err instanceof Error ? err.message : 'TRIAL_REGISTRATION_FAILED';
+      if (rawCode === 'DEVICE_TRIAL_ALREADY_USED') {
+        return res.status(403).json({
+          error:
+            'This device has already used its one-time 4-hour free trial. Enter an 8-digit access PIN issued by a Super Admin, Admin, or Professor to continue.',
+          code: 'DEVICE_TRIAL_ALREADY_USED',
+          deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId),
+        });
+      }
+      const map: Record<string, { http: number; message: string; code: string }> = {
         DEVICE_ID_REQUIRED: {
           http: 400,
           message: 'Workstation device identifier is required for single-device trial binding.',
+          code: 'DEVICE_ID_REQUIRED',
         },
         REDEMPTION_IN_PROGRESS: {
           http: 409,
           message: 'Trial registration is currently in progress. Please wait a moment.',
+          code: 'REDEMPTION_IN_PROGRESS',
         },
       };
-      const mapped = map[code] || {
-        http: 400,
-        message: err instanceof Error ? err.message : 'Unable to complete trial registration.',
-      };
-      return res.status(mapped.http).json({ error: mapped.message, code });
+      if (rawCode.startsWith('LICENSE_HMAC_SECRET_MISSING_OR_WEAK')) {
+        console.error('[TrialRegister] Trial signing secret misconfigured in strict mode.');
+        return res.status(503).json({
+          error: 'Trial registration is temporarily unavailable due to server configuration.',
+          code: 'SERVICE_UNAVAILABLE',
+        });
+      }
+      const mapped = map[rawCode];
+      if (!mapped) {
+        console.error('[TrialRegister] Unexpected registration error:', rawCode);
+        return res.status(400).json({
+          error: 'Unable to complete trial registration.',
+          code: 'TRIAL_REGISTRATION_FAILED',
+        });
+      }
+      return res.status(mapped.http).json({ error: mapped.message, code: mapped.code });
     }
   });
 
@@ -1148,7 +1224,7 @@ export function createAutoelectricApiApp(): express.Express {
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec || 60));
       return res.status(429).json({
-        error: `Too many Master Admin PIN attempts. Retry in ${rate.retryAfterSec}s.`,
+        error: `Too many Staff or Master Admin PIN attempts. Retry in ${rate.retryAfterSec}s.`,
         code: 'ADMIN_RATE_LIMITED',
       });
     }
@@ -1157,15 +1233,19 @@ export function createAutoelectricApiApp(): express.Express {
       const { masterPin } = req.body || {};
       if (!masterPin || typeof masterPin !== 'string') {
         return res.status(400).json({
-          error: 'Enter your Master Admin PIN.',
+          error: 'Enter your Master Admin, Admin, or Professor PIN.',
           code: 'INVALID_MASTER_PIN',
         });
       }
-      const session = verifyMasterAdminPinAndIssueToken(masterPin);
+      const session = verifyStaffOrMasterPinAndIssueToken(masterPin);
       return res.json({
         status: 'SUCCESS',
         adminToken: session.adminToken,
         expiresAtMs: session.expiresAtMs,
+        role: session.role,
+        staffId: session.staffId,
+        displayName: session.displayName,
+        email: session.email,
       });
     } catch (err: unknown) {
       const code = err instanceof Error ? err.message : 'INVALID_MASTER_PIN';
@@ -1193,15 +1273,59 @@ export function createAutoelectricApiApp(): express.Express {
         });
       }
       return res.status(401).json({
-        error: 'Incorrect Master Admin PIN.',
+        error: 'Incorrect Master Admin or Staff Issuer PIN.',
         code: 'INVALID_MASTER_PIN',
       });
     }
   });
 
   app.post(
+    '/api/autoelectric/trial/admin/google-login',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res) => {
+      const user = req.authUser!;
+      const session = issueStaffSessionForVerifiedFirebaseUser(user);
+      if (!session) {
+        return res.status(403).json({
+          error:
+            'This Google account is not assigned as a Super Admin, Admin, or Professor. Ask the Super Admin to assign your email in the Console.',
+          code: 'NOT_ASSIGNED_STAFF',
+        });
+      }
+      return res.json({
+        status: 'SUCCESS',
+        adminToken: session.adminToken,
+        expiresAtMs: session.expiresAtMs,
+        role: session.role,
+        staffId: session.staffId,
+        displayName: session.displayName,
+        email: session.email,
+      });
+    }
+  );
+
+  app.get(
+    '/api/autoelectric/trial/admin/me',
+    requirePinOrFirebaseAdmin,
+    (req: AuthenticatedRequest, res) => {
+      const role = req.staffRole ?? 'SUPER_ADMIN';
+      return res.json({
+        status: 'SUCCESS',
+        role,
+        staffId: req.staffId ?? null,
+        displayName: req.staffDisplayName || (role === 'SUPER_ADMIN' ? 'Super Admin' : role),
+        email: req.authUser?.email ?? null,
+        canManageStaff: role === 'SUPER_ADMIN',
+        canResetDeviceTrialMarks: role === 'SUPER_ADMIN',
+        canIssueExtendedAccounts: true,
+      });
+    }
+  );
+
+  app.post(
     '/api/autoelectric/trial/admin/change-pin',
     requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
     smallJsonParser,
     (req, res) => {
       const rateKey = `admin-change-pin:${req.ip || 'unknown'}`;
@@ -1272,6 +1396,7 @@ export function createAutoelectricApiApp(): express.Express {
   app.post(
     '/api/autoelectric/trial/admin/revoke-all-sessions',
     requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
     (_req, res) => {
       const result = revokeAllAdminSessionTokens();
       return res.json({
@@ -1282,18 +1407,29 @@ export function createAutoelectricApiApp(): express.Express {
   );
 
   const resolveAdminActor = (req: AuthenticatedRequest): string => {
-    if (req.isPinAdmin) return 'Master Admin';
-    return 'Admin';
+    const role = req.staffRole ?? 'SUPER_ADMIN';
+    const name = req.staffDisplayName || (role === 'SUPER_ADMIN' ? 'Super Admin' : role);
+    if (role === 'SUPER_ADMIN') return name;
+    return `${role === 'PROFESSOR' ? 'Professor' : 'Admin'} (${name})`;
   };
 
-  app.get('/api/autoelectric/trial/admin/list', requirePinOrFirebaseAdmin, (req, res) => {
+  app.get('/api/autoelectric/trial/admin/list', requirePinOrFirebaseAdmin, (req: AuthenticatedRequest, res) => {
     hydrateAdminTrialRegistryFromRequest(req);
     const snapshot = getAdminTrialAuditSnapshot();
+    const isSuperAdmin = req.staffRole === 'SUPER_ADMIN';
     return res.json({
       status: 'SUCCESS',
+      role: req.staffRole ?? 'SUPER_ADMIN',
+      displayName: req.staffDisplayName ?? 'Super Admin',
       trials: snapshot.trials,
       auditLog: snapshot.auditLog,
       summary: snapshot.summary,
+      ...(isSuperAdmin
+        ? {
+            staffIssuers: listStaffIssuerAccounts(),
+            claimedFreeTrialDevices: listClaimedFreeTrialDevices(),
+          }
+        : {}),
       registryVaultToken: exportEncryptedRegistryVault(),
       serverNowMs: snapshot.serverNowMs,
     });
@@ -1303,20 +1439,218 @@ export function createAutoelectricApiApp(): express.Express {
     '/api/autoelectric/trial/admin/sync-vault',
     requirePinOrFirebaseAdmin,
     vaultSyncJsonParser,
-    (req, res) => {
+    (req: AuthenticatedRequest, res) => {
       hydrateAdminTrialRegistryFromRequest(req);
       const { registryVaultToken } = req.body || {};
       if (typeof registryVaultToken === 'string' && registryVaultToken.trim()) {
         hydrateRegistryFromVaultToken(registryVaultToken.trim());
       }
       const snapshot = getAdminTrialAuditSnapshot();
+      const isSuperAdmin = req.staffRole === 'SUPER_ADMIN';
       return res.json({
         status: 'SUCCESS',
+        role: req.staffRole ?? 'SUPER_ADMIN',
+        displayName: req.staffDisplayName ?? 'Super Admin',
         trials: snapshot.trials,
         auditLog: snapshot.auditLog,
         summary: snapshot.summary,
+        ...(isSuperAdmin
+          ? {
+              staffIssuers: listStaffIssuerAccounts(),
+              claimedFreeTrialDevices: listClaimedFreeTrialDevices(),
+            }
+          : {}),
         registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: snapshot.serverNowMs,
+      });
+    }
+  );
+
+  // Super Admin Only: Staff Role Management (Admin & Professor Accounts)
+  app.get(
+    '/api/autoelectric/trial/admin/staff',
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    (req, res) => {
+      hydrateAdminTrialRegistryFromRequest(req);
+      return res.json({
+        status: 'SUCCESS',
+        staffIssuers: listStaffIssuerAccounts(),
+        registryVaultToken: exportEncryptedRegistryVault(),
+      });
+    }
+  );
+
+  app.post(
+    '/api/autoelectric/trial/admin/staff/create',
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        hydrateAdminTrialRegistryFromRequest(req);
+        const { displayName, role, email, customPin } = req.body || {};
+        if (role !== 'ADMIN' && role !== 'PROFESSOR') {
+          return res.status(400).json({
+            error: 'Role must be either ADMIN or PROFESSOR.',
+            code: 'INVALID_STAFF_ROLE',
+          });
+        }
+        const created = createStaffIssuerAccount({
+          displayName: typeof displayName === 'string' ? displayName : '',
+          role: role as AssignedStaffRole,
+          email: typeof email === 'string' ? email : null,
+          customPin: typeof customPin === 'string' ? customPin : undefined,
+          actor: resolveAdminActor(req),
+        });
+        return res.status(201).json({
+          status: 'SUCCESS',
+          staff: created.staff,
+          plainStaffPin: created.plainStaffPin,
+          formattedStaffPin: created.formattedStaffPin,
+          staffIssuers: listStaffIssuerAccounts(),
+          registryVaultToken: exportEncryptedRegistryVault(),
+        });
+      } catch (err: unknown) {
+        const code = err instanceof Error ? err.message : 'STAFF_CREATE_FAILED';
+        const map: Record<string, { http: number; message: string }> = {
+          INVALID_STAFF_NAME: {
+            http: 400,
+            message: 'Enter a display name of at least 2 characters.',
+          },
+          INVALID_STAFF_ROLE: {
+            http: 400,
+            message: 'Role must be either ADMIN or PROFESSOR.',
+          },
+          INVALID_STAFF_EMAIL: {
+            http: 400,
+            message: 'Enter a valid email address or leave email blank.',
+          },
+          STAFF_EMAIL_ALREADY_ASSIGNED: {
+            http: 409,
+            message: 'That email address is already assigned to an active staff account.',
+          },
+          INVALID_STAFF_PIN_FORMAT: {
+            http: 400,
+            message: 'Custom Staff PIN must be 6–12 non-trivial numeric digits.',
+          },
+        };
+        const mapped = map[code] || { http: 400, message: 'Unable to create staff issuer account.' };
+        return res.status(mapped.http).json({ error: mapped.message, code });
+      }
+    }
+  );
+
+  app.post(
+    '/api/autoelectric/trial/admin/staff/rotate-pin',
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        hydrateAdminTrialRegistryFromRequest(req);
+        const { staffId, customPin } = req.body || {};
+        if (!staffId || typeof staffId !== 'string') {
+          return res.status(400).json({ error: 'Missing staffId.', code: 'INVALID_REQUEST' });
+        }
+        const rotated = rotateStaffIssuerPin({
+          staffId,
+          customPin: typeof customPin === 'string' ? customPin : undefined,
+          actor: resolveAdminActor(req),
+        });
+        return res.json({
+          status: 'SUCCESS',
+          staff: rotated.staff,
+          plainStaffPin: rotated.plainStaffPin,
+          formattedStaffPin: rotated.formattedStaffPin,
+          staffIssuers: listStaffIssuerAccounts(),
+          registryVaultToken: exportEncryptedRegistryVault(),
+        });
+      } catch (err: unknown) {
+        const code = err instanceof Error ? err.message : 'STAFF_ROTATE_FAILED';
+        const status = code === 'STAFF_NOT_FOUND' ? 404 : 400;
+        const message =
+          code === 'STAFF_NOT_FOUND'
+            ? 'Staff account not found.'
+            : code === 'INVALID_STAFF_PIN_FORMAT'
+              ? 'Custom Staff PIN must be 6–12 non-trivial numeric digits.'
+              : 'Unable to rotate staff PIN.';
+        return res.status(status).json({ error: message, code });
+      }
+    }
+  );
+
+  app.post(
+    '/api/autoelectric/trial/admin/staff/revoke',
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        hydrateAdminTrialRegistryFromRequest(req);
+        const { staffId, revoked, reason } = req.body || {};
+        if (!staffId || typeof staffId !== 'string') {
+          return res.status(400).json({ error: 'Missing staffId.', code: 'INVALID_REQUEST' });
+        }
+        const updated = setStaffIssuerRevocation({
+          staffId,
+          revoked: revoked !== false,
+          reason: typeof reason === 'string' ? reason : undefined,
+          actor: resolveAdminActor(req),
+        });
+        return res.json({
+          status: 'SUCCESS',
+          staff: updated,
+          staffIssuers: listStaffIssuerAccounts(),
+          registryVaultToken: exportEncryptedRegistryVault(),
+        });
+      } catch (err: unknown) {
+        const code = err instanceof Error ? err.message : 'STAFF_REVOKE_FAILED';
+        return res
+          .status(code === 'STAFF_NOT_FOUND' ? 404 : 400)
+          .json({ error: code === 'STAFF_NOT_FOUND' ? 'Staff account not found.' : 'Unable to update staff status.', code });
+      }
+    }
+  );
+
+  // Super Admin Only: Marked Free-Trial Devices Governance
+  app.get(
+    '/api/autoelectric/trial/admin/claimed-devices',
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    (req, res) => {
+      hydrateAdminTrialRegistryFromRequest(req);
+      return res.json({
+        status: 'SUCCESS',
+        claimedFreeTrialDevices: listClaimedFreeTrialDevices(),
+        registryVaultToken: exportEncryptedRegistryVault(),
+      });
+    }
+  );
+
+  app.post(
+    '/api/autoelectric/trial/admin/claimed-devices/reset',
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req: AuthenticatedRequest, res) => {
+      hydrateAdminTrialRegistryFromRequest(req);
+      const { deviceIdHash } = req.body || {};
+      if (!deviceIdHash || typeof deviceIdHash !== 'string') {
+        return res.status(400).json({ error: 'Missing deviceIdHash.', code: 'INVALID_REQUEST' });
+      }
+      const result = resetClaimedFreeTrialDevice(deviceIdHash, resolveAdminActor(req));
+      if (!result.removed) {
+        return res.status(404).json({
+          error: 'Marked free-trial device record not found.',
+          code: 'DEVICE_MARK_NOT_FOUND',
+        });
+      }
+      return res.json({
+        status: 'SUCCESS',
+        removed: true,
+        claimedFreeTrialDevices: listClaimedFreeTrialDevices(),
+        registryVaultToken: exportEncryptedRegistryVault(),
       });
     }
   );
@@ -1329,12 +1663,19 @@ export function createAutoelectricApiApp(): express.Express {
       try {
         hydrateAdminTrialRegistryFromRequest(req);
         const { durationHours, unusedExpiryHours, notes } = req.body || {};
+        const role = req.staffRole ?? 'SUPER_ADMIN';
+        const actor = resolveAdminActor(req);
         const created = createTrialPinRecord({
           durationHours: Number(durationHours),
           unusedExpiryHours:
             unusedExpiryHours !== undefined ? Number(unusedExpiryHours) : undefined,
           notes: typeof notes === 'string' ? notes : '',
-          actor: resolveAdminActor(req),
+          actor,
+          accountOrigin: 'STAFF_ISSUED',
+          issuedByRole: role,
+          issuedByActor: actor,
+          staffId: req.staffId ?? null,
+          allowDeviceSwitch: true,
         });
         return res.status(201).json({
           status: 'SUCCESS',
@@ -1344,7 +1685,7 @@ export function createAutoelectricApiApp(): express.Express {
           registryVaultToken: exportEncryptedRegistryVault(),
         });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to generate trial PIN.';
+        const msg = err instanceof Error ? err.message : 'Failed to generate access PIN.';
         return res.status(400).json({ error: msg, code: 'INVALID_TRIAL_PARAMETERS' });
       }
     }
@@ -1373,8 +1714,12 @@ export function createAutoelectricApiApp(): express.Express {
           registryVaultToken: exportEncryptedRegistryVault(),
         });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to update trial status.';
-        return res.status(msg === 'TRIAL_NOT_FOUND' ? 404 : 400).json({ error: msg, code: msg });
+        const msg = err instanceof Error ? err.message : 'TRIAL_REVOKE_FAILED';
+        if (msg === 'TRIAL_NOT_FOUND') {
+          return res.status(404).json({ error: 'Trial PIN record not found.', code: 'TRIAL_NOT_FOUND' });
+        }
+        console.error('[TrialAdmin] Failed to update trial revocation status:', msg);
+        return res.status(400).json({ error: 'Failed to update trial status.', code: 'TRIAL_REVOKE_FAILED' });
       }
     }
   );
@@ -1397,8 +1742,12 @@ export function createAutoelectricApiApp(): express.Express {
           registryVaultToken: exportEncryptedRegistryVault(),
         });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to reset device binding.';
-        return res.status(msg === 'TRIAL_NOT_FOUND' ? 404 : 400).json({ error: msg, code: msg });
+        const msg = err instanceof Error ? err.message : 'TRIAL_RESET_DEVICE_FAILED';
+        if (msg === 'TRIAL_NOT_FOUND') {
+          return res.status(404).json({ error: 'Trial PIN record not found.', code: 'TRIAL_NOT_FOUND' });
+        }
+        console.error('[TrialAdmin] Failed to reset trial device binding:', msg);
+        return res.status(400).json({ error: 'Failed to reset device binding.', code: 'TRIAL_RESET_DEVICE_FAILED' });
       }
     }
   );

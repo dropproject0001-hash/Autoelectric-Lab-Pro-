@@ -15,15 +15,65 @@ import zlib from 'node:zlib';
 
 export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+export type AccountOrigin = 'SELF_SERVICE' | 'STAFF_ISSUED';
+export type StaffRole = 'SUPER_ADMIN' | 'ADMIN' | 'PROFESSOR';
+export type AssignedStaffRole = 'ADMIN' | 'PROFESSOR';
+export type AccountIssuerRole = 'SELF_SERVICE' | StaffRole;
+
 export type TrialAuditEventType =
   | 'GENERATED'
   | 'ACTIVATED'
   | 'DEVICE_BIND'
+  | 'SESSION_TAKEOVER'
   | 'REVERIFIED'
   | 'DEVICE_RESET'
+  | 'DEVICE_TRIAL_MARKED'
+  | 'DEVICE_TRIAL_BLOCKED'
+  | 'DEVICE_TRIAL_RESET'
+  | 'STAFF_CREATED'
+  | 'STAFF_PIN_ROTATED'
+  | 'STAFF_REVOKED'
   | 'REVOKED'
   | 'RESTORED'
   | 'IMPORTED';
+
+export interface ClaimedFreeTrialDeviceRecord {
+  deviceIdHash: string;
+  maskedDeviceId: string;
+  deviceLabel: string;
+  technicianName: string;
+  trialId: string;
+  claimedAtMs: number;
+}
+
+export interface DeviceTrialEligibility {
+  hasUsedFreeTrial: boolean;
+  claimedAtMs: number | null;
+  maskedDeviceId: string | null;
+  trialId: string | null;
+}
+
+export interface StaffIssuerRecord {
+  staffId: string;
+  displayName: string;
+  role: AssignedStaffRole;
+  email: string | null;
+  pinSalt: string;
+  pinScryptHash: string;
+  status: 'ACTIVE' | 'REVOKED';
+  createdBy: string;
+  createdAtMs: number;
+  revokedAtMs: number | null;
+  revokeReason: string | null;
+  lastLoginAtMs: number | null;
+  minSessionIssuedAtMs?: number;
+  issuedCount: number;
+}
+
+export type PublicStaffIssuerRecord = Omit<
+  StaffIssuerRecord,
+  'pinSalt' | 'pinScryptHash' | 'minSessionIssuedAtMs'
+>;
 
 export interface TrialDeviceUsageRecord {
   deviceIdHash: string;
@@ -65,6 +115,8 @@ export interface AdminTrialAuditSummary {
   expiringSoonPins: number;
   totalUniqueDevicesUsed: number;
   totalActivations: number;
+  markedFreeTrialDevices?: number;
+  activeStaffIssuers?: number;
 }
 
 export interface TrialPinRecord {
@@ -88,17 +140,38 @@ export interface TrialPinRecord {
   notes: string;
   deviceHistory?: TrialDeviceUsageRecord[];
   totalActivations?: number;
+  accountOrigin?: AccountOrigin;
+  issuedByRole?: AccountIssuerRole;
+  issuedByActor?: string;
+  allowDeviceSwitch?: boolean;
+  activeSessionId?: string | null;
+  sessionVersion?: number;
+  lastTakeoverFromLabel?: string | null;
+  lastTakeoverAtMs?: number | null;
+  freeTrialMarkResetAtMs?: number | null;
 }
 
 export type PublicTrialPinRecord = Omit<
   TrialPinRecord,
-  'pinLookupHash' | 'pinSalt' | 'pinScryptHash' | 'deviceHistory' | 'totalActivations'
+  | 'pinLookupHash'
+  | 'pinSalt'
+  | 'pinScryptHash'
+  | 'deviceHistory'
+  | 'totalActivations'
+  | 'activeSessionId'
 > & {
   status: TrialPinStatus;
   remainingSeconds: number | null;
   totalDevicesUsed: number;
   totalActivations: number;
   usageHistory: PublicTrialDeviceUsage[];
+  accountOrigin: AccountOrigin;
+  issuedByRole: AccountIssuerRole;
+  issuedByActor: string;
+  allowDeviceSwitch: boolean;
+  sessionVersion: number;
+  lastTakeoverFromLabel: string | null;
+  lastTakeoverAtMs: number | null;
 };
 
 export interface AdminPinCredentialRecord {
@@ -113,6 +186,12 @@ export interface TrialTokenPayload {
   deviceId: string;
   issuedAtMs: number;
   expiresAtMs: number;
+  sessionId?: string;
+  sessionVersion?: number;
+  accountOrigin?: AccountOrigin;
+  issuedByRole?: AccountIssuerRole;
+  issuedByActor?: string;
+  allowDeviceSwitch?: boolean;
   maskedPin?: string;
   durationHours?: TrialDurationHours;
   unusedExpiryHours?: number;
@@ -127,6 +206,10 @@ export interface TrialTokenPayload {
 export interface AdminSessionTokenPayload {
   kind: 'admin_v1';
   adminId: string;
+  role?: StaffRole;
+  staffId?: string | null;
+  displayName?: string;
+  email?: string | null;
   jti: string;
   issuedAtMs: number;
   expiresAtMs: number;
@@ -138,10 +221,12 @@ interface RevokedAdminTokenEntry {
 }
 
 interface DurableTrialStorePayload {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   updatedAtMs: number;
   trials: TrialPinRecord[];
   auditLog?: TrialAuditEvent[];
+  claimedFreeTrialDevices?: ClaimedFreeTrialDeviceRecord[];
+  staffIssuers?: StaffIssuerRecord[];
   adminCredential: AdminPinCredentialRecord | null;
   revokedAdminTokens?: RevokedAdminTokenEntry[];
   adminSessionMinIssuedAtMs?: number;
@@ -151,6 +236,7 @@ const ORDERED_TRIAL_DURATIONS: readonly TrialDurationHours[] = [
   3, 4, 5, 6, 720, 2160, 4320, 8760,
 ] as const;
 const VALID_TRIAL_DURATIONS = new Set<number>(ORDERED_TRIAL_DURATIONS);
+const STAFF_ISSUABLE_DURATIONS = new Set<number>([3, 4, 5, 6, 720, 2160, 4320, 8760]);
 const DEFAULT_UNUSED_EXPIRY_HOURS = 72;
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const REDEEM_WINDOW_MS = 5 * 60 * 1000;
@@ -165,6 +251,8 @@ const LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
 
 const trialsById = new Map<string, TrialPinRecord>();
 const trialIdByLookupHash = new Map<string, string>();
+const claimedFreeTrialDevicesByHash = new Map<string, ClaimedFreeTrialDeviceRecord>();
+const staffIssuersById = new Map<string, StaffIssuerRecord>();
 const wipedLookupHashesInProcess = new Set<string>();
 const revokedTrialIdsInProcess = new Set<string>();
 const auditEvents: TrialAuditEvent[] = [];
@@ -257,11 +345,57 @@ function ensureBackfilledRecordHistory(rec: TrialPinRecord): TrialPinRecord {
         ? Math.max(1, normalizedHistory.length)
         : 0;
 
+  const inferredOrigin: AccountOrigin =
+    rec.accountOrigin === 'SELF_SERVICE' || rec.accountOrigin === 'STAFF_ISSUED'
+      ? rec.accountOrigin
+      : typeof rec.notes === 'string' && rec.notes.startsWith('Self-Service:')
+        ? 'SELF_SERVICE'
+        : 'STAFF_ISSUED';
+
+  const inferredIssuerRole: AccountIssuerRole =
+    rec.issuedByRole === 'SELF_SERVICE' ||
+    rec.issuedByRole === 'SUPER_ADMIN' ||
+    rec.issuedByRole === 'ADMIN' ||
+    rec.issuedByRole === 'PROFESSOR'
+      ? rec.issuedByRole
+      : inferredOrigin === 'SELF_SERVICE'
+        ? 'SELF_SERVICE'
+        : 'SUPER_ADMIN';
+
+  const allowDeviceSwitch =
+    typeof rec.allowDeviceSwitch === 'boolean'
+      ? rec.allowDeviceSwitch
+      : inferredOrigin === 'STAFF_ISSUED';
+
+  const sessionVersion =
+    typeof rec.sessionVersion === 'number' && Number.isFinite(rec.sessionVersion) && rec.sessionVersion >= 0
+      ? Math.floor(rec.sessionVersion)
+      : rec.activatedAtMs !== null
+        ? 1
+        : 0;
+
   return {
     ...rec,
     maxDevices: 1,
     deviceHistory: normalizedHistory,
     totalActivations,
+    accountOrigin: inferredOrigin,
+    issuedByRole: inferredIssuerRole,
+    issuedByActor:
+      typeof rec.issuedByActor === 'string' && rec.issuedByActor.trim()
+        ? rec.issuedByActor.trim()
+        : inferredOrigin === 'SELF_SERVICE'
+          ? 'Self-Service'
+          : 'Super Admin',
+    allowDeviceSwitch,
+    activeSessionId: typeof rec.activeSessionId === 'string' ? rec.activeSessionId : null,
+    sessionVersion,
+    lastTakeoverFromLabel:
+      typeof rec.lastTakeoverFromLabel === 'string' ? rec.lastTakeoverFromLabel : null,
+    lastTakeoverAtMs:
+      typeof rec.lastTakeoverAtMs === 'number' && Number.isFinite(rec.lastTakeoverAtMs)
+        ? rec.lastTakeoverAtMs
+        : null,
   };
 }
 
@@ -388,10 +522,12 @@ function persistTrialStoreToDisk(nowMs = Date.now()): void {
     const filePath = resolveTrialStoreFilePath();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const payload: DurableTrialStorePayload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       updatedAtMs: nowMs,
       trials: Array.from(trialsById.values()),
       auditLog: auditEvents.slice(0, MAX_AUDIT_LOG_EVENTS),
+      claimedFreeTrialDevices: Array.from(claimedFreeTrialDevicesByHash.values()),
+      staffIssuers: Array.from(staffIssuersById.values()),
       adminCredential: storedAdminCredential,
       revokedAdminTokens: Array.from(revokedAdminTokenExpiries.entries()).map(([jti, expiresAtMs]) => ({
         jti,
@@ -417,6 +553,8 @@ export function reloadTrialStoreFromDisk(): {
   const filePath = resolveTrialStoreFilePath();
   trialsById.clear();
   trialIdByLookupHash.clear();
+  claimedFreeTrialDevicesByHash.clear();
+  staffIssuersById.clear();
   auditEvents.length = 0;
   revokedAdminTokenExpiries.clear();
   adminSessionMinIssuedAtMs = 0;
@@ -438,6 +576,43 @@ export function reloadTrialStoreFromDisk(): {
           if (!rec.pinLookupHash.startsWith('imported:') && typeof rec.pinScryptHash === 'string' && rec.pinScryptHash.length > 0) {
             trialIdByLookupHash.set(rec.pinLookupHash, rec.trialId);
           }
+        }
+      }
+    }
+    if (Array.isArray(parsed.claimedFreeTrialDevices)) {
+      for (const entry of parsed.claimedFreeTrialDevices) {
+        if (entry && typeof entry.deviceIdHash === 'string' && entry.deviceIdHash.length >= 16) {
+          claimedFreeTrialDevicesByHash.set(entry.deviceIdHash, {
+            deviceIdHash: entry.deviceIdHash,
+            maskedDeviceId: typeof entry.maskedDeviceId === 'string' ? entry.maskedDeviceId : 'dev_••••',
+            deviceLabel: typeof entry.deviceLabel === 'string' ? entry.deviceLabel : 'Workstation',
+            technicianName: typeof entry.technicianName === 'string' ? entry.technicianName : 'Technician',
+            trialId: typeof entry.trialId === 'string' ? entry.trialId : 'trial_legacy',
+            claimedAtMs: typeof entry.claimedAtMs === 'number' ? entry.claimedAtMs : Date.now(),
+          });
+        }
+      }
+    }
+    if (Array.isArray(parsed.staffIssuers)) {
+      for (const staff of parsed.staffIssuers) {
+        if (
+          staff &&
+          typeof staff.staffId === 'string' &&
+          typeof staff.displayName === 'string' &&
+          (staff.role === 'ADMIN' || staff.role === 'PROFESSOR') &&
+          typeof staff.pinSalt === 'string' &&
+          typeof staff.pinScryptHash === 'string'
+        ) {
+          staffIssuersById.set(staff.staffId, {
+            ...staff,
+            email: typeof staff.email === 'string' && staff.email.trim() ? staff.email.trim().toLowerCase() : null,
+            status: staff.status === 'REVOKED' ? 'REVOKED' : 'ACTIVE',
+            issuedCount: typeof staff.issuedCount === 'number' && Number.isFinite(staff.issuedCount) ? staff.issuedCount : 0,
+            minSessionIssuedAtMs:
+              typeof staff.minSessionIssuedAtMs === 'number' && Number.isFinite(staff.minSessionIssuedAtMs)
+                ? staff.minSessionIssuedAtMs
+                : 0,
+          });
         }
       }
     }
@@ -499,6 +674,8 @@ export function resetTrialStoreForTests(): void {
   }
   trialsById.clear();
   trialIdByLookupHash.clear();
+  claimedFreeTrialDevicesByHash.clear();
+  staffIssuersById.clear();
   revokedTrialIdsInProcess.clear();
   auditEvents.length = 0;
   trialRedemptionLocks.clear();
@@ -811,6 +988,13 @@ export function toPublicTrialPinRecord(
     totalDevicesUsed: usageHistory.length,
     totalActivations: normalized.totalActivations ?? usageHistory.length,
     usageHistory,
+    accountOrigin: normalized.accountOrigin ?? 'STAFF_ISSUED',
+    issuedByRole: normalized.issuedByRole ?? 'SUPER_ADMIN',
+    issuedByActor: normalized.issuedByActor ?? 'Super Admin',
+    allowDeviceSwitch: normalized.allowDeviceSwitch ?? true,
+    sessionVersion: normalized.sessionVersion ?? 0,
+    lastTakeoverFromLabel: normalized.lastTakeoverFromLabel ?? null,
+    lastTakeoverAtMs: normalized.lastTakeoverAtMs ?? null,
   };
 }
 
@@ -937,6 +1121,10 @@ export function setupFirstRunAdminPin(
   const adminToken = signHmacToken('vecl_admin_v1', {
     kind: 'admin_v1',
     adminId: 'master_pin_admin',
+    role: 'SUPER_ADMIN',
+    staffId: null,
+    displayName: 'Super Admin',
+    email: null,
     jti: crypto.randomBytes(12).toString('hex'),
     issuedAtMs: nowMs,
     expiresAtMs,
@@ -990,6 +1178,10 @@ export function changeClaimedAdminPin(
   const adminToken = signHmacToken('vecl_admin_v1', {
     kind: 'admin_v1',
     adminId: 'master_pin_admin',
+    role: 'SUPER_ADMIN',
+    staffId: null,
+    displayName: 'Super Admin',
+    email: null,
     jti: crypto.randomBytes(12).toString('hex'),
     issuedAtMs,
     expiresAtMs,
@@ -1173,6 +1365,10 @@ export function verifyMasterAdminPinAndIssueToken(
     const adminToken = signHmacToken('vecl_admin_v1', {
       kind: 'admin_v1',
       adminId: 'master_pin_admin',
+      role: 'SUPER_ADMIN',
+      staffId: null,
+      displayName: 'Super Admin',
+      email: null,
       jti: crypto.randomBytes(12).toString('hex'),
       issuedAtMs: nowMs,
       expiresAtMs,
@@ -1321,10 +1517,552 @@ export function verifyAdminSessionToken(
     return {
       valid: false,
       code: 'TOKEN_REVOKED',
-      error: 'Admin session was revoked or signed out. Re-enter the Master Admin PIN.',
+      error: 'Admin session was revoked or signed out. Re-enter your Staff or Master Admin PIN.',
     };
   }
-  return { valid: true, payload: verified.payload };
+
+  const resolvedRole: StaffRole =
+    verified.payload.role === 'ADMIN' ||
+    verified.payload.role === 'PROFESSOR' ||
+    verified.payload.role === 'SUPER_ADMIN'
+      ? verified.payload.role
+      : 'SUPER_ADMIN';
+
+  // For console-assigned Admin or Professor tokens, verify the staff issuer account is still ACTIVE
+  if (verified.payload.staffId) {
+    const staff = staffIssuersById.get(verified.payload.staffId);
+    if (
+      !staff ||
+      staff.status !== 'ACTIVE' ||
+      (typeof staff.minSessionIssuedAtMs === 'number' &&
+        typeof verified.payload.issuedAtMs === 'number' &&
+        verified.payload.issuedAtMs < staff.minSessionIssuedAtMs)
+    ) {
+      emitTrialAdminAuthTrace({
+        op: 'verifyAdminSessionToken',
+        staffId: verified.payload.staffId,
+        outcome: 'DENY_STAFF_REVOKED_OR_ROTATED',
+      });
+      return {
+        valid: false,
+        code: 'TOKEN_REVOKED',
+        error: 'This staff account was revoked or its PIN was rotated by the Super Admin.',
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    payload: {
+      ...verified.payload,
+      role: resolvedRole,
+      displayName:
+        verified.payload.displayName ||
+        (resolvedRole === 'SUPER_ADMIN' ? 'Super Admin' : resolvedRole),
+    },
+  };
+}
+
+// ============================================================================
+// CONSOLE-MANAGED STAFF ISSUER ACCOUNTS (ADMIN & PROFESSOR ROLES)
+// ============================================================================
+
+const DEFAULT_OWNER_EMAILS = ['rubenllego12@gmail.com'];
+
+function resolveOwnerEmailSet(): Set<string> {
+  const raw = (process.env.VECL_OWNER_ADMIN_EMAILS || process.env.OWNER_ADMIN_EMAILS || '').trim();
+  const list = raw
+    ? raw
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+    : [];
+  return new Set([...DEFAULT_OWNER_EMAILS, ...list]);
+}
+
+function deriveStaffPinScryptDigest(normalizedPin: string, saltHex: string): string {
+  return crypto.scryptSync(`vecl:staff:v1:${normalizedPin}`, saltHex, 32).toString('hex');
+}
+
+function generatePlainStaffPin(): string {
+  for (let i = 0; i < 32; i++) {
+    const num = crypto.randomInt(10_000_000, 100_000_000);
+    const digits = String(num).padStart(8, '0');
+    if (!isTrivialPinSequence(digits)) {
+      return digits;
+    }
+  }
+  return String(crypto.randomInt(10_000_000, 100_000_000)).padStart(8, '0');
+}
+
+function appendSystemAuditEvent(params: {
+  eventType: TrialAuditEventType;
+  trialId: string;
+  maskedPin: string;
+  durationHours?: TrialDurationHours;
+  timestampMs: number;
+  actor: string;
+  deviceLabel?: string | null;
+  deviceId?: string | null;
+  detail: string;
+}): TrialAuditEvent {
+  const entry: TrialAuditEvent = {
+    eventId: `evt_${crypto.randomBytes(6).toString('hex')}`,
+    timestampMs: params.timestampMs,
+    eventType: params.eventType,
+    trialId: params.trialId,
+    maskedPin: params.maskedPin,
+    durationHours: params.durationHours ?? 4,
+    actor: sanitizeAuditActor(params.actor, 'Super Admin'),
+    deviceLabel: params.deviceLabel ? params.deviceLabel.trim().slice(0, 120) : null,
+    maskedDeviceId: maskDeviceIdentifier(params.deviceId),
+    detail: params.detail.trim().slice(0, 220),
+  };
+  auditEvents.unshift(entry);
+  if (auditEvents.length > MAX_AUDIT_LOG_EVENTS) {
+    auditEvents.length = MAX_AUDIT_LOG_EVENTS;
+  }
+  return entry;
+}
+
+export function toPublicStaffIssuerRecord(staff: StaffIssuerRecord): PublicStaffIssuerRecord {
+  return {
+    staffId: staff.staffId,
+    displayName: staff.displayName,
+    role: staff.role,
+    email: staff.email,
+    status: staff.status,
+    createdBy: staff.createdBy,
+    createdAtMs: staff.createdAtMs,
+    revokedAtMs: staff.revokedAtMs,
+    revokeReason: staff.revokeReason,
+    lastLoginAtMs: staff.lastLoginAtMs,
+    issuedCount: staff.issuedCount,
+  };
+}
+
+export function listStaffIssuerAccounts(): PublicStaffIssuerRecord[] {
+  ensureTrialStoreLoaded();
+  return Array.from(staffIssuersById.values())
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    .map(toPublicStaffIssuerRecord);
+}
+
+export function createStaffIssuerAccount(params: {
+  displayName: string;
+  role: AssignedStaffRole;
+  email?: string | null;
+  customPin?: string;
+  actor?: string;
+  nowMs?: number;
+}): {
+  staff: PublicStaffIssuerRecord;
+  plainStaffPin: string;
+  formattedStaffPin: string;
+} {
+  ensureTrialStoreLoaded();
+  const nowMs = params.nowMs ?? Date.now();
+  const displayName = (params.displayName || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
+  if (displayName.length < 2) {
+    throw new Error('INVALID_STAFF_NAME');
+  }
+  if (params.role !== 'ADMIN' && params.role !== 'PROFESSOR') {
+    throw new Error('INVALID_STAFF_ROLE');
+  }
+
+  let normalizedEmail: string | null = null;
+  if (typeof params.email === 'string' && params.email.trim()) {
+    const candidate = params.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate) || candidate.length > 160) {
+      throw new Error('INVALID_STAFF_EMAIL');
+    }
+    for (const existing of staffIssuersById.values()) {
+      if (existing.status === 'ACTIVE' && existing.email && existing.email === candidate) {
+        throw new Error('STAFF_EMAIL_ALREADY_ASSIGNED');
+      }
+    }
+    normalizedEmail = candidate;
+  }
+
+  let plainStaffPin: string;
+  if (typeof params.customPin === 'string' && params.customPin.trim()) {
+    const cleaned = normalizeTrialPin(params.customPin);
+    if (!/^\d{6,12}$/.test(cleaned) || isTrivialPinSequence(cleaned)) {
+      throw new Error('INVALID_STAFF_PIN_FORMAT');
+    }
+    plainStaffPin = cleaned;
+  } else {
+    plainStaffPin = generatePlainStaffPin();
+  }
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  const pinScryptHash = deriveStaffPinScryptDigest(plainStaffPin, salt);
+  const staffId = `staff_${crypto.randomBytes(8).toString('hex')}`;
+  const actor = sanitizeAuditActor(params.actor, 'Super Admin');
+
+  const record: StaffIssuerRecord = {
+    staffId,
+    displayName,
+    role: params.role,
+    email: normalizedEmail,
+    pinSalt: salt,
+    pinScryptHash,
+    status: 'ACTIVE',
+    createdBy: actor,
+    createdAtMs: nowMs,
+    revokedAtMs: null,
+    revokeReason: null,
+    lastLoginAtMs: null,
+    minSessionIssuedAtMs: 0,
+    issuedCount: 0,
+  };
+
+  staffIssuersById.set(staffId, record);
+  appendSystemAuditEvent({
+    eventType: 'STAFF_CREATED',
+    trialId: staffId,
+    maskedPin: `STAFF-${plainStaffPin.slice(-4)}`,
+    timestampMs: nowMs,
+    actor,
+    detail: `Assigned ${params.role} issuer account for ${displayName}${normalizedEmail ? ` (${normalizedEmail})` : ''}`,
+  });
+  persistTrialStoreToDisk(nowMs);
+
+  return {
+    staff: toPublicStaffIssuerRecord(record),
+    plainStaffPin,
+    formattedStaffPin: plainStaffPin.length === 8 ? formatTrialPin(plainStaffPin) : plainStaffPin,
+  };
+}
+
+export function rotateStaffIssuerPin(params: {
+  staffId: string;
+  customPin?: string;
+  actor?: string;
+  nowMs?: number;
+}): {
+  staff: PublicStaffIssuerRecord;
+  plainStaffPin: string;
+  formattedStaffPin: string;
+} {
+  ensureTrialStoreLoaded();
+  const nowMs = params.nowMs ?? Date.now();
+  const record = staffIssuersById.get(params.staffId);
+  if (!record) {
+    throw new Error('STAFF_NOT_FOUND');
+  }
+
+  let plainStaffPin: string;
+  if (typeof params.customPin === 'string' && params.customPin.trim()) {
+    const cleaned = normalizeTrialPin(params.customPin);
+    if (!/^\d{6,12}$/.test(cleaned) || isTrivialPinSequence(cleaned)) {
+      throw new Error('INVALID_STAFF_PIN_FORMAT');
+    }
+    plainStaffPin = cleaned;
+  } else {
+    plainStaffPin = generatePlainStaffPin();
+  }
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  record.pinSalt = salt;
+  record.pinScryptHash = deriveStaffPinScryptDigest(plainStaffPin, salt);
+  record.minSessionIssuedAtMs = nowMs + 1;
+
+  const actor = sanitizeAuditActor(params.actor, 'Super Admin');
+  appendSystemAuditEvent({
+    eventType: 'STAFF_PIN_ROTATED',
+    trialId: record.staffId,
+    maskedPin: `STAFF-${plainStaffPin.slice(-4)}`,
+    timestampMs: nowMs,
+    actor,
+    detail: `Rotated personal Staff PIN for ${record.role} ${record.displayName}; previous staff sessions invalidated`,
+  });
+  persistTrialStoreToDisk(nowMs);
+
+  return {
+    staff: toPublicStaffIssuerRecord(record),
+    plainStaffPin,
+    formattedStaffPin: plainStaffPin.length === 8 ? formatTrialPin(plainStaffPin) : plainStaffPin,
+  };
+}
+
+export function setStaffIssuerRevocation(params: {
+  staffId: string;
+  revoked: boolean;
+  reason?: string;
+  actor?: string;
+  nowMs?: number;
+}): PublicStaffIssuerRecord {
+  ensureTrialStoreLoaded();
+  const nowMs = params.nowMs ?? Date.now();
+  const record = staffIssuersById.get(params.staffId);
+  if (!record) {
+    throw new Error('STAFF_NOT_FOUND');
+  }
+  const actor = sanitizeAuditActor(params.actor, 'Super Admin');
+  if (params.revoked) {
+    record.status = 'REVOKED';
+    record.revokedAtMs = nowMs;
+    record.revokeReason = (params.reason || 'Revoked by Super Admin').trim().slice(0, 200);
+    record.minSessionIssuedAtMs = nowMs + 1;
+    appendSystemAuditEvent({
+      eventType: 'STAFF_REVOKED',
+      trialId: record.staffId,
+      maskedPin: `STAFF-${record.role.slice(0, 4)}`,
+      timestampMs: nowMs,
+      actor,
+      detail: `Revoked ${record.role} issuer account for ${record.displayName}: ${record.revokeReason}`,
+    });
+  } else {
+    record.status = 'ACTIVE';
+    record.revokedAtMs = null;
+    record.revokeReason = null;
+    appendSystemAuditEvent({
+      eventType: 'RESTORED',
+      trialId: record.staffId,
+      maskedPin: `STAFF-${record.role.slice(0, 4)}`,
+      timestampMs: nowMs,
+      actor,
+      detail: `Restored ${record.role} issuer account for ${record.displayName}`,
+    });
+  }
+  persistTrialStoreToDisk(nowMs);
+  return toPublicStaffIssuerRecord(record);
+}
+
+export function verifyStaffOrMasterPinAndIssueToken(
+  rawPin: string,
+  nowMs = Date.now()
+): {
+  adminToken: string;
+  expiresAtMs: number;
+  role: StaffRole;
+  staffId: string | null;
+  displayName: string;
+  email: string | null;
+} {
+  ensureTrialStoreLoaded();
+  try {
+    const master = verifyMasterAdminPinAndIssueToken(rawPin, nowMs);
+    return {
+      adminToken: master.adminToken,
+      expiresAtMs: master.expiresAtMs,
+      role: 'SUPER_ADMIN',
+      staffId: null,
+      displayName: 'Super Admin',
+      email: null,
+    };
+  } catch (err: unknown) {
+    const errCode = err instanceof Error ? err.message : 'INVALID_MASTER_PIN';
+    // Never fall through on policy/secret errors
+    if (
+      errCode === 'ADMIN_ENV_PIN_TOO_WEAK' ||
+      errCode.startsWith('LICENSE_HMAC_SECRET_MISSING_OR_WEAK')
+    ) {
+      throw err;
+    }
+
+    const cleaned = normalizeTrialPin(String(rawPin || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim());
+    if (/^\d{6,12}$/.test(cleaned)) {
+      for (const staff of staffIssuersById.values()) {
+        if (staff.status !== 'ACTIVE') continue;
+        const candidateHash = deriveStaffPinScryptDigest(cleaned, staff.pinSalt);
+        if (constantTimeHexEquals(candidateHash, staff.pinScryptHash)) {
+          staff.lastLoginAtMs = nowMs;
+          persistTrialStoreToDisk(nowMs);
+          const issuedAtMs = Math.max(nowMs, staff.minSessionIssuedAtMs ?? 0);
+          const expiresAtMs = issuedAtMs + ADMIN_SESSION_TTL_MS;
+          const adminToken = signHmacToken('vecl_admin_v1', {
+            kind: 'admin_v1',
+            adminId: staff.staffId,
+            role: staff.role,
+            staffId: staff.staffId,
+            displayName: staff.displayName,
+            email: staff.email,
+            jti: crypto.randomBytes(12).toString('hex'),
+            issuedAtMs,
+            expiresAtMs,
+          } satisfies AdminSessionTokenPayload);
+          return {
+            adminToken,
+            expiresAtMs,
+            role: staff.role,
+            staffId: staff.staffId,
+            displayName: staff.displayName,
+            email: staff.email,
+          };
+        }
+      }
+    }
+
+    throw err;
+  }
+}
+
+export function issueStaffSessionForVerifiedFirebaseUser(
+  user: { uid: string; email: string | null; emailVerified: boolean },
+  nowMs = Date.now()
+): {
+  adminToken: string;
+  expiresAtMs: number;
+  role: StaffRole;
+  staffId: string | null;
+  displayName: string;
+  email: string;
+} | null {
+  ensureTrialStoreLoaded();
+  if (!user.emailVerified || !user.email) {
+    return null;
+  }
+  const normalizedEmail = user.email.trim().toLowerCase();
+  if (resolveOwnerEmailSet().has(normalizedEmail)) {
+    const expiresAtMs = nowMs + ADMIN_SESSION_TTL_MS;
+    const adminToken = signHmacToken('vecl_admin_v1', {
+      kind: 'admin_v1',
+      adminId: `owner:${user.uid}`,
+      role: 'SUPER_ADMIN',
+      staffId: null,
+      displayName: 'Super Admin',
+      email: normalizedEmail,
+      jti: crypto.randomBytes(12).toString('hex'),
+      issuedAtMs: nowMs,
+      expiresAtMs,
+    } satisfies AdminSessionTokenPayload);
+    return {
+      adminToken,
+      expiresAtMs,
+      role: 'SUPER_ADMIN',
+      staffId: null,
+      displayName: 'Super Admin',
+      email: normalizedEmail,
+    };
+  }
+
+  for (const staff of staffIssuersById.values()) {
+    if (staff.status === 'ACTIVE' && staff.email && staff.email === normalizedEmail) {
+      staff.lastLoginAtMs = nowMs;
+      persistTrialStoreToDisk(nowMs);
+      const issuedAtMs = Math.max(nowMs, staff.minSessionIssuedAtMs ?? 0);
+      const expiresAtMs = issuedAtMs + ADMIN_SESSION_TTL_MS;
+      const adminToken = signHmacToken('vecl_admin_v1', {
+        kind: 'admin_v1',
+        adminId: staff.staffId,
+        role: staff.role,
+        staffId: staff.staffId,
+        displayName: staff.displayName,
+        email: normalizedEmail,
+        jti: crypto.randomBytes(12).toString('hex'),
+        issuedAtMs,
+        expiresAtMs,
+      } satisfies AdminSessionTokenPayload);
+      return {
+        adminToken,
+        expiresAtMs,
+        role: staff.role,
+        staffId: staff.staffId,
+        displayName: staff.displayName,
+        email: normalizedEmail,
+      };
+    }
+  }
+
+  return null;
+}
+
+// ============================================================================
+// ONE-DEVICE, ONE-TRIAL REGISTRY (SELF-SERVICE 4-HOUR ENFORCEMENT)
+// ============================================================================
+
+export function getDeviceTrialEligibility(deviceId: string): DeviceTrialEligibility {
+  ensureTrialStoreLoaded();
+  const cleanDeviceId = (deviceId || '').trim();
+  if (!cleanDeviceId || cleanDeviceId.length < 6) {
+    return {
+      hasUsedFreeTrial: false,
+      claimedAtMs: null,
+      maskedDeviceId: null,
+      trialId: null,
+    };
+  }
+  const devHash = hashDeviceIdentifier(cleanDeviceId);
+  const direct = claimedFreeTrialDevicesByHash.get(devHash);
+  if (direct) {
+    return {
+      hasUsedFreeTrial: true,
+      claimedAtMs: direct.claimedAtMs,
+      maskedDeviceId: direct.maskedDeviceId,
+      trialId: direct.trialId,
+    };
+  }
+
+  // Defense-in-depth fallback for legacy self-service trials before schema v3
+  for (const raw of trialsById.values()) {
+    const rec = ensureBackfilledRecordHistory(raw);
+    if (rec.accountOrigin !== 'SELF_SERVICE') continue;
+    if (rec.freeTrialMarkResetAtMs) continue;
+    const matchHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === devHash);
+    if (rec.boundDeviceId === cleanDeviceId || matchHistory) {
+      return {
+        hasUsedFreeTrial: true,
+        claimedAtMs: rec.activatedAtMs ?? rec.createdAtMs,
+        maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
+        trialId: rec.trialId,
+      };
+    }
+  }
+
+  return {
+    hasUsedFreeTrial: false,
+    claimedAtMs: null,
+    maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
+    trialId: null,
+  };
+}
+
+export function listClaimedFreeTrialDevices(): ClaimedFreeTrialDeviceRecord[] {
+  ensureTrialStoreLoaded();
+  return Array.from(claimedFreeTrialDevicesByHash.values()).sort(
+    (a, b) => b.claimedAtMs - a.claimedAtMs
+  );
+}
+
+export function resetClaimedFreeTrialDevice(
+  deviceIdHash: string,
+  actor = 'Super Admin',
+  nowMs = Date.now()
+): { removed: boolean; record: ClaimedFreeTrialDeviceRecord | null } {
+  ensureTrialStoreLoaded();
+  const cleanHash = (deviceIdHash || '').trim();
+  const existing = claimedFreeTrialDevicesByHash.get(cleanHash) || null;
+  if (!existing) {
+    return { removed: false, record: null };
+  }
+  claimedFreeTrialDevicesByHash.delete(cleanHash);
+  // Stamp matching legacy/self-service trial records so the defense-in-depth fallback respects this Super Admin reset
+  for (const raw of trialsById.values()) {
+    const rec = ensureBackfilledRecordHistory(raw);
+    if (rec.accountOrigin !== 'SELF_SERVICE') continue;
+    const matchesBound =
+      typeof rec.boundDeviceId === 'string' &&
+      rec.boundDeviceId.trim().length > 0 &&
+      hashDeviceIdentifier(rec.boundDeviceId.trim()) === cleanHash;
+    const matchesHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === cleanHash);
+    if (rec.trialId === existing.trialId || matchesBound || matchesHistory) {
+      rec.freeTrialMarkResetAtMs = nowMs;
+      trialsById.set(rec.trialId, rec);
+    }
+  }
+  appendSystemAuditEvent({
+    eventType: 'DEVICE_TRIAL_RESET',
+    trialId: existing.trialId,
+    maskedPin: '••••-FREE',
+    timestampMs: nowMs,
+    actor,
+    deviceLabel: existing.deviceLabel,
+    detail: `Super Admin cleared one-trial-per-device mark for ${existing.maskedDeviceId} (${existing.deviceLabel})`,
+  });
+  persistTrialStoreToDisk(nowMs);
+  return { removed: true, record: existing };
 }
 
 // ============================================================================
@@ -1340,6 +2078,11 @@ export function createTrialPinRecord(params: {
   unusedExpiryHours?: number;
   notes?: string;
   actor?: string;
+  accountOrigin?: AccountOrigin;
+  issuedByRole?: AccountIssuerRole;
+  issuedByActor?: string;
+  staffId?: string | null;
+  allowDeviceSwitch?: boolean;
   nowMs?: number;
 }): {
   plainPin: string;
@@ -1348,7 +2091,7 @@ export function createTrialPinRecord(params: {
 } {
   ensureTrialStoreLoaded();
   const hours = Number(params.durationHours);
-  if (!Number.isInteger(hours) || !VALID_TRIAL_DURATIONS.has(hours)) {
+  if (!Number.isInteger(hours) || !VALID_TRIAL_DURATIONS.has(hours) || !STAFF_ISSUABLE_DURATIONS.has(hours)) {
     throw new Error(
       'Trial duration must be 3h, 4h, 5h, 6h, 30 days (720h), 3 months (2160h), 6 months (4320h), or 1 year (8760h).'
     );
@@ -1362,6 +2105,18 @@ export function createTrialPinRecord(params: {
     params.unusedExpiryHours <= 8760
       ? Math.floor(params.unusedExpiryHours)
       : DEFAULT_UNUSED_EXPIRY_HOURS;
+
+  const accountOrigin: AccountOrigin = params.accountOrigin ?? 'STAFF_ISSUED';
+  const issuedByRole: AccountIssuerRole =
+    params.issuedByRole ?? (accountOrigin === 'SELF_SERVICE' ? 'SELF_SERVICE' : 'SUPER_ADMIN');
+  const issuedByActor = sanitizeAuditActor(
+    params.issuedByActor ?? params.actor,
+    accountOrigin === 'SELF_SERVICE' ? 'Self-Service' : 'Super Admin'
+  );
+  const allowDeviceSwitch =
+    typeof params.allowDeviceSwitch === 'boolean'
+      ? params.allowDeviceSwitch
+      : accountOrigin === 'STAFF_ISSUED';
 
   let plainPin = generatePlainTrialPin(durationHours);
   let lookupHash = computePinLookupHash(plainPin);
@@ -1397,18 +2152,37 @@ export function createTrialPinRecord(params: {
     notes: cleanNotes,
     deviceHistory: [],
     totalActivations: 0,
+    accountOrigin,
+    issuedByRole,
+    issuedByActor,
+    allowDeviceSwitch,
+    activeSessionId: null,
+    sessionVersion: 0,
+    lastTakeoverFromLabel: null,
+    lastTakeoverAtMs: null,
   };
 
   trialsById.set(trialId, record);
   trialIdByLookupHash.set(lookupHash, trialId);
+
+  if (params.staffId) {
+    const staff = staffIssuersById.get(params.staffId);
+    if (staff) {
+      staff.issuedCount = (staff.issuedCount ?? 0) + 1;
+    }
+  }
+
   appendAuditEvent({
     eventType: 'GENERATED',
     record,
     timestampMs: nowMs,
-    actor: params.actor || 'Master Admin',
-    detail: `Issued ${formatDurLabel(durationHours)} single-device Pro trial PIN (pickup ${unusedExpiryHours}h)${cleanNotes ? ` — ${cleanNotes}` : ''}`,
+    actor: issuedByActor,
+    detail:
+      accountOrigin === 'STAFF_ISSUED'
+        ? `Issued ${formatDurLabel(durationHours)} switchable single-session pass by ${issuedByRole} (pickup ${unusedExpiryHours}h)${cleanNotes ? ` — ${cleanNotes}` : ''}`
+        : `Issued ${formatDurLabel(durationHours)} single-device self-service trial PIN (pickup ${unusedExpiryHours}h)${cleanNotes ? ` — ${cleanNotes}` : ''}`,
   });
-  persistTrialStoreToDisk();
+  persistTrialStoreToDisk(nowMs);
 
   return {
     plainPin,
@@ -1425,6 +2199,12 @@ export function signTrialSessionToken(record: TrialPinRecord, nowMs = Date.now()
     deviceId: record.boundDeviceId || '',
     issuedAtMs: nowMs,
     expiresAtMs,
+    sessionId: record.activeSessionId ?? undefined,
+    sessionVersion: record.sessionVersion ?? 1,
+    accountOrigin: record.accountOrigin ?? 'STAFF_ISSUED',
+    issuedByRole: record.issuedByRole ?? 'SUPER_ADMIN',
+    issuedByActor: record.issuedByActor ?? 'Super Admin',
+    allowDeviceSwitch: record.allowDeviceSwitch ?? true,
     maskedPin: record.maskedPin,
     durationHours: record.durationHours,
     unusedExpiryHours: record.unusedExpiryHours,
@@ -1446,6 +2226,7 @@ export async function redeemTrialPin(params: {
   record: PublicTrialPinRecord;
   trialToken: string;
   newlyActivated: boolean;
+  tookOverFromLabel: string | null;
   serverNowMs: number;
 }> {
   const nowMs = params.nowMs ?? Date.now();
@@ -1458,7 +2239,7 @@ export async function redeemTrialPin(params: {
   if (!deviceId || deviceId.length < 6) {
     throw new Error('DEVICE_ID_REQUIRED');
   }
-  const deviceLabel = (params.deviceLabel || 'Technician Workstation').trim().slice(0, 120);
+  const rawDeviceLabel = (params.deviceLabel || '').trim().slice(0, 120);
 
   const lookupHash = computePinLookupHash(normalizedPin);
   if (trialRedemptionLocks.has(lookupHash)) {
@@ -1472,8 +2253,6 @@ export async function redeemTrialPin(params: {
     let existing = trialId ? trialsById.get(trialId) : undefined;
 
     // Serverless Cold-Start Rehydration (non-strict preview/dev mode only):
-    // Disabled by default in strict production mode because 8-digit PINs only hold a 4-digit (~13.3-bit)
-    // HMAC tag, which must not allow stateless PIN minting without durable server storage.
     const allowStatelessPinRehydration =
       !isStrictProductionSecrets() ||
       (process.env.VECL_ALLOW_STATELESS_TRIAL_PIN_REHYDRATION ?? '').trim().toLowerCase() === 'true';
@@ -1516,6 +2295,14 @@ export async function redeemTrialPin(params: {
             notes: '',
             deviceHistory: [],
             totalActivations: 0,
+            accountOrigin: 'STAFF_ISSUED',
+            issuedByRole: 'SUPER_ADMIN',
+            issuedByActor: 'Super Admin',
+            allowDeviceSwitch: true,
+            activeSessionId: null,
+            sessionVersion: 0,
+            lastTakeoverFromLabel: null,
+            lastTakeoverAtMs: null,
           };
           trialsById.set(reconstructedTrialId, reconstructed);
           trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
@@ -1546,12 +2333,17 @@ export async function redeemTrialPin(params: {
       throw new Error(record.activatedAtMs === null ? 'UNUSED_TRIAL_EXPIRED' : 'TRIAL_EXPIRED');
     }
 
-    // Strict Single-Device Limit (maxDevices = 1)
-    if (record.boundDeviceId !== null && record.boundDeviceId !== deviceId) {
+    // Policy Enforcement:
+    // - Self-service 4h trial (allowDeviceSwitch === false): strictly bound to original device.
+    // - Staff-issued pass (Super Admin / Admin / Professor, allowDeviceSwitch === true):
+    //   may log in on a different device, automatically invalidating & logging out the prior device.
+    const isDifferentDevice = record.boundDeviceId !== null && record.boundDeviceId !== deviceId;
+    if (isDifferentDevice && !record.allowDeviceSwitch) {
       throw new Error('DEVICE_LIMIT_REACHED');
     }
 
     const wasUnboundBeforeRedeem = record.boundDeviceId === null;
+    const previousDeviceLabel = isDifferentDevice ? record.boundDeviceLabel : null;
     let newlyActivated = false;
     if (record.activatedAtMs === null) {
       record.activatedAtMs = nowMs;
@@ -1559,13 +2351,25 @@ export async function redeemTrialPin(params: {
       newlyActivated = true;
     }
 
-    const resolvedDeviceLabel = deviceLabel || record.boundDeviceLabel || 'Technician Workstation';
+    // Mint a new active session nonce and bump sessionVersion on first activation, device reset re-bind,
+    // or cross-device takeover so the previously active workstation is immediately logged out.
+    if (newlyActivated || wasUnboundBeforeRedeem || isDifferentDevice || !record.activeSessionId) {
+      record.activeSessionId = crypto.randomBytes(16).toString('hex');
+      record.sessionVersion = (record.sessionVersion ?? 0) + 1;
+    }
+
+    const resolvedDeviceLabel =
+      rawDeviceLabel || (!isDifferentDevice ? record.boundDeviceLabel : null) || 'Technician Workstation';
+    if (isDifferentDevice) {
+      record.lastTakeoverFromLabel = previousDeviceLabel || 'Previous Workstation';
+      record.lastTakeoverAtMs = nowMs;
+    }
     record.boundDeviceId = deviceId;
     record.boundDeviceLabel = resolvedDeviceLabel;
     record.lastSeenAtMs = nowMs;
     record.totalActivations = (record.totalActivations ?? 0) + 1;
 
-    // Track cumulative unique devices bound across lifetime (preserved across device resets)
+    // Track cumulative unique devices bound across lifetime (preserved across device switches/resets)
     const devHash = hashDeviceIdentifier(deviceId);
     const maskedDevId = maskDeviceIdentifier(deviceId) || 'dev_••••';
     const history = Array.isArray(record.deviceHistory) ? record.deviceHistory : [];
@@ -1596,7 +2400,17 @@ export async function redeemTrialPin(params: {
         actor: resolvedDeviceLabel,
         deviceLabel: resolvedDeviceLabel,
         deviceId,
-        detail: `Activated ${formatDurLabel(record.durationHours)} trial window & bound device #${history.length}`,
+        detail: `Activated ${formatDurLabel(record.durationHours)} window on device #${history.length} (session v${record.sessionVersion})`,
+      });
+    } else if (isDifferentDevice) {
+      appendAuditEvent({
+        eventType: 'SESSION_TAKEOVER',
+        record,
+        timestampMs: nowMs,
+        actor: resolvedDeviceLabel,
+        deviceLabel: resolvedDeviceLabel,
+        deviceId,
+        detail: `Switched active session to ${resolvedDeviceLabel} (v${record.sessionVersion}); auto-logged out ${previousDeviceLabel || 'previous workstation'}`,
       });
     } else if (wasUnboundBeforeRedeem) {
       appendAuditEvent({
@@ -1622,7 +2436,7 @@ export async function redeemTrialPin(params: {
       });
     }
 
-    persistTrialStoreToDisk();
+    persistTrialStoreToDisk(nowMs);
 
     const trialToken = signTrialSessionToken(record, nowMs);
 
@@ -1630,6 +2444,7 @@ export async function redeemTrialPin(params: {
       record: toPublicTrialPinRecord(record, nowMs),
       trialToken,
       newlyActivated,
+      tookOverFromLabel: previousDeviceLabel,
       serverNowMs: nowMs,
     };
   } finally {
@@ -1639,9 +2454,10 @@ export async function redeemTrialPin(params: {
 
 /**
  * Self-service trial account registration for technicians on the landing page.
- * Strictly locked to a 4-hour complimentary trial pass (per system business rules).
- * Extended commercial durations (3h, 5h, 6h, 30d, 90d, 180d, 365d) remain
- * exclusive to Master Admins via the admin console.
+ * Strictly enforced policy rules:
+ * 1) Strictly 4-hour duration only (longer durations require Super Admin, Admin, or Professor).
+ * 2) One device, one free trial only — permanently marks the device so it cannot register another trial.
+ * 3) Locked to its registered device (no cross-device switching).
  */
 export async function registerSelfServiceTrialPin(params: {
   technicianName: string;
@@ -1655,6 +2471,7 @@ export async function registerSelfServiceTrialPin(params: {
   trialToken: string;
   serverNowMs: number;
 }> {
+  ensureTrialStoreLoaded();
   const nowMs = params.nowMs ?? Date.now();
   const rawTechName = (params.technicianName || '').trim();
   const cleanTechName = rawTechName.length >= 2 ? rawTechName.slice(0, 80) : 'Technician';
@@ -1666,21 +2483,66 @@ export async function registerSelfServiceTrialPin(params: {
     throw new Error('DEVICE_ID_REQUIRED');
   }
 
-  // Create single-device 4-hour trial PIN record (locked strictly to 4 hours per business rules)
+  // Enforce One Device, One Free Trial Only
+  const eligibility = getDeviceTrialEligibility(deviceId);
+  if (eligibility.hasUsedFreeTrial) {
+    appendSystemAuditEvent({
+      eventType: 'DEVICE_TRIAL_BLOCKED',
+      trialId: eligibility.trialId || 'device_trial_guard',
+      maskedPin: '••••-FREE',
+      timestampMs: nowMs,
+      actor: `Self-Service (${cleanTechName})`,
+      deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
+      deviceId,
+      detail: `Blocked duplicate 4h free trial registration on already-marked device ${eligibility.maskedDeviceId || 'dev_••••'}`,
+    });
+    persistTrialStoreToDisk(nowMs);
+    throw new Error('DEVICE_TRIAL_ALREADY_USED');
+  }
+
+  // Create single-device 4-hour self-service trial PIN record
   const created = createTrialPinRecord({
     durationHours: 4,
     notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
     actor: `Self-Service (${cleanTechName})`,
+    accountOrigin: 'SELF_SERVICE',
+    issuedByRole: 'SELF_SERVICE',
+    issuedByActor: `Self-Service (${cleanTechName})`,
+    allowDeviceSwitch: false,
     nowMs,
   });
 
-  // Immediately redeem and bind this workstation to avoid double-handling
+  // Immediately redeem and bind this workstation
   const activated = await redeemTrialPin({
     rawPin: created.plainPin,
     deviceId,
     deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
     nowMs,
   });
+
+  // Permanently mark this device as having claimed its one-time 4-hour free trial
+  const devHash = hashDeviceIdentifier(deviceId);
+  const maskedDevId = maskDeviceIdentifier(deviceId) || 'dev_••••';
+  claimedFreeTrialDevicesByHash.set(devHash, {
+    deviceIdHash: devHash,
+    maskedDeviceId: maskedDevId,
+    deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
+    technicianName: cleanTechName,
+    trialId: activated.record.trialId,
+    claimedAtMs: nowMs,
+  });
+  appendSystemAuditEvent({
+    eventType: 'DEVICE_TRIAL_MARKED',
+    trialId: activated.record.trialId,
+    maskedPin: activated.record.maskedPin,
+    durationHours: 4,
+    timestampMs: nowMs,
+    actor: `Self-Service (${cleanTechName})`,
+    deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
+    deviceId,
+    detail: `Marked device ${maskedDevId} as having consumed its one-time 4h free trial`,
+  });
+  persistTrialStoreToDisk(nowMs);
 
   return {
     plainPin: created.plainPin,
@@ -1700,6 +2562,7 @@ export function verifyTrialBearerToken(
   record?: TrialPinRecord;
   publicRecord?: PublicTrialPinRecord;
   payload?: TrialTokenPayload;
+  replacedByDeviceLabel?: string | null;
   statusCode?: number;
   code?: string;
   error?: string;
@@ -1729,9 +2592,7 @@ export function verifyTrialBearerToken(
   let record = trialsById.get(payload.trialId);
 
   // Serverless Cold-Start Rehydration:
-  // When a Vercel serverless instance spins down and cold-starts, trialsById in memory is empty,
-  // but the client's HMAC-SHA256 signed vecl_trial_v1 token is cryptographically verified.
-  // Never rehydrate a trial ID that has an active revocation tombstone in this process.
+  // Reconstructs verified token state on cold start; never resurrects a revoked trial.
   if (
     !record &&
     payload.trialId &&
@@ -1771,6 +2632,12 @@ export function verifyTrialBearerToken(
       lastSeenAtMs: nowMs,
       notes: typeof payload.notes === 'string' ? payload.notes : '',
       totalActivations: typeof payload.totalActivations === 'number' ? payload.totalActivations : 1,
+      accountOrigin: payload.accountOrigin,
+      issuedByRole: payload.issuedByRole,
+      issuedByActor: payload.issuedByActor,
+      allowDeviceSwitch: payload.allowDeviceSwitch,
+      activeSessionId: payload.sessionId ?? null,
+      sessionVersion: payload.sessionVersion ?? 1,
     });
     trialsById.set(payload.trialId, rehydrated);
     record = rehydrated;
@@ -1786,24 +2653,9 @@ export function verifyTrialBearerToken(
     };
   }
 
-  const cleanHeaderDevice = (deviceIdHeader || '').trim();
-  if (cleanHeaderDevice && record.boundDeviceId && cleanHeaderDevice !== record.boundDeviceId) {
-    return {
-      valid: false,
-      statusCode: 403,
-      code: 'DEVICE_LIMIT_REACHED',
-      error: 'Single-device trial limit reached. This 8-digit trial PIN is bound to another workstation.',
-    };
-  }
-
-  if (record.boundDeviceId && payload.deviceId !== record.boundDeviceId) {
-    return {
-      valid: false,
-      statusCode: 403,
-      code: 'DEVICE_LIMIT_REACHED',
-      error: 'Trial device binding was reset or transferred. Re-enter the trial PIN to bind this workstation.',
-    };
-  }
+  const normalizedRecord = ensureBackfilledRecordHistory(record);
+  trialsById.set(normalizedRecord.trialId, normalizedRecord);
+  record = normalizedRecord;
 
   const status = computeEffectiveTrialStatus(record, nowMs);
   if (status === 'REVOKED') {
@@ -1812,6 +2664,62 @@ export function verifyTrialBearerToken(
       statusCode: 403,
       code: 'TRIAL_REVOKED',
       error: `Trial PIN access was revoked${record.revokeReason ? `: ${record.revokeReason}` : '.'}`,
+      payload,
+    };
+  }
+
+  const cleanHeaderDevice = (deviceIdHeader || '').trim();
+  // Reject stolen/copied token presented from a different workstation header than the token itself
+  if (cleanHeaderDevice && payload.deviceId && cleanHeaderDevice !== payload.deviceId) {
+    return {
+      valid: false,
+      statusCode: 403,
+      code: 'DEVICE_LIMIT_REACHED',
+      error: 'Single-device token mismatch. Enter your 8-digit PIN on this workstation to sign in.',
+      payload,
+    };
+  }
+
+  // Single Active Session Enforcement (Auto-Logout Device A when Device B takes over)
+  const deviceSuperseded = Boolean(record.boundDeviceId && payload.deviceId !== record.boundDeviceId);
+  const sessionNonceSuperseded = Boolean(
+    record.activeSessionId && payload.sessionId && payload.sessionId !== record.activeSessionId
+  );
+  const versionSuperseded = Boolean(
+    typeof record.sessionVersion === 'number' &&
+      record.sessionVersion > 0 &&
+      typeof payload.sessionVersion === 'number' &&
+      payload.sessionVersion < record.sessionVersion
+  );
+
+  if (deviceSuperseded || sessionNonceSuperseded || versionSuperseded) {
+    if (record.allowDeviceSwitch) {
+      const newerLabel = record.boundDeviceLabel || 'another workstation';
+      return {
+        valid: false,
+        statusCode: 401,
+        code: 'SESSION_REPLACED',
+        replacedByDeviceLabel: record.boundDeviceLabel,
+        error: `This account was signed in on another device (${newerLabel}), so this workstation was automatically logged out.`,
+        payload,
+      };
+    }
+    return {
+      valid: false,
+      statusCode: 403,
+      code: 'DEVICE_LIMIT_REACHED',
+      error: 'Trial device binding was reset or transferred. Re-enter the trial PIN to bind this workstation.',
+      payload,
+    };
+  }
+
+  if (cleanHeaderDevice && record.boundDeviceId && cleanHeaderDevice !== record.boundDeviceId) {
+    return {
+      valid: false,
+      statusCode: 403,
+      code: 'DEVICE_LIMIT_REACHED',
+      error: 'Single-device trial limit reached. This 8-digit trial PIN is bound to another workstation.',
+      payload,
     };
   }
 
@@ -1821,7 +2729,8 @@ export function verifyTrialBearerToken(
       statusCode: 403,
       code: 'TRIAL_EXPIRED',
       error:
-        'Your trial PIN session has expired. AI tools and exports are locked. Enter a new 8-digit Trial PIN or Master Admin PIN to continue.',
+        'Your trial PIN session has expired. AI tools and exports are locked. Enter a new 8-digit Trial PIN or Staff/Admin PIN to continue.',
+      payload,
     };
   }
 
@@ -1839,14 +2748,17 @@ export function getTrialStatusForDevice(
   bearerToken?: string,
   nowMs = Date.now()
 ): {
-  accessState: 'TRIAL_ACTIVE' | 'TRIAL_EXPIRED' | 'TRIAL_REVOKED' | 'UNLICENSED';
+  accessState: 'TRIAL_ACTIVE' | 'TRIAL_EXPIRED' | 'TRIAL_REVOKED' | 'SESSION_REPLACED' | 'UNLICENSED';
   hasAccess: boolean;
   trial: PublicTrialPinRecord | null;
   trialToken: string | null;
+  replacedByDeviceLabel?: string | null;
+  deviceTrialEligibility: DeviceTrialEligibility;
   serverNowMs: number;
 } {
   ensureTrialStoreLoaded();
   const cleanDeviceId = (deviceId || '').trim();
+  const deviceTrialEligibility = getDeviceTrialEligibility(cleanDeviceId);
 
   if (bearerToken && bearerToken.startsWith('vecl_trial_v1.')) {
     const check = verifyTrialBearerToken(bearerToken, cleanDeviceId || undefined, nowMs);
@@ -1856,16 +2768,31 @@ export function getTrialStatusForDevice(
         hasAccess: true,
         trial: toPublicTrialPinRecord(check.record, nowMs),
         trialToken: bearerToken,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: nowMs,
       };
     }
     const payloadRec = check.payload ? trialsById.get(check.payload.trialId) : undefined;
+    if (check.code === 'SESSION_REPLACED') {
+      return {
+        accessState: 'SESSION_REPLACED',
+        hasAccess: false,
+        trial: null,
+        trialToken: null,
+        replacedByDeviceLabel: check.replacedByDeviceLabel ?? null,
+        deviceTrialEligibility,
+        serverNowMs: nowMs,
+      };
+    }
     if (check.code === 'TRIAL_REVOKED') {
       return {
         accessState: 'TRIAL_REVOKED',
         hasAccess: false,
         trial: payloadRec ? toPublicTrialPinRecord(payloadRec, nowMs) : null,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: nowMs,
       };
     }
@@ -1875,6 +2802,8 @@ export function getTrialStatusForDevice(
         hasAccess: false,
         trial: payloadRec ? toPublicTrialPinRecord(payloadRec, nowMs) : null,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: nowMs,
       };
     }
@@ -1886,6 +2815,8 @@ export function getTrialStatusForDevice(
       hasAccess: false,
       trial: null,
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs,
     };
   }
@@ -1901,6 +2832,8 @@ export function getTrialStatusForDevice(
       hasAccess: false,
       trial: null,
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs,
     };
   }
@@ -1911,10 +2844,11 @@ export function getTrialStatusForDevice(
     return {
       accessState: 'TRIAL_ACTIVE',
       // Security: Never mint or return a signed Bearer token from a bare deviceId lookup.
-      // Active session recovery requires presenting a valid Bearer token or HttpOnly session cookie.
       hasAccess: false,
       trial: toPublicTrialPinRecord(latest, nowMs),
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs,
     };
   }
@@ -1924,6 +2858,8 @@ export function getTrialStatusForDevice(
       hasAccess: false,
       trial: toPublicTrialPinRecord(latest, nowMs),
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs,
     };
   }
@@ -1933,6 +2869,8 @@ export function getTrialStatusForDevice(
     hasAccess: false,
     trial: toPublicTrialPinRecord(latest, nowMs),
     trialToken: null,
+    replacedByDeviceLabel: null,
+    deviceTrialEligibility,
     serverNowMs: nowMs,
   };
 }
@@ -1981,6 +2919,11 @@ export function getAdminTrialAuditSnapshot(nowMs = Date.now()): {
     totalActivations += t.totalActivations;
   }
 
+  let activeStaffIssuers = 0;
+  for (const s of staffIssuersById.values()) {
+    if (s.status === 'ACTIVE') activeStaffIssuers += 1;
+  }
+
   return {
     trials,
     auditLog: auditEvents.slice().sort((a, b) => b.timestampMs - a.timestampMs),
@@ -1993,6 +2936,8 @@ export function getAdminTrialAuditSnapshot(nowMs = Date.now()): {
       expiringSoonPins,
       totalUniqueDevicesUsed,
       totalActivations,
+      markedFreeTrialDevices: claimedFreeTrialDevicesByHash.size,
+      activeStaffIssuers,
     },
     serverNowMs: nowMs,
   };
@@ -2056,16 +3001,18 @@ export function resetTrialPinDevice(
   const prevDeviceId = record.boundDeviceId;
   record.boundDeviceId = null;
   record.boundDeviceLabel = null;
+  record.activeSessionId = null;
+  record.sessionVersion = (record.sessionVersion ?? 0) + 1;
   appendAuditEvent({
     eventType: 'DEVICE_RESET',
     record,
     timestampMs: nowMs,
-    actor: actor || 'Master Admin',
+    actor: actor || 'Super Admin',
     deviceLabel: prevDeviceLabel,
     deviceId: prevDeviceId,
-    detail: `Cleared single-device lock${prevDeviceLabel ? ` from ${prevDeviceLabel}` : ''}; cumulative history retained`,
+    detail: `Cleared active workstation binding${prevDeviceLabel ? ` from ${prevDeviceLabel}` : ''} (session v${record.sessionVersion}); cumulative history retained`,
   });
-  persistTrialStoreToDisk();
+  persistTrialStoreToDisk(nowMs);
   return toPublicTrialPinRecord(record, nowMs);
 }
 
@@ -2077,8 +3024,15 @@ const VALID_AUDIT_EVENT_TYPES = new Set<TrialAuditEventType>([
   'GENERATED',
   'ACTIVATED',
   'DEVICE_BIND',
+  'SESSION_TAKEOVER',
   'REVERIFIED',
   'DEVICE_RESET',
+  'DEVICE_TRIAL_MARKED',
+  'DEVICE_TRIAL_BLOCKED',
+  'DEVICE_TRIAL_RESET',
+  'STAFF_CREATED',
+  'STAFF_PIN_ROTATED',
+  'STAFF_REVOKED',
   'REVOKED',
   'RESTORED',
   'IMPORTED',
@@ -2506,10 +3460,12 @@ const MAX_VAULT_DECOMPRESSED_BYTES = 512 * 1024;
 export const MAX_VAULT_HEADER_BYTES = 8192;
 
 interface EncryptedVaultPayload {
-  schemaVersion: 2;
+  schemaVersion: 2 | 3;
   updatedAtMs: number;
   trials: TrialPinRecord[];
   auditLog: TrialAuditEvent[];
+  claimedFreeTrialDevices?: ClaimedFreeTrialDeviceRecord[];
+  staffIssuers?: StaffIssuerRecord[];
 }
 
 function deriveRegistryVaultKey(): Buffer {
@@ -2523,7 +3479,7 @@ function computeVaultRetentionPriority(rec: TrialPinRecord): number {
   // Never let ephemeral 4-hour self-service trials evict paid commercial licenses or revocation tombstones.
   if (rec.revokedAtMs !== null) return 3;
   if (rec.durationHours > 4) return 2;
-  if (!rec.notes.startsWith('Self-Service:')) return 1;
+  if (rec.accountOrigin === 'STAFF_ISSUED' || !rec.notes.startsWith('Self-Service:')) return 1;
   return 0;
 }
 
@@ -2539,10 +3495,12 @@ export function exportEncryptedRegistryVault(nowMs = Date.now()): string | null 
       })
       .slice(0, MAX_VAULT_TRIALS);
     const payload: EncryptedVaultPayload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       updatedAtMs: nowMs,
       trials: sortedTrials,
       auditLog: auditEvents.slice(0, MAX_VAULT_AUDIT_EVENTS),
+      claimedFreeTrialDevices: Array.from(claimedFreeTrialDevicesByHash.values()).slice(0, 200),
+      staffIssuers: Array.from(staffIssuersById.values()).slice(0, 100),
     };
     const compressed = zlib.deflateRawSync(Buffer.from(JSON.stringify(payload), 'utf8'));
     const iv = crypto.randomBytes(12);
@@ -2587,6 +3545,7 @@ export function hydrateRegistryFromVaultToken(
 
     let hydratedTrials = 0;
     let hydratedEvents = 0;
+    let hydratedAuxiliary = false;
 
     if (Array.isArray(parsed.trials)) {
       for (const rawRec of parsed.trials) {
@@ -2629,26 +3588,37 @@ export function hydrateRegistryFromVaultToken(
             trialIdByLookupHash.set(incoming.pinLookupHash, existing.trialId);
             mutated = true;
           }
-          // Monotonic revocation: a vault merge may propagate a revocation, but must NEVER un-revoke
-          // an already-revoked record (prevents stale/replayed vault snapshots from resurrecting access).
+          // Monotonic revocation: never un-revoke an already-revoked record
           if (incoming.revokedAtMs !== null && existing.revokedAtMs === null) {
             existing.revokedAtMs = incoming.revokedAtMs;
             existing.revokeReason = incoming.revokeReason;
             revokedTrialIdsInProcess.add(existing.trialId);
             mutated = true;
           }
+          const incomingVersion = incoming.sessionVersion ?? 0;
+          const existingVersion = existing.sessionVersion ?? 0;
           if (incoming.activatedAtMs !== null && existing.activatedAtMs === null) {
             existing.activatedAtMs = incoming.activatedAtMs;
             existing.expiresAtMs = incoming.expiresAtMs;
             existing.boundDeviceId = incoming.boundDeviceId;
             existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.activeSessionId = incoming.activeSessionId;
+            existing.sessionVersion = Math.max(existingVersion, incomingVersion);
             existing.lastSeenAtMs = incoming.lastSeenAtMs;
             existing.totalActivations = incoming.totalActivations;
             existing.deviceHistory = incoming.deviceHistory;
             mutated = true;
-          } else if ((incoming.lastSeenAtMs ?? 0) > (existing.lastSeenAtMs ?? 0)) {
+          } else if (
+            incomingVersion > existingVersion ||
+            (incomingVersion === existingVersion &&
+              (incoming.lastSeenAtMs ?? 0) > (existing.lastSeenAtMs ?? 0))
+          ) {
             existing.boundDeviceId = incoming.boundDeviceId;
             existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.activeSessionId = incoming.activeSessionId;
+            existing.sessionVersion = Math.max(existingVersion, incomingVersion);
+            existing.lastTakeoverFromLabel = incoming.lastTakeoverFromLabel;
+            existing.lastTakeoverAtMs = incoming.lastTakeoverAtMs;
             existing.lastSeenAtMs = incoming.lastSeenAtMs;
             if (incoming.revokedAtMs !== null) {
               existing.revokedAtMs = existing.revokedAtMs ?? incoming.revokedAtMs;
@@ -2664,6 +3634,49 @@ export function hydrateRegistryFromVaultToken(
           if (mutated) {
             trialsById.set(existing.trialId, ensureBackfilledRecordHistory(existing));
             hydratedTrials += 1;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.claimedFreeTrialDevices)) {
+      for (const dev of parsed.claimedFreeTrialDevices) {
+        if (dev && typeof dev.deviceIdHash === 'string' && !claimedFreeTrialDevicesByHash.has(dev.deviceIdHash)) {
+          claimedFreeTrialDevicesByHash.set(dev.deviceIdHash, { ...dev });
+          hydratedAuxiliary = true;
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.staffIssuers)) {
+      for (const staff of parsed.staffIssuers) {
+        if (
+          !staff ||
+          typeof staff.staffId !== 'string' ||
+          (staff.role !== 'ADMIN' && staff.role !== 'PROFESSOR')
+        ) {
+          continue;
+        }
+        const existingStaff = staffIssuersById.get(staff.staffId);
+        if (!existingStaff) {
+          staffIssuersById.set(staff.staffId, { ...staff });
+          hydratedAuxiliary = true;
+        } else {
+          if (staff.status === 'REVOKED' && existingStaff.status !== 'REVOKED') {
+            existingStaff.status = 'REVOKED';
+            existingStaff.revokedAtMs = staff.revokedAtMs ?? nowMs;
+            existingStaff.revokeReason = staff.revokeReason;
+            hydratedAuxiliary = true;
+          }
+          if ((staff.minSessionIssuedAtMs ?? 0) > (existingStaff.minSessionIssuedAtMs ?? 0)) {
+            existingStaff.minSessionIssuedAtMs = staff.minSessionIssuedAtMs;
+            existingStaff.pinSalt = staff.pinSalt;
+            existingStaff.pinScryptHash = staff.pinScryptHash;
+            hydratedAuxiliary = true;
+          }
+          if ((staff.issuedCount ?? 0) > (existingStaff.issuedCount ?? 0)) {
+            existingStaff.issuedCount = staff.issuedCount;
+            hydratedAuxiliary = true;
           }
         }
       }
@@ -2686,7 +3699,7 @@ export function hydrateRegistryFromVaultToken(
       }
     }
 
-    if (hydratedTrials > 0 || hydratedEvents > 0) {
+    if (hydratedTrials > 0 || hydratedEvents > 0 || hydratedAuxiliary) {
       persistTrialStoreToDisk(nowMs);
     }
 

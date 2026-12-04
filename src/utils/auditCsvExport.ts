@@ -80,8 +80,11 @@ export function scrubSensitiveAuditText(raw: string | null | undefined): string 
 const TECHNICIAN_EVENT_TYPES = new Set([
   'ACTIVATED',
   'DEVICE_BIND',
+  'SESSION_TAKEOVER',
   'REVERIFIED',
   'DEVICE_BLOCKED',
+  'DEVICE_TRIAL_MARKED',
+  'DEVICE_TRIAL_BLOCKED',
 ]);
 
 /**
@@ -101,7 +104,10 @@ export function scrubAuditActor(
     return 'Technician';
   }
   const lower = cleaned.toLowerCase();
-  if (lower === 'master admin' || lower.startsWith('pin-admin')) return 'Master Admin';
+  if (lower === 'super admin' || lower === 'master admin' || lower.startsWith('pin-admin')) {
+    return 'Super Admin';
+  }
+  if (lower.startsWith('professor')) return 'Professor';
   if (
     lower === 'technician' ||
     lower === 'workstation' ||
@@ -111,7 +117,7 @@ export function scrubAuditActor(
     return 'Technician';
   }
   if (lower === 'system' || lower === 'imported' || lower === 'historical') return 'System';
-  if (lower === 'admin') return 'Admin';
+  if (lower === 'admin' || lower.startsWith('admin (')) return 'Admin';
 
   // Collapse any remaining identifier (email, Firebase UID, handle, or device label) to 'Admin'
   return 'Admin';

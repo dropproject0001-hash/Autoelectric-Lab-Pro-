@@ -675,10 +675,17 @@ service cloud.firestore {
         isVerified() &&
         isOwner(userId) &&
         isValidUserProfile(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
+        (('createdAt' in existing() && existing().createdAt is timestamp)
+          ? incoming().createdAt == existing().createdAt
+          : incoming().createdAt == request.time) &&
+        (
+          !(existing().keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+            existing().keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+            existing().createdAt is timestamp) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])
+        );
       allow delete: if false;
 
       // Saved Bench Sessions (Header + Individual Validated Subcollections)

@@ -1337,50 +1337,59 @@ async function main() {
       assert.equal(redeemedSame.newlyActivated, false);
       assert.equal(redeemedSame.record.expiresAtMs, redeemedA.record.expiresAtMs);
 
-      // Second device rejected due to single-device limit
-      await assert.rejects(
-        () =>
-          redeemTrialPin({
-            rawPin: created.plainPin,
-            deviceId: 'bench_device_beta_02',
-            nowMs: tActivate + 400_000,
-          }),
-        /DEVICE_LIMIT_REACHED/
-      );
-
       // Verify bearer token checks: valid while active, invalid if device mismatched, locked on expiry
       assert.equal(
-        verifyTrialBearerToken(redeemedA.trialToken, 'bench_device_alpha_01', tActivate + 1_000_000).valid,
+        verifyTrialBearerToken(redeemedA.trialToken, 'bench_device_alpha_01', tActivate + 350_000).valid,
         true
       );
       const wrongDevCheck = verifyTrialBearerToken(
         redeemedA.trialToken,
         'bench_device_beta_02',
-        tActivate + 1_000_000
+        tActivate + 350_000
       );
       assert.equal(wrongDevCheck.valid, false);
       assert.equal(wrongDevCheck.code, 'DEVICE_LIMIT_REACHED');
 
-      const expiredCheck = verifyTrialBearerToken(
+      // Staff-issued pass allows Device B to take over and auto-logs out Device A (single active session)
+      const redeemedTakeoverB = await redeemTrialPin({
+        rawPin: created.plainPin,
+        deviceId: 'bench_device_beta_02',
+        deviceLabel: 'Bay 5 Laptop',
+        nowMs: tActivate + 400_000,
+      });
+      assert.equal(redeemedTakeoverB.record.boundDeviceId, 'bench_device_beta_02');
+      assert.equal(redeemedTakeoverB.tookOverFromLabel, 'Bay 4 Tablet');
+      assert.equal(redeemedTakeoverB.record.expiresAtMs, redeemedA.record.expiresAtMs);
+
+      const supersededACheck = verifyTrialBearerToken(
         redeemedA.trialToken,
         'bench_device_alpha_01',
+        tActivate + 450_000
+      );
+      assert.equal(supersededACheck.valid, false);
+      assert.equal(supersededACheck.code, 'SESSION_REPLACED');
+      assert.equal(supersededACheck.replacedByDeviceLabel, 'Bay 5 Laptop');
+
+      const expiredCheck = verifyTrialBearerToken(
+        redeemedTakeoverB.trialToken,
+        'bench_device_beta_02',
         tActivate + 4 * 3_600_000 + 1
       );
       assert.equal(expiredCheck.valid, false);
       assert.equal(expiredCheck.code, 'TRIAL_EXPIRED');
       assert.equal(
-        getTrialStatusForDevice('bench_device_alpha_01', undefined, tActivate + 4 * 3_600_000 + 1).accessState,
+        getTrialStatusForDevice('bench_device_beta_02', undefined, tActivate + 4 * 3_600_000 + 1).accessState,
         'TRIAL_EXPIRED'
       );
 
-      // Device reset allows Device B to bind while within window
+      // Device reset clears active session and allows Device C to bind while within window
       resetTrialPinDevice(created.record.trialId, tActivate + 500_000);
-      const redeemedB = await redeemTrialPin({
+      const redeemedC = await redeemTrialPin({
         rawPin: created.plainPin,
-        deviceId: 'bench_device_beta_02',
+        deviceId: 'bench_device_gamma_03',
         nowMs: tActivate + 600_000,
       });
-      assert.equal(redeemedB.record.boundDeviceId, 'bench_device_beta_02');
+      assert.equal(redeemedC.record.boundDeviceId, 'bench_device_gamma_03');
 
       // Revocation locks token immediately
       setTrialPinRevocation({
@@ -1390,8 +1399,8 @@ async function main() {
         nowMs: tActivate + 700_000,
       });
       const revokedCheck = verifyTrialBearerToken(
-        redeemedB.trialToken,
-        'bench_device_beta_02',
+        redeemedC.trialToken,
+        'bench_device_gamma_03',
         tActivate + 750_000
       );
       assert.equal(revokedCheck.valid, false);
@@ -1510,20 +1519,7 @@ async function main() {
       assert.equal(redeem1Body.newlyActivated, true);
       assert.ok(redeem1Body.trialToken.startsWith('vecl_trial_v1.'));
 
-      // Device 2 attempting same PIN is blocked with 403 DEVICE_LIMIT_REACHED
-      const redeem2Res = await fetch(`${baseUrl}/api/autoelectric/trial/redeem`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pin: genBody.plainPin,
-          deviceId: 'http_trial_dev_2',
-          deviceLabel: 'Unauthorized Second Laptop',
-        }),
-      });
-      assert.equal(redeem2Res.status, 403);
-      assert.equal(((await redeem2Res.json()) as { code?: string }).code, 'DEVICE_LIMIT_REACHED');
-
-      // Active trial token grants Full Pro access past auth & license middleware onto AI & NHTSA handlers (hits 400 validation, not 401/403)
+      // Active trial token grants Full Pro access on Device 1 past auth & license middleware onto AI & NHTSA handlers (hits 400 validation, not 401/403)
       const trialAiRes = await fetch(`${baseUrl}/api/autoelectric/gemini-chat`, {
         method: 'POST',
         headers: {
@@ -1543,7 +1539,38 @@ async function main() {
       });
       assert.equal(trialVinRes.status, 400);
 
-      // Admin revokes the trial PIN -> AI access is immediately blocked with 403 TRIAL_REVOKED
+      // Device 2 redeeming the staff-issued PIN takes over the single active session and auto-logs out Device 1
+      const redeem2Res = await fetch(`${baseUrl}/api/autoelectric/trial/redeem`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pin: genBody.plainPin,
+          deviceId: 'http_trial_dev_2',
+          deviceLabel: 'Diagnostic Laptop 2',
+        }),
+      });
+      assert.equal(redeem2Res.status, 200);
+      const redeem2Body = (await redeem2Res.json()) as {
+        trialToken: string;
+        tookOverFromLabel?: string | null;
+      };
+      assert.ok(redeem2Body.trialToken.startsWith('vecl_trial_v1.'));
+      assert.equal(redeem2Body.tookOverFromLabel, 'Diagnostic Laptop 1');
+
+      // Device 1's superseded token is immediately rejected with 401 SESSION_REPLACED
+      const kickedDev1Res = await fetch(`${baseUrl}/api/autoelectric/gemini-chat`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${redeem1Body.trialToken}`,
+          'Content-Type': 'application/json',
+          'X-VECL-Device-Id': 'http_trial_dev_1',
+        },
+        body: JSON.stringify({ messages: [{ role: 'user', text: 'hello' }] }),
+      });
+      assert.equal(kickedDev1Res.status, 401);
+      assert.equal(((await kickedDev1Res.json()) as { code?: string }).code, 'SESSION_REPLACED');
+
+      // Admin revokes the trial PIN -> Device 2 AI access is immediately blocked with 403 TRIAL_REVOKED
       const revokeRes = await fetch(`${baseUrl}/api/autoelectric/trial/admin/revoke`, {
         method: 'POST',
         headers: {
@@ -1557,9 +1584,9 @@ async function main() {
       const blockedTrialAiRes = await fetch(`${baseUrl}/api/autoelectric/grounded-search`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${redeem1Body.trialToken}`,
+          Authorization: `Bearer ${redeem2Body.trialToken}`,
           'Content-Type': 'application/json',
-          'X-VECL-Device-Id': 'http_trial_dev_1',
+          'X-VECL-Device-Id': 'http_trial_dev_2',
         },
         body: JSON.stringify({ query: 'P0300 misfire' }),
       });
@@ -2174,7 +2201,7 @@ async function main() {
 
       // Sensitive identifier scrubbing invariants (emails, user IDs, device IDs)
       assert.equal(scrubAuditActor('admin@shop.example'), 'Admin');
-      assert.equal(scrubAuditActor('pin-admin:master'), 'Master Admin');
+      assert.equal(scrubAuditActor('pin-admin:master'), 'Super Admin');
       assert.equal(scrubAuditActor('uid:abc123456'), 'Admin');
       assert.equal(scrubAuditActor('technician'), 'Technician');
       assert.ok(scrubSensitiveAuditText('user=tech@shop.example').includes('[REDACTED_EMAIL]'));
@@ -2196,13 +2223,13 @@ async function main() {
       const modalSrc = fs.readFileSync(path.resolve('src/components/AdminLicenseModal.tsx'), 'utf8');
       const landingSrc = fs.readFileSync(path.resolve('src/components/IntroductionPinLandingPage.tsx'), 'utf8');
 
-      assert.ok(modalSrc.includes('TRIAL_DURATION_PRESETS'));
+      assert.ok(modalSrc.includes('STAFF_DURATION_PRESETS'));
       assert.ok(modalSrc.includes('admin-export-logs-btn'));
       assert.ok(modalSrc.includes('audit-status-badge-'));
       assert.ok(modalSrc.includes('role="progressbar"'));
       assert.ok(modalSrc.includes('audit-revoke-btn-'));
       assert.ok(modalSrc.includes('Export Logs'));
-      assert.ok(landingSrc.includes('TRIAL_DURATION_PRESETS'));
+      assert.ok(landingSrc.includes('STAFF_DURATION_PRESETS'));
       assert.ok(landingSrc.includes('formatTrialDurationLabel'));
     } finally {
       resetTrialStoreForTests();

@@ -34,6 +34,7 @@ import {
 } from '../../services/ecuPcbComponentKnowledgeService';
 import { decodeSmdComponentMarking } from '../../services/pcb/smdComponentDecoder';
 import type { EcuPcbComponentRole } from '../../types/ecuPcbComponentCatalog';
+import { toSafeExternalHttpUrl } from '../../utils/safeExternalUrl';
 import type { ComponentThermalProfile, DetailedPcbComponent } from './pcbScannerTypes';
 
 interface PcbComponentScannerPanelProps {
@@ -644,15 +645,20 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
 
                   {/* Footer Actions */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px]">
-                    <a
-                      href={activeComp.provenance.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[#9fb2c7] hover:text-white hover:underline"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      {activeComp.provenance.sourceSite} Reference
-                    </a>
+                    {(() => {
+                      const safeSourceUrl = toSafeExternalHttpUrl(activeComp.provenance.sourceUrl);
+                      return safeSourceUrl ? (
+                        <a
+                          href={safeSourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[#9fb2c7] hover:text-white hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {activeComp.provenance.sourceSite} Reference
+                        </a>
+                      ) : null;
+                    })()}
                     {onOpenOfflineBot && (
                       <button
                         type="button"

@@ -21,6 +21,10 @@ const MAX_ADMIN_VAULT_HEADER_BYTES = 8192;
 
 export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+export type AccountOrigin = 'SELF_SERVICE' | 'STAFF_ISSUED';
+export type StaffRole = 'SUPER_ADMIN' | 'ADMIN' | 'PROFESSOR';
+export type AssignedStaffRole = 'ADMIN' | 'PROFESSOR';
+export type AccountIssuerRole = 'SELF_SERVICE' | StaffRole;
 
 export const TRIAL_DURATION_PRESETS: ReadonlyArray<{
   hours: TrialDurationHours;
@@ -38,6 +42,11 @@ export const TRIAL_DURATION_PRESETS: ReadonlyArray<{
   { hours: 8760, shortLabel: '1y', fullLabel: '1 Year', group: 'EXTENDED' },
 ];
 
+/**
+ * Staff-issuable duration presets (4 hours to 1 year) for Super Admin, Admin, and Professor.
+ */
+export const STAFF_DURATION_PRESETS = TRIAL_DURATION_PRESETS.filter((preset) => preset.hours >= 4);
+
 export function formatTrialDurationLabel(
   durationHours: number,
   style: 'short' | 'full' = 'short'
@@ -48,15 +57,68 @@ export function formatTrialDurationLabel(
   }
   return style === 'short' ? `${durationHours}h` : `${durationHours} Hours`;
 }
+
+export function formatStaffRoleLabel(role: AccountIssuerRole | StaffRole | null | undefined): string {
+  if (role === 'SUPER_ADMIN') return 'Super Admin';
+  if (role === 'ADMIN') return 'Admin';
+  if (role === 'PROFESSOR') return 'Professor';
+  if (role === 'SELF_SERVICE') return 'Self-Service 4h';
+  return 'Staff';
+}
+
 export type TrialAuditEventType =
   | 'GENERATED'
   | 'ACTIVATED'
   | 'DEVICE_BIND'
+  | 'SESSION_TAKEOVER'
   | 'REVERIFIED'
   | 'DEVICE_RESET'
+  | 'DEVICE_TRIAL_MARKED'
+  | 'DEVICE_TRIAL_BLOCKED'
+  | 'DEVICE_TRIAL_RESET'
+  | 'STAFF_CREATED'
+  | 'STAFF_PIN_ROTATED'
+  | 'STAFF_REVOKED'
   | 'REVOKED'
   | 'RESTORED'
   | 'IMPORTED';
+
+export interface DeviceTrialEligibility {
+  hasUsedFreeTrial: boolean;
+  claimedAtMs: number | null;
+  maskedDeviceId: string | null;
+  trialId: string | null;
+}
+
+export interface ClientClaimedFreeTrialDevice {
+  deviceIdHash: string;
+  maskedDeviceId: string;
+  deviceLabel: string;
+  technicianName: string;
+  trialId: string;
+  claimedAtMs: number;
+}
+
+export interface ClientStaffIssuerRecord {
+  staffId: string;
+  displayName: string;
+  role: AssignedStaffRole;
+  email: string | null;
+  status: 'ACTIVE' | 'REVOKED';
+  createdBy: string;
+  createdAtMs: number;
+  revokedAtMs: number | null;
+  revokeReason: string | null;
+  lastLoginAtMs: number | null;
+  issuedCount: number;
+}
+
+export interface AdminSessionProfile {
+  role: StaffRole;
+  staffId: string | null;
+  displayName: string;
+  email: string | null;
+}
 
 export interface PublicTrialDeviceUsage {
   maskedDeviceId: string;
@@ -89,6 +151,8 @@ export interface AdminTrialAuditSummary {
   expiringSoonPins: number;
   totalUniqueDevicesUsed: number;
   totalActivations: number;
+  markedFreeTrialDevices?: number;
+  activeStaffIssuers?: number;
 }
 
 export interface ClientTrialPinRecord {
@@ -112,14 +176,23 @@ export interface ClientTrialPinRecord {
   totalDevicesUsed: number;
   totalActivations: number;
   usageHistory: PublicTrialDeviceUsage[];
+  accountOrigin?: AccountOrigin;
+  issuedByRole?: AccountIssuerRole;
+  issuedByActor?: string;
+  allowDeviceSwitch?: boolean;
+  sessionVersion?: number;
+  lastTakeoverFromLabel?: string | null;
+  lastTakeoverAtMs?: number | null;
 }
 
 export interface TrialDeviceStatusResponse {
   status: 'SUCCESS';
-  accessState: 'TRIAL_ACTIVE' | 'TRIAL_EXPIRED' | 'TRIAL_REVOKED' | 'UNLICENSED';
+  accessState: 'TRIAL_ACTIVE' | 'TRIAL_EXPIRED' | 'TRIAL_REVOKED' | 'SESSION_REPLACED' | 'UNLICENSED';
   hasAccess: boolean;
   trial: ClientTrialPinRecord | null;
   trialToken: string | null;
+  replacedByDeviceLabel?: string | null;
+  deviceTrialEligibility?: DeviceTrialEligibility;
   registryVaultToken?: string | null;
   serverNowMs: number;
 }
@@ -133,14 +206,64 @@ export interface AdminPinConfigStatus {
   envPinPolicyError?: 'ADMIN_ENV_PIN_TOO_WEAK' | 'LICENSE_HMAC_SECRET_MISSING_OR_WEAK' | null;
 }
 
+export class TrialRegistrationError extends Error {
+  code: string;
+  deviceTrialEligibility?: DeviceTrialEligibility;
+
+  constructor(message: string, code: string, deviceTrialEligibility?: DeviceTrialEligibility) {
+    super(message);
+    this.name = 'TrialRegistrationError';
+    this.code = code;
+    this.deviceTrialEligibility = deviceTrialEligibility;
+  }
+}
+
+const LOCAL_FREE_TRIAL_HINT_KEY = 'vecl_free_trial_claimed_v1';
+
+export function readLocalFreeTrialHint(): DeviceTrialEligibility | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(LOCAL_FREE_TRIAL_HINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DeviceTrialEligibility>;
+    if (!parsed.hasUsedFreeTrial) return null;
+    return {
+      hasUsedFreeTrial: true,
+      claimedAtMs: typeof parsed.claimedAtMs === 'number' ? parsed.claimedAtMs : null,
+      maskedDeviceId: typeof parsed.maskedDeviceId === 'string' ? parsed.maskedDeviceId : null,
+      trialId: typeof parsed.trialId === 'string' ? parsed.trialId : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function syncLocalFreeTrialHint(eligibility: DeviceTrialEligibility | undefined | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || !eligibility) return;
+    if (eligibility.hasUsedFreeTrial) {
+      window.localStorage.setItem(LOCAL_FREE_TRIAL_HINT_KEY, JSON.stringify(eligibility));
+    } else {
+      window.localStorage.removeItem(LOCAL_FREE_TRIAL_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage quota or sandbox errors
+  }
+}
+
 // Keep signed trial & admin tokens strictly in JS memory (never localStorage/sessionStorage)
 let inMemoryTrialToken: string | null = null;
 let inMemoryAdminToken: string | null = null;
+let inMemoryAdminProfile: AdminSessionProfile | null = null;
 
-type TrialLockListener = (code: string, message: string) => void;
+type TrialLockListener = (
+  code: string,
+  message: string,
+  meta?: { replacedByDeviceLabel?: string | null }
+) => void;
 const trialLockListeners = new Set<TrialLockListener>();
 
-type AdminSessionListener = (unlocked: boolean) => void;
+type AdminSessionListener = (unlocked: boolean, profile: AdminSessionProfile | null) => void;
 const adminSessionListeners = new Set<AdminSessionListener>();
 
 export function subscribeTrialLockEvents(listener: TrialLockListener): () => void {
@@ -160,21 +283,25 @@ export function subscribeAdminSessionChanges(listener: AdminSessionListener): ()
 function notifyAdminSessionChanged(unlocked: boolean): void {
   for (const listener of adminSessionListeners) {
     try {
-      listener(unlocked);
+      listener(unlocked, unlocked ? inMemoryAdminProfile : null);
     } catch {
       // Ignore subscriber errors
     }
   }
 }
 
-export function notifyTrialLockedFromServer(code: string, message: string): void {
-  if (code === 'TRIAL_EXPIRED' || code === 'TRIAL_REVOKED') {
+export function notifyTrialLockedFromServer(
+  code: string,
+  message: string,
+  meta?: { replacedByDeviceLabel?: string | null }
+): void {
+  if (code === 'TRIAL_EXPIRED' || code === 'TRIAL_REVOKED' || code === 'SESSION_REPLACED') {
     inMemoryTrialToken = null;
     void savePersistedTrialSessionToken(null);
   }
   for (const listener of trialLockListeners) {
     try {
-      listener(code, message);
+      listener(code, message, meta);
     } catch {
       // Ignore subscriber errors
     }
@@ -195,13 +322,32 @@ export function getAdminPinToken(): string | null {
   return inMemoryAdminToken;
 }
 
-export function setAdminPinToken(token: string | null): void {
+export function getAdminSessionProfile(): AdminSessionProfile | null {
+  return inMemoryAdminProfile;
+}
+
+export function setAdminPinToken(
+  token: string | null,
+  profile?: AdminSessionProfile | null
+): void {
   const prev = inMemoryAdminToken;
   const next = token && token.trim() ? token.trim() : null;
   inMemoryAdminToken = next;
-  // Never persist Master Admin session tokens in IndexedDB/browser storage
+  if (!next) {
+    inMemoryAdminProfile = null;
+  } else if (profile) {
+    inMemoryAdminProfile = profile;
+  } else if (!inMemoryAdminProfile) {
+    inMemoryAdminProfile = {
+      role: 'SUPER_ADMIN',
+      staffId: null,
+      displayName: 'Super Admin',
+      email: null,
+    };
+  }
+  // Never persist Master Admin / Staff session tokens in IndexedDB/browser storage
   void savePersistedAdminSessionToken(null);
-  if (Boolean(prev) !== Boolean(next)) {
+  if (Boolean(prev) !== Boolean(next) || (next && profile)) {
     notifyAdminSessionChanged(Boolean(next));
   }
 }
@@ -243,9 +389,24 @@ export async function buildUnifiedApiHeaders(
 
 export function inspectAndHandleTrialErrorPayload(
   status: number,
-  data: { code?: string; error?: string } | null | undefined
+  data: { code?: string; error?: string; replacedByDeviceLabel?: string | null } | null | undefined
 ): void {
-  if (status === 403 && data?.code && (data.code === 'TRIAL_EXPIRED' || data.code === 'TRIAL_REVOKED')) {
+  if (!data?.code) return;
+  if (
+    (status === 401 || status === 403) &&
+    data.code === 'SESSION_REPLACED'
+  ) {
+    notifyTrialLockedFromServer(
+      'SESSION_REPLACED',
+      data.error ||
+        (data.replacedByDeviceLabel
+          ? `Session ended: this account was signed in on ${data.replacedByDeviceLabel}.`
+          : 'Session ended: this account was signed in on another device.'),
+      { replacedByDeviceLabel: data.replacedByDeviceLabel ?? null }
+    );
+    return;
+  }
+  if (status === 403 && (data.code === 'TRIAL_EXPIRED' || data.code === 'TRIAL_REVOKED')) {
     notifyTrialLockedFromServer(
       data.code,
       data.error || 'Your trial PIN session has expired. AI tools and local exports are locked.'
@@ -280,11 +441,16 @@ export async function fetchTrialDeviceStatus(): Promise<TrialDeviceStatusRespons
     throw new Error(data.error || `Unable to check trial status (${res.status})`);
   }
 
+  if (data.deviceTrialEligibility) {
+    syncLocalFreeTrialHint(data.deviceTrialEligibility);
+  }
+
   if (data.hasAccess && data.trialToken) {
     setActiveTrialToken(data.trialToken);
   } else if (
     data.accessState === 'TRIAL_EXPIRED' ||
     data.accessState === 'TRIAL_REVOKED' ||
+    data.accessState === 'SESSION_REPLACED' ||
     data.accessState === 'UNLICENSED'
   ) {
     setActiveTrialToken(null);
@@ -298,6 +464,7 @@ export async function redeemTrialPinClient(
   deviceLabel?: string
 ): Promise<{
   newlyActivated: boolean;
+  tookOverFromLabel: string | null;
   trial: ClientTrialPinRecord;
   trialToken: string;
   serverNowMs: number;
@@ -320,18 +487,20 @@ export async function redeemTrialPinClient(
   const data = (await res.json().catch(() => ({}))) as {
     error?: string;
     newlyActivated?: boolean;
+    tookOverFromLabel?: string | null;
     trial?: ClientTrialPinRecord;
     trialToken?: string;
     serverNowMs?: number;
   };
 
   if (!res.ok || !data.trial || !data.trialToken) {
-    throw new Error(data.error || `Trial PIN activation failed (${res.status}).`);
+    throw new Error(data.error || `Access PIN activation failed (${res.status}).`);
   }
 
   setActiveTrialToken(data.trialToken);
   return {
     newlyActivated: Boolean(data.newlyActivated),
+    tookOverFromLabel: typeof data.tookOverFromLabel === 'string' ? data.tookOverFromLabel : null,
     trial: data.trial,
     trialToken: data.trialToken,
     serverNowMs: typeof data.serverNowMs === 'number' ? data.serverNowMs : Date.now(),
@@ -346,6 +515,7 @@ export async function registerSelfServiceTrialClient(params: {
   trialToken: string;
   plainPin: string;
   formattedPin: string;
+  deviceTrialEligibility?: DeviceTrialEligibility;
   serverNowMs: number;
 }> {
   const deviceId = getOrCreateWorkstationDeviceId();
@@ -365,15 +535,25 @@ export async function registerSelfServiceTrialClient(params: {
 
   const data = (await res.json().catch(() => ({}))) as {
     error?: string;
+    code?: string;
     trial?: ClientTrialPinRecord;
     trialToken?: string;
     plainPin?: string;
     formattedPin?: string;
+    deviceTrialEligibility?: DeviceTrialEligibility;
     serverNowMs?: number;
   };
 
+  if (data.deviceTrialEligibility) {
+    syncLocalFreeTrialHint(data.deviceTrialEligibility);
+  }
+
   if (!res.ok || !data.trial || !data.trialToken) {
-    throw new Error(data.error || `Self-service trial registration failed (${res.status}).`);
+    throw new TrialRegistrationError(
+      data.error || `Self-service trial registration failed (${res.status}).`,
+      data.code || 'TRIAL_REGISTRATION_FAILED',
+      data.deviceTrialEligibility
+    );
   }
 
   setActiveTrialToken(data.trialToken);
@@ -383,6 +563,7 @@ export async function registerSelfServiceTrialClient(params: {
     trialToken: data.trialToken,
     plainPin: data.plainPin || '',
     formattedPin: data.formattedPin || '',
+    deviceTrialEligibility: data.deviceTrialEligibility,
     serverNowMs: typeof data.serverNowMs === 'number' ? data.serverNowMs : Date.now(),
   };
 }
@@ -416,6 +597,7 @@ export async function fetchAdminPinConfigStatus(): Promise<AdminPinConfigStatus>
 export async function setupFirstRunAdminPinClient(masterPin: string): Promise<{
   adminToken: string;
   expiresAtMs: number;
+  profile: AdminSessionProfile;
 }> {
   const res = await fetch('/api/autoelectric/trial/admin/setup', {
     method: 'POST',
@@ -430,16 +612,24 @@ export async function setupFirstRunAdminPinClient(masterPin: string): Promise<{
   if (!res.ok || !data.adminToken) {
     throw new Error(data.error || `Failed to set up Master Admin PIN (${res.status}).`);
   }
-  setAdminPinToken(data.adminToken);
+  const profile: AdminSessionProfile = {
+    role: 'SUPER_ADMIN',
+    staffId: null,
+    displayName: 'Super Admin',
+    email: null,
+  };
+  setAdminPinToken(data.adminToken, profile);
   return {
     adminToken: data.adminToken,
     expiresAtMs: data.expiresAtMs ?? Date.now() + 12 * 3600_000,
+    profile,
   };
 }
 
 export async function loginAdminMasterPinClient(masterPin: string): Promise<{
   adminToken: string;
   expiresAtMs: number;
+  profile: AdminSessionProfile;
 }> {
   const res = await fetch('/api/autoelectric/trial/admin/login', {
     method: 'POST',
@@ -449,16 +639,107 @@ export async function loginAdminMasterPinClient(masterPin: string): Promise<{
   const data = (await res.json().catch(() => ({}))) as {
     adminToken?: string;
     expiresAtMs?: number;
+    role?: StaffRole;
+    staffId?: string | null;
+    displayName?: string;
+    email?: string | null;
     error?: string;
   };
   if (!res.ok || !data.adminToken) {
-    throw new Error(data.error || `Admin unlock failed (${res.status}).`);
+    throw new Error(data.error || `Staff / Admin unlock failed (${res.status}).`);
   }
-  setAdminPinToken(data.adminToken);
+  const role: StaffRole = data.role ?? 'SUPER_ADMIN';
+  const profile: AdminSessionProfile = {
+    role,
+    staffId: data.staffId ?? null,
+    displayName: data.displayName || formatStaffRoleLabel(role),
+    email: data.email ?? null,
+  };
+  setAdminPinToken(data.adminToken, profile);
   return {
     adminToken: data.adminToken,
     expiresAtMs: data.expiresAtMs ?? Date.now() + 12 * 3600_000,
+    profile,
   };
+}
+
+export async function loginAdminWithGoogleClient(): Promise<{
+  adminToken: string;
+  expiresAtMs: number;
+  profile: AdminSessionProfile;
+}> {
+  const user = firebaseAuth?.currentUser;
+  if (!user) {
+    throw new Error('Sign in with your Google account first to unlock your assigned staff role.');
+  }
+  const idToken = await user.getIdToken(true);
+  const res = await fetch('/api/autoelectric/trial/admin/google-login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    adminToken?: string;
+    expiresAtMs?: number;
+    role?: StaffRole;
+    staffId?: string | null;
+    displayName?: string;
+    email?: string | null;
+    error?: string;
+  };
+  if (!res.ok || !data.adminToken) {
+    throw new Error(
+      data.error ||
+        `Google staff authentication failed (${res.status}).`
+    );
+  }
+  const role: StaffRole = data.role ?? 'ADMIN';
+  const profile: AdminSessionProfile = {
+    role,
+    staffId: data.staffId ?? null,
+    displayName: data.displayName || formatStaffRoleLabel(role),
+    email: data.email ?? user.email ?? null,
+  };
+  setAdminPinToken(data.adminToken, profile);
+  return {
+    adminToken: data.adminToken,
+    expiresAtMs: data.expiresAtMs ?? Date.now() + 12 * 3600_000,
+    profile,
+  };
+}
+
+export async function fetchAdminSessionProfileClient(): Promise<AdminSessionProfile> {
+  const headers = await buildAdminAuthHeaders({ includeVaultHeader: false });
+  const res = await fetch('/api/autoelectric/trial/admin/me', {
+    method: 'GET',
+    headers,
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    role?: StaffRole;
+    staffId?: string | null;
+    displayName?: string;
+    email?: string | null;
+    error?: string;
+  };
+  if (!res.ok) {
+    if (res.status === 401) {
+      setAdminPinToken(null);
+    }
+    throw new Error(data.error || `Unable to verify staff session (${res.status}).`);
+  }
+  const role: StaffRole = data.role ?? 'SUPER_ADMIN';
+  const profile: AdminSessionProfile = {
+    role,
+    staffId: data.staffId ?? null,
+    displayName: data.displayName || formatStaffRoleLabel(role),
+    email: data.email ?? null,
+  };
+  if (inMemoryAdminToken) {
+    setAdminPinToken(inMemoryAdminToken, profile);
+  }
+  return profile;
 }
 
 export async function changeAdminMasterPinClient(
@@ -483,7 +764,12 @@ export async function changeAdminMasterPinClient(
     }
     throw new Error(data.error || `Failed to update Master Admin PIN (${res.status}).`);
   }
-  setAdminPinToken(data.adminToken);
+  setAdminPinToken(data.adminToken, inMemoryAdminProfile ?? {
+    role: 'SUPER_ADMIN',
+    staffId: null,
+    displayName: 'Super Admin',
+    email: null,
+  });
   return {
     adminToken: data.adminToken,
     expiresAtMs: data.expiresAtMs ?? Date.now() + 12 * 3600_000,
@@ -515,7 +801,7 @@ async function resolveAdminVaultToken(): Promise<string | null> {
 
 async function buildAdminAuthHeaders(options?: { includeVaultHeader?: boolean }): Promise<Record<string, string>> {
   if (!inMemoryAdminToken) {
-    throw new Error('Unlock Administrator Console with the Master Admin PIN first.');
+    throw new Error('Unlock the Staff & Admin Console first.');
   }
   const includeVaultHeader = options?.includeVaultHeader !== false;
   let vaultHeader: Record<string, string> = {};
@@ -534,9 +820,13 @@ async function buildAdminAuthHeaders(options?: { includeVaultHeader?: boolean })
 }
 
 export async function fetchAdminTrialPinsList(): Promise<{
+  role: StaffRole;
+  displayName: string;
   trials: ClientTrialPinRecord[];
   auditLog: ClientTrialAuditEvent[];
   summary: AdminTrialAuditSummary;
+  staffIssuers: ClientStaffIssuerRecord[];
+  claimedFreeTrialDevices: ClientClaimedFreeTrialDevice[];
   serverNowMs: number;
 }> {
   const vaultToken = await resolveAdminVaultToken();
@@ -553,9 +843,13 @@ export async function fetchAdminTrialPinsList(): Promise<{
         headers,
       });
   const data = (await res.json().catch(() => ({}))) as {
+    role?: StaffRole;
+    displayName?: string;
     trials?: ClientTrialPinRecord[];
     auditLog?: ClientTrialAuditEvent[];
     summary?: AdminTrialAuditSummary;
+    staffIssuers?: ClientStaffIssuerRecord[];
+    claimedFreeTrialDevices?: ClientClaimedFreeTrialDevice[];
     registryVaultToken?: string | null;
     serverNowMs?: number;
     error?: string;
@@ -564,10 +858,26 @@ export async function fetchAdminTrialPinsList(): Promise<{
     if (res.status === 401) {
       setAdminPinToken(null);
     }
-    throw new Error(data.error || `Unable to list trial PINs (${res.status}).`);
+    throw new Error(data.error || `Unable to list access PINs (${res.status}).`);
   }
   const trials = Array.isArray(data.trials) ? data.trials : [];
   const auditLog = Array.isArray(data.auditLog) ? data.auditLog : [];
+  const staffIssuers = Array.isArray(data.staffIssuers) ? data.staffIssuers : [];
+  const claimedFreeTrialDevices = Array.isArray(data.claimedFreeTrialDevices)
+    ? data.claimedFreeTrialDevices
+    : [];
+  const role: StaffRole = data.role ?? inMemoryAdminProfile?.role ?? 'SUPER_ADMIN';
+  const displayName = data.displayName || inMemoryAdminProfile?.displayName || formatStaffRoleLabel(role);
+
+  if (inMemoryAdminToken) {
+    inMemoryAdminProfile = {
+      role,
+      staffId: inMemoryAdminProfile?.staffId ?? null,
+      displayName,
+      email: inMemoryAdminProfile?.email ?? null,
+    };
+  }
+
   if (data.registryVaultToken) {
     void savePersistedRegistryVaultToken(data.registryVaultToken, trials);
   }
@@ -586,11 +896,17 @@ export async function fetchAdminTrialPinsList(): Promise<{
     ).length,
     totalUniqueDevicesUsed: trials.reduce((acc, t) => acc + (t.totalDevicesUsed ?? 0), 0),
     totalActivations: trials.reduce((acc, t) => acc + (t.totalActivations ?? 0), 0),
+    markedFreeTrialDevices: claimedFreeTrialDevices.length,
+    activeStaffIssuers: staffIssuers.filter((s) => s.status === 'ACTIVE').length,
   };
   return {
+    role,
+    displayName,
     trials,
     auditLog,
     summary,
+    staffIssuers,
+    claimedFreeTrialDevices,
     serverNowMs: typeof data.serverNowMs === 'number' ? data.serverNowMs : Date.now(),
   };
 }
@@ -621,7 +937,7 @@ export async function generateAdminTrialPinClient(params: {
     if (res.status === 401) {
       setAdminPinToken(null);
     }
-    throw new Error(data.error || `Failed to generate trial PIN (${res.status}).`);
+    throw new Error(data.error || `Failed to generate access PIN (${res.status}).`);
   }
   if (data.registryVaultToken) {
     void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial], { partial: true });
@@ -653,7 +969,7 @@ export async function revokeAdminTrialPinClient(
     if (res.status === 401) {
       setAdminPinToken(null);
     }
-    throw new Error(data.error || `Failed to update trial PIN status (${res.status}).`);
+    throw new Error(data.error || `Failed to update access PIN status (${res.status}).`);
   }
   if (data.registryVaultToken) {
     void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial], { partial: true });
@@ -683,6 +999,174 @@ export async function resetAdminTrialDeviceClient(trialId: string): Promise<Clie
     void savePersistedRegistryVaultToken(data.registryVaultToken, [data.trial], { partial: true });
   }
   return data.trial;
+}
+
+// ============================================================================
+// SUPER ADMIN: STAFF ISSUER MANAGEMENT (ADMIN & PROFESSOR ROLES)
+// ============================================================================
+
+export async function createStaffIssuerClient(params: {
+  displayName: string;
+  role: AssignedStaffRole;
+  email?: string;
+  customPin?: string;
+}): Promise<{
+  staff: ClientStaffIssuerRecord;
+  plainStaffPin: string;
+  formattedStaffPin: string;
+  staffIssuers: ClientStaffIssuerRecord[];
+}> {
+  const headers = await buildAdminAuthHeaders();
+  const res = await fetch('/api/autoelectric/trial/admin/staff/create', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      displayName: params.displayName.trim(),
+      role: params.role,
+      email: params.email?.trim() || undefined,
+      customPin: params.customPin?.trim() || undefined,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    staff?: ClientStaffIssuerRecord;
+    plainStaffPin?: string;
+    formattedStaffPin?: string;
+    staffIssuers?: ClientStaffIssuerRecord[];
+    registryVaultToken?: string | null;
+    error?: string;
+  };
+  if (!res.ok || !data.staff || !data.plainStaffPin || !data.formattedStaffPin) {
+    if (res.status === 401) {
+      setAdminPinToken(null);
+    }
+    throw new Error(data.error || `Unable to assign staff account (${res.status}).`);
+  }
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [], { partial: true });
+  }
+  return {
+    staff: data.staff,
+    plainStaffPin: data.plainStaffPin,
+    formattedStaffPin: data.formattedStaffPin,
+    staffIssuers: Array.isArray(data.staffIssuers) ? data.staffIssuers : [data.staff],
+  };
+}
+
+export async function rotateStaffIssuerPinClient(
+  staffId: string,
+  customPin?: string
+): Promise<{
+  staff: ClientStaffIssuerRecord;
+  plainStaffPin: string;
+  formattedStaffPin: string;
+  staffIssuers: ClientStaffIssuerRecord[];
+}> {
+  const headers = await buildAdminAuthHeaders();
+  const res = await fetch('/api/autoelectric/trial/admin/staff/rotate-pin', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      staffId,
+      customPin: customPin?.trim() || undefined,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    staff?: ClientStaffIssuerRecord;
+    plainStaffPin?: string;
+    formattedStaffPin?: string;
+    staffIssuers?: ClientStaffIssuerRecord[];
+    registryVaultToken?: string | null;
+    error?: string;
+  };
+  if (!res.ok || !data.staff || !data.plainStaffPin || !data.formattedStaffPin) {
+    if (res.status === 401) {
+      setAdminPinToken(null);
+    }
+    throw new Error(data.error || `Unable to rotate staff PIN (${res.status}).`);
+  }
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [], { partial: true });
+  }
+  return {
+    staff: data.staff,
+    plainStaffPin: data.plainStaffPin,
+    formattedStaffPin: data.formattedStaffPin,
+    staffIssuers: Array.isArray(data.staffIssuers) ? data.staffIssuers : [data.staff],
+  };
+}
+
+export async function setStaffIssuerRevocationClient(
+  staffId: string,
+  revoked: boolean,
+  reason?: string
+): Promise<{
+  staff: ClientStaffIssuerRecord;
+  staffIssuers: ClientStaffIssuerRecord[];
+}> {
+  const headers = await buildAdminAuthHeaders();
+  const res = await fetch('/api/autoelectric/trial/admin/staff/revoke', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ staffId, revoked, reason }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    staff?: ClientStaffIssuerRecord;
+    staffIssuers?: ClientStaffIssuerRecord[];
+    registryVaultToken?: string | null;
+    error?: string;
+  };
+  if (!res.ok || !data.staff) {
+    if (res.status === 401) {
+      setAdminPinToken(null);
+    }
+    throw new Error(data.error || `Unable to update staff status (${res.status}).`);
+  }
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [], { partial: true });
+  }
+  return {
+    staff: data.staff,
+    staffIssuers: Array.isArray(data.staffIssuers) ? data.staffIssuers : [data.staff],
+  };
+}
+
+// ============================================================================
+// SUPER ADMIN: MARKED FREE-TRIAL DEVICES GOVERNANCE
+// ============================================================================
+
+export async function resetClaimedFreeTrialDeviceClient(
+  deviceIdHash: string
+): Promise<{
+  removed: boolean;
+  claimedFreeTrialDevices: ClientClaimedFreeTrialDevice[];
+}> {
+  const headers = await buildAdminAuthHeaders();
+  const res = await fetch('/api/autoelectric/trial/admin/claimed-devices/reset', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ deviceIdHash }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    removed?: boolean;
+    claimedFreeTrialDevices?: ClientClaimedFreeTrialDevice[];
+    registryVaultToken?: string | null;
+    error?: string;
+  };
+  if (!res.ok) {
+    if (res.status === 401) {
+      setAdminPinToken(null);
+    }
+    throw new Error(data.error || `Unable to reset marked free-trial device (${res.status}).`);
+  }
+  if (data.registryVaultToken) {
+    void savePersistedRegistryVaultToken(data.registryVaultToken, [], { partial: true });
+  }
+  return {
+    removed: Boolean(data.removed),
+    claimedFreeTrialDevices: Array.isArray(data.claimedFreeTrialDevices)
+      ? data.claimedFreeTrialDevices
+      : [],
+  };
 }
 
 export interface ImportTrialAuditCsvResult {
@@ -742,4 +1226,3 @@ export async function importAdminTrialAuditCsv(
     serverNowMs: typeof data.serverNowMs === 'number' ? data.serverNowMs : Date.now(),
   };
 }
-

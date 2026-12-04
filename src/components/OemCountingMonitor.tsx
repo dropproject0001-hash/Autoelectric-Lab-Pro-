@@ -20,6 +20,7 @@ import {
   type OemCorrelationMonitorRow,
 } from '../utils/oemCountingMonitor';
 import { playCockpitTabDetent, playRotaryEncoderTick } from '../utils/audioFeedback';
+import { toSafeExternalHttpUrl } from '../utils/safeExternalUrl';
 
 export interface OemCountingMonitorProps {
   catalog: AutomotiveKnowledgeCatalog;
@@ -463,15 +464,20 @@ export const OemCountingMonitor: React.FC<OemCountingMonitorProps> = ({
                                 Bench
                               </button>
                             )}
-                            <a
-                              href={row.fbiSourceUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              aria-label={`Open verified Fuse-Box.info source for ${row.displayModel}`}
-                              className="text-[#91A4BD] hover:text-white transition"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
+                            {(() => {
+                              const safeFbiUrl = toSafeExternalHttpUrl(row.fbiSourceUrl);
+                              return safeFbiUrl ? (
+                                <a
+                                  href={safeFbiUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={`Open verified Fuse-Box.info source for ${row.displayModel}`}
+                                  className="text-[#91A4BD] hover:text-white transition"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              ) : null;
+                            })()}
                           </div>
                         </td>
                       </tr>
