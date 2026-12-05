@@ -626,6 +626,10 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
         onOpenAdminBillingModal={onOpenAdminBillingModal}
         isAdminUnlocked={isAdminUnlocked}
         onOpenHelpDrawer={onOpenHelpDrawer}
+        isBenchPowered={isPowerOn}
+        busVoltage={busVolts}
+        totalCurrentMa={Math.round((circuitSolution.supplyCurrentDrawAmps ?? 0) * 1000)}
+        hasBenchTripOrFault={Boolean(circuitSolution.isSupplyCurrentTripped || dtcCount > 0)}
       />
 
       {/* Official Credentials & Governance Modal */}

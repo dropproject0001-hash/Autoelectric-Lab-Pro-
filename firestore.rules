@@ -646,7 +646,7 @@ service cloud.firestore {
         isValidId(data.id) && data.id == trialId &&
         isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
         data.maskedPin is string && data.maskedPin.size() >= 4 && data.maskedPin.size() <= 32 &&
-        data.durationHours in [3, 4, 5, 6, 720, 2160, 4320, 8760] &&
+        data.durationHours in [0.5, 3, 4, 5, 6, 720, 2160, 4320, 8760] &&
         data.status in ['UNUSED', 'ACTIVE', 'EXPIRED', 'REVOKED'] &&
         data.unusedExpiryHours is int && data.unusedExpiryHours >= 1 && data.unusedExpiryHours <= 8760 &&
         data.trialCreatedAtMs is number && data.trialCreatedAtMs >= 0 &&
@@ -1152,6 +1152,11 @@ service cloud.firestore {
           ]);
         allow delete: if isValidId(userId) && isValidId(trialId) && isVerified() && isOwner(userId);
       }
+    }
+
+    // Server-managed one-free-trial-per-device lock records (Firebase Admin SDK only; direct client access denied)
+    match /trialDeviceLocks/{lockId} {
+      allow read, write: if false;
     }
   }
 }

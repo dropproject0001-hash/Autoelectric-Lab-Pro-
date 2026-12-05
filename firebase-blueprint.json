@@ -1324,8 +1324,8 @@
           "maxLength": 32
         },
         "durationHours": {
-          "type": "integer",
-          "enum": [3, 4, 5, 6, 720, 2160, 4320, 8760]
+          "type": "number",
+          "enum": [0.5, 3, 4, 5, 6, 720, 2160, 4320, 8760]
         },
         "status": {
           "type": "string",
@@ -1393,6 +1393,69 @@
         "totalActivations",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "TrialDeviceLockDoc": {
+      "title": "TrialDeviceLockDoc",
+      "description": "Server-only Firebase Admin SDK lock record enforcing one 30-minute self-service free trial per workstation device ID hash and hardware/browser fingerprint hash.",
+      "type": "object",
+      "properties": {
+        "lockId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "lockType": {
+          "type": "string",
+          "enum": ["DEVICE_ID", "FINGERPRINT"]
+        },
+        "deviceIdHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "deviceFingerprintHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "maskedDeviceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "deviceLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "technicianName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "trialId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "durationHours": {
+          "type": "number"
+        },
+        "claimedAtMs": {
+          "type": "number"
+        },
+        "updatedAtMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "lockId",
+        "lockType",
+        "deviceIdHash",
+        "maskedDeviceId",
+        "trialId",
+        "claimedAtMs"
       ]
     }
   },
@@ -1504,6 +1567,12 @@
         "$ref": "#/entities/TrialPinRegistryDoc"
       },
       "description": "Sanitized Trial PIN metadata documents synced per verified user."
+    },
+    "/trialDeviceLocks/{lockId}": {
+      "schema": {
+        "$ref": "#/entities/TrialDeviceLockDoc"
+      },
+      "description": "Server-managed one-free-trial-per-device lock records accessed strictly via Firebase Admin SDK."
     }
   }
 }

@@ -19,6 +19,10 @@ import {
   VERIFIED_VOICE_ECU_GUIDES,
   matchSafetyGatesForQuery,
 } from './oemKnowledgeDatabase';
+import {
+  getPhOemBracketModelCoverage,
+  type PhBracketModelCoverageResult,
+} from '../services/phOemBracketKnowledgeService';
 
 export interface BenchHardwareProfile {
   ecuFamily: string;               // e.g., "Denso 4N15", "Transtron SH7058", "Bosch EDC17C84"
@@ -100,6 +104,7 @@ export interface SelectedVehicleContext {
   hasVerifiedPinoutMap: boolean;
   benchHardwareProfile?: BenchHardwareProfile;
   oemBenchPinoutMap?: OemBenchPinoutMapEntry;
+  phBracketCoverage?: PhBracketModelCoverageResult | null;
 }
 
 export const UNIVERSAL_BRAND_KEY = 'universal-bench';
@@ -769,6 +774,10 @@ export function getSelectedVehicleContext(
     const spokenAlert = isMech
       ? `${restrictedMatch.brandLabel} ${restrictedMatch.modelName}: mechanical fuel injection or carbureted platform with no Engine ECU.`
       : `${restrictedMatch.brandLabel} ${restrictedMatch.modelName} is metadata only. Factory pin numbers are unavailable and will not be fabricated.`;
+    const phCoverage = getPhOemBracketModelCoverage(
+      restrictedMatch.brandLabel,
+      restrictedMatch.modelName.replace(/\([^)]*\)/g, '').trim()
+    );
 
     return {
       brandKey,
@@ -781,6 +790,7 @@ export function getSelectedVehicleContext(
       dlcProtocol: restrictedMatch.dlcProtocol,
       tableRef: null,
       hasVerifiedPinoutMap: false,
+      phBracketCoverage: phCoverage,
     };
   }
 
@@ -801,6 +811,10 @@ export function getSelectedVehicleContext(
     );
     const gateAlert = guideMatch.ocrVerifyGate || gates[0]?.prompt || null;
     const spokenAlert = gates[0]?.spokenAlert || guideMatch.voicePrompt;
+    const phCoverage = getPhOemBracketModelCoverage(
+      guideMatch.brandLabel,
+      modelName.replace(/\([^)]*\)/g, '').trim()
+    );
 
     return {
       brandKey,
@@ -815,6 +829,7 @@ export function getSelectedVehicleContext(
       hasVerifiedPinoutMap: Boolean(profile || guideMatch.linkedProfileId),
       benchHardwareProfile: activeHardwareProfile,
       oemBenchPinoutMap: oemBenchMap || undefined,
+      phBracketCoverage: phCoverage,
     };
   }
 
@@ -824,6 +839,11 @@ export function getSelectedVehicleContext(
   );
   const requiresOcrGate =
     gates.length > 0 || Boolean(activeHardwareProfile?.requiresOcrVerify);
+
+  const phCoverage = getPhOemBracketModelCoverage(
+    make?.brandLabel || brandKey,
+    modelName.replace(/\([^)]*\)/g, '').trim()
+  );
 
   return {
     brandKey,
@@ -845,6 +865,7 @@ export function getSelectedVehicleContext(
     hasVerifiedPinoutMap: Boolean(profile),
     benchHardwareProfile: activeHardwareProfile,
     oemBenchPinoutMap: oemBenchMap || undefined,
+    phBracketCoverage: phCoverage,
   };
 }
 

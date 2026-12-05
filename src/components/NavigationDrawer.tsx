@@ -56,9 +56,9 @@ import type { WorkspaceTab } from './workspace/workspaceTypes';
 import type { LabTab } from './LabTopNav';
 import type { LabDrawerIconName } from './icons/LabDrawerIcons';
 import {
+  RamtiHolographicEcuHero,
   RamtiModuleIcon,
   RamtiStudioVisualCard,
-  RamtiVectorEmblem,
   type RamtiModuleIconName,
 } from './icons/RamtiBrandAssets';
 import {
@@ -139,6 +139,10 @@ export interface NavigationDrawerProps {
   onOpenAdminBillingModal?: () => void;
   isAdminUnlocked?: boolean;
   onOpenHelpDrawer?: () => void;
+  isBenchPowered?: boolean;
+  busVoltage?: number;
+  totalCurrentMa?: number;
+  hasBenchTripOrFault?: boolean;
 }
 
 const ICON_TONE_CLASSES: Record<NonNullable<DrawerActionItem['tone']>, string> = {
@@ -272,11 +276,16 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
   onOpenAdminBillingModal,
   isAdminUnlocked = false,
   onOpenHelpDrawer,
+  isBenchPowered = false,
+  busVoltage = 0,
+  totalCurrentMa = 0,
+  hasBenchTripOrFault = false,
 }) => {
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const shouldReduceMotion = useReducedMotion();
   const { effectsMode, setEffectsMode } = useUiEffectsMode();
+  const effectiveEffectsMode: UiEffectsMode = shouldReduceMotion ? 'reduced' : effectsMode;
   const effectsMeta = getUiEffectsModeMeta(effectsMode);
   const [bannerFailed, setBannerFailed] = useState(false);
   const [emblemFailed, setEmblemFailed] = useState(false);
@@ -834,26 +843,11 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
             />
 
             {/* Branded RAMTi AutoElectric Lab PRO Drawer Header */}
-            <div className="relative shrink-0 overflow-hidden border-b border-[#203653] bg-[#0A1220]/90 px-4 pb-4 pt-[max(0.875rem,env(safe-area-inset-top))]">
-              {!bannerFailed && (
-                <img
-                  src={APP_LOGO_SRC}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  onError={() => setBannerFailed(true)}
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-25 mix-blend-screen select-none"
-                />
-              )}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#060B14]/80 via-[#0A1220]/86 to-[#060B14]/96"
-              />
-
+            <div className="relative shrink-0 overflow-hidden border-b border-[#203653] bg-[#080F1C]/95 px-3.5 pb-3.5 pt-[max(0.875rem,env(safe-area-inset-top))]">
               {/* Top Bar with Close Action */}
               <div className="relative z-10 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <div className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#19C8F5]/55 bg-[#050A12]">
+                  <div className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#19C8F5]/55 bg-[#050A12] shadow-[0_0_12px_rgba(25,200,245,0.22)]">
                     {!emblemFailed ? (
                       <img
                         src={APP_ICON_SRC}
@@ -895,16 +889,17 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                 </button>
               </div>
 
-              {/* Centered Flat-Vector RAMTi Trademark Emblem & 3-Line Geometric Subtitle with Breathing Room */}
-              <div className="relative z-10 mt-2.5 flex flex-col items-center justify-center border-t border-[#203653]/65 pt-2.5">
-                <RamtiVectorEmblem
-                  size={44}
-                  variant="flat-white"
-                  showWordmark
-                  showSubtitle
-                  compactSubtitle
-                />
-              </div>
+              {/* Holographic 3D ECU Crest & Animated PCB Circuit Canopy */}
+              <RamtiHolographicEcuHero
+                effectsMode={effectiveEffectsMode}
+                isBenchPowered={isBenchPowered}
+                isFaultOrTrip={hasBenchTripOrFault}
+                busVoltage={busVoltage}
+                currentMa={totalCurrentMa}
+                bannerImageSrc={APP_LOGO_SRC}
+                bannerFailed={bannerFailed}
+                onBannerError={() => setBannerFailed(true)}
+              />
             </div>
 
             {/* Scrollable Midnight-Navy & Electric-Cyan Section Cards */}
@@ -932,6 +927,8 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                       <RamtiStudioVisualCard
                         studio="academy_lab"
                         compact
+                        effectsMode={effectiveEffectsMode}
+                        isBenchPowered={isBenchPowered}
                         onClick={() => {
                           onClose(false);
                           onOpenAcademyCurriculum();
@@ -943,6 +940,8 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                         studio="scenario_lookup"
                         compact
                         isActive={isLookupDrawerOpen}
+                        effectsMode={effectiveEffectsMode}
+                        isBenchPowered={isBenchPowered}
                         onClick={() => {
                           onClose(false);
                           onOpenLookupDrawer();
@@ -953,6 +952,8 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                       <RamtiStudioVisualCard
                         studio="ai_diagnostic_studio"
                         compact
+                        effectsMode={effectiveEffectsMode}
+                        isBenchPowered={isBenchPowered}
                         onClick={() => {
                           onClose(false);
                           onOpenGeminiStudio();

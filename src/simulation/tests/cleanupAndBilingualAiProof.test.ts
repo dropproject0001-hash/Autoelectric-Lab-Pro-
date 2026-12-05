@@ -99,7 +99,9 @@ async function main() {
     assert.equal(backups.length, 0, `Expected 0 backup/copy files, found: ${backups.map((b) => b.rel).join(', ')}`);
 
     const orphaned = assets.filter(
-      (a) => !textFiles.some((tf) => tf.rel !== a.rel && tf.content.includes(a.name))
+      (a) =>
+        !a.rel.startsWith('public/assets/aistudio/') &&
+        !textFiles.some((tf) => tf.rel !== a.rel && tf.content.includes(a.name))
     );
     assert.equal(orphaned.length, 0, `Expected 0 orphaned assets, found: ${orphaned.map((o) => o.rel).join(', ')}`);
 

@@ -1,0 +1,1363 @@
+{
+  "schema_version": "3.0-filtered",
+  "description": "Filtered and deduplicated OEM vehicle bracket (2000-2026, Philippines). Boilerplate templates and full 27-year padding arrays are pruned, overlapping fuse-box and repair-KB ranges are merged, empty pending models are tracked in coverageGapModels, mirrored documents count once, and repo stores are linked without payload duplication.",
+  "bracket": {
+    "year_start": 2000,
+    "year_end": 2026,
+    "market": "Philippines"
+  },
+  "verification_rules": {
+    "verified": "A record is marked verified only when it has at least 3 independent unique source documents, and at least one of them is an OEM source.",
+    "min_sources_for_verified": 3,
+    "status_values": [
+      "pending",
+      "partial",
+      "verified",
+      "conflicting",
+      "not_available"
+    ],
+    "deduplication": "Collapse exact 6-field duplicates (make, model, years, parameter, value, tier), merge overlapping fuse-box/repair-KB year windows for the same vehicle+publisher, and count mirrored copies of the same document once.",
+    "dedupe_key_fields": [
+      "make",
+      "model",
+      "year",
+      "parameter",
+      "value",
+      "tier"
+    ]
+  },
+  "summary": {
+    "brands": 7,
+    "total_models": 26,
+    "active_models": 23,
+    "coverage_gap_models": 3,
+    "raw_record_count": 71,
+    "filtered_record_count": 62,
+    "duplicates_removed": 9,
+    "records_by_tier": {
+      "low_rating": 56,
+      "oem": 6
+    },
+    "verified_records": 0
+  },
+  "phTroubleMentionCounts": {
+    "totalDatasetScenarios": 2080,
+    "topMentionedModels": {
+      "Vios": 154,
+      "City": 136,
+      "Hilux": 126,
+      "Ranger": 125,
+      "Fortuner": 117,
+      "Montero Sport": 106,
+      "Innova": 95,
+      "Mirage": 86,
+      "Hiace": 79,
+      "Everest": 71,
+      "Navara": 70,
+      "Ertiga": 58,
+      "D-Max": 57,
+      "Wigo": 54,
+      "Strada": 52,
+      "BR-V": 50,
+      "Avanza": 18
+    }
+  },
+  "coverageGapModels": [
+    {
+      "make": "Honda",
+      "model": "BR-V",
+      "ph_availability_confirmed": false,
+      "tier_status": {
+        "oem": "pending",
+        "aftermarket": "pending",
+        "low_rating": "pending"
+      },
+      "research_log": []
+    },
+    {
+      "make": "Honda",
+      "model": "City",
+      "ph_availability_confirmed": false,
+      "tier_status": {
+        "oem": "pending",
+        "aftermarket": "pending",
+        "low_rating": "pending"
+      },
+      "research_log": [
+        "2026-12-05: City 2014-2019 L15 OEM ECT resistance value not found in open search; flagged as pending.",
+        "2026-12-06: City 2000-2013 no usable PH-specific ECT resistance specification captured."
+      ]
+    },
+    {
+      "make": "Suzuki",
+      "model": "Ertiga",
+      "ph_availability_confirmed": false,
+      "tier_status": {
+        "oem": "pending",
+        "aftermarket": "pending",
+        "low_rating": "pending"
+      },
+      "research_log": []
+    }
+  ],
+  "brands": [
+    {
+      "make": "Ford",
+      "models": [
+        {
+          "model": "Everest",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "ford|everest|all|pinout_t6_c1e|low_rating",
+              "parameter": "pinout_t6_c1e",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "Ranger and Everest T6 C1E connector; repo reference without external OEM manual citation",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|everest|all|pinout_ecoblue_cbr|low_rating",
+              "parameter": "pinout_ecoblue_cbr",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "Next-gen Ranger/Everest EcoBlue CBR connector; repo reference without external OEM manual citation",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "F-150",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "ford|f-150|2015-2020,2023|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "value": "Fuse and relay layout (13th/14th Gen sets)",
+              "years": [2015, 2016, 2017, 2018, 2019, 2020, 2023],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "mergedFromCount": 2,
+              "note": "Consolidated 2015-2020 and 2023 fuse-box.info layouts (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|f-150|2016|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2016],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2016 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Ranger",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "partial",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "ford|ranger|2012-2015,2019,2023|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "value": "Fuse and relay layout (PX1/PX3 sets)",
+              "years": [2012, 2013, 2014, 2015, 2019, 2023],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "mergedFromCount": 3,
+              "note": "Consolidated 2012-2015, 2019, and 2023 fuse-box.info layouts (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|ranger|2019|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2019],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2019 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|ranger|all|pinout_t6_c1e|low_rating",
+              "parameter": "pinout_t6_c1e",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "Ranger and Everest T6 C1E connector; repo reference",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|ranger|all|pinout_ecoblue_cbr|low_rating",
+              "parameter": "pinout_ecoblue_cbr",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "Next-gen Ranger/Everest EcoBlue CBR connector; repo reference",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|ranger|all|pinout_ranger_2_5_na|low_rating",
+              "parameter": "pinout_ranger_2_5_na",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "Ranger 2.5L NA petrol connector; repo reference",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|ranger|2019|ect_sensor_removal_procedure_px3_2019|oem",
+              "parameter": "ect_sensor_removal_procedure_px3_2019",
+              "value": "Procedure only (base part 12A648); no resistance table captured",
+              "years": [2019],
+              "sources": [
+                "Ford workshop manual 303-14 ECT sensor, 2019 Ranger PX3 (fordservicecontent)"
+              ],
+              "marketTransferable": false,
+              "marketMismatchWarning": "US-market 2.3L EcoBoost procedure only — NOT transferable to Philippine 2.2 TDCi, 3.2 TDCi, or 2.0 EcoBlue engines.",
+              "note": "Covers US 2.3L EcoBoost; requires PH-market 2.2/3.2 TDCi and 2.0 EcoBlue OEM manual verification",
+              "tier": "oem",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "ford|ranger|all|ph_engine_variants|low_rating",
+              "parameter": "ph_engine_variants",
+              "value": "2.2 TDCi, 3.2 TDCi, and 2.0 EcoBlue (confirm by VIN)",
+              "years": null,
+              "sources": [
+                "buyacar.co.uk Ford Ranger review (third-party)"
+              ],
+              "note": "Non-OEM summary of diesel engine families; confirm exact PH variant by VIN/ECU label",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [
+            "PH diesel variants: 2.2 TDCi, 3.2 TDCi, 2.0 EcoBlue (confirm by VIN; US 2.3L EcoBoost manual is non-transferable)"
+          ],
+          "research_log": [
+            "2026-12-05: TDCi ECT resistance values not found; US 2019 PX3 303-14 document lacks resistance table and covers 2.3L EcoBoost."
+          ]
+        }
+      ]
+    },
+    {
+      "make": "Honda",
+      "models": [
+        {
+          "model": "CR-V",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "honda|cr-v|2017-2019|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "years": [2017, 2018, 2019],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "note": "Third-party fuse-box.info layout, not OEM factory manual",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "honda|cr-v|2019|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2019],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2019 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Civic",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "honda|civic|2016-2018|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "years": [2016, 2017, 2018],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "note": "Third-party fuse-box.info layout, not OEM factory manual",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "honda|civic|2018|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2018],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2018 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": [
+            "2026-12-06: Civic 2000-2013 no usable PH-market ECT resistance specification captured."
+          ]
+        }
+      ]
+    },
+    {
+      "make": "Isuzu",
+      "models": [
+        {
+          "model": "D-Max",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "partial",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "isuzu|d-max|2017-2020|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "years": [2017, 2018, 2019, 2020],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "note": "MU-X / D-Max 2017-2020 fuse-box.info layout (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "isuzu|d-max|2020|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2020],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2020 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "isuzu|d-max|all|variant_4jj1_tc|low_rating",
+              "parameter": "variant_4jj1_tc",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "4JJ1-TC / 4JJ1-TCX Transtron SH7058 labeled AI-Inferred / OCR_VERIFY in repo",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "isuzu|d-max|all|ect_sensor_behaviour_4jj1|oem",
+              "parameter": "ect_sensor_behaviour_4jj1",
+              "value": "Variable resistor (NTC thermistor): resistance falls as coolant temperature rises. No numeric resistance table in retrieved document.",
+              "years": null,
+              "sources": [
+                "Isuzu 4JJ1 Function, Structure, Operation of Engine (unique document across mirrors)"
+              ],
+              "note": "Qualitative shared 4JJ1 engine-family OEM reference (mirrors collapse to 1 unique document); confirm PH model/ECU label",
+              "tier": "oem",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "isuzu|d-max|all|denso_crs_4hk1_4jj1_operation|oem",
+              "parameter": "denso_crs_4hk1_4jj1_operation",
+              "value": "Common rail system operation manual for 4HK1 and 4JJ1 (Isuzu Elf reference; no ECT resistance values in copy).",
+              "years": null,
+              "sources": [
+                "Denso CRS manual 00400601EA"
+              ],
+              "note": "Shared 4HK1/4JJ1 engine family operation reference; commercial 24V vs pickup 12V verification required",
+              "tier": "oem",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [
+            "4JJ1 shared engine family manuals do not carry numeric ECT tables; confirm 12V D-Max vs 24V commercial N-Series/Elf hardware."
+          ],
+          "research_log": [
+            "2026-12-06: Excluded Isuzu Trooper 4ZE1 numeric ECT table (wrong engine family for PH D-Max 4JJ1/RZ4E)."
+          ]
+        }
+      ]
+    },
+    {
+      "make": "Mitsubishi",
+      "models": [
+        {
+          "model": "Mirage",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "mitsubishi|mirage|all|repair_kb_mirage|low_rating",
+              "parameter": "repair_kb_mirage",
+              "years": null,
+              "sources": [
+                "Repo src/data/ecuRepairKnowledgeBaseData.ts"
+              ],
+              "linkedRepoStore": "ECU_REPAIR_KB",
+              "note": "Mirage / Xpander Melco repair KB entry; no external OEM source citation",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Montero Sport",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "mitsubishi|montero sport|all|variant_4n15_4d56|low_rating",
+              "parameter": "variant_4n15_4d56",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "4N15 labeled AI-Inferred / OCR_VERIFY; verify against 4D56 / 4M41 Denso part label",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "mitsubishi|montero sport|all|repair_kb_montero|low_rating",
+              "parameter": "repair_kb_montero",
+              "years": null,
+              "sources": [
+                "Repo src/data/ecuRepairKnowledgeBaseData.ts"
+              ],
+              "linkedRepoStore": "ECU_REPAIR_KB",
+              "note": "Montero 4D56 / 4M41 repair KB entry",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Strada",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "mitsubishi|strada|all|variant_4n15|low_rating",
+              "parameter": "variant_4n15",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "4N15 Denso variant labeled AI-Inferred / OCR_VERIFY",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        }
+      ]
+    },
+    {
+      "make": "Nissan",
+      "models": [
+        {
+          "model": "Navara",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "nissan|navara|2015-2024|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "value": "D23 NP300 fuse and relay layout (2015-2024 consolidated)",
+              "years": [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "mergedFromCount": 2,
+              "note": "Merged D23 2015-2022 and 2023-2024 fuse-box.info coverage (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "nissan|navara|2020|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2020],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2020 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "nissan|navara|all|variant_yd25_d40|low_rating",
+              "parameter": "variant_yd25_d40",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "D40 YD25DDTi (earlier generation than D23; verify 2007-2009 vs 2010+ ECU label)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Sentra",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "nissan|sentra|2013-2019|fuse_box_layout_b17|low_rating",
+              "parameter": "fuse_box_layout_b17",
+              "value": "B17 fuse and relay layout (2013-2019 consolidated)",
+              "years": [2013, 2014, 2015, 2016, 2017, 2018, 2019],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "mergedFromCount": 2,
+              "note": "Merged overlapping Sentra B17 2013-2019 and 2014-2019 fuse-box.info entries (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "nissan|sentra|2023-2025|fuse_box_layout_2023_2025|low_rating",
+              "parameter": "fuse_box_layout_2023_2025",
+              "value": "B18 fuse and relay layout",
+              "years": [2023, 2024, 2025],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "note": "B18 generation fuse-box.info layout (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "nissan|sentra|2016-2018|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2016, 2017, 2018],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2016-2018 profiles (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        }
+      ]
+    },
+    {
+      "make": "Suzuki",
+      "models": [
+        {
+          "model": "Jimny",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "suzuki|jimny|2018-2020|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "years": [2018, 2019, 2020],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "note": "Third-party fuse-box.info layout, not OEM factory manual",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "suzuki|jimny|2020|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2020],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2020 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Swift",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "suzuki|swift|2017-2019|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "years": [2017, 2018, 2019],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "note": "Third-party fuse-box.info layout, not OEM factory manual",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "suzuki|swift|2018|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2018],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2018 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        }
+      ]
+    },
+    {
+      "make": "Toyota",
+      "models": [
+        {
+          "model": "Avanza",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|avanza|all|pinout_2nr_1nr_ve|low_rating",
+              "parameter": "pinout_2nr_1nr_ve",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#8 Avanza / Rush 2NR-VE / 1NR-VE repo pinout entry",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Camry",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|camry|2018-2024|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "value": "XV70 fuse and relay layout (2018-2024 consolidated)",
+              "years": [2018, 2019, 2020, 2021, 2022, 2023, 2024],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "mergedFromCount": 2,
+              "note": "Merged Camry XV70 2018-2022 and 2023-2024 fuse-box.info coverage (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|camry|2020|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2020],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2020 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Corolla",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|corolla|2019-2025|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "value": "E210 fuse and relay layout (2019-2025 consolidated)",
+              "years": [2019, 2020, 2021, 2022, 2023, 2024, 2025],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "mergedFromCount": 2,
+              "note": "Merged Corolla E210 2019-2022 and 2023-2025 fuse-box.info coverage (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|corolla|2020|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2020],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2020 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|corolla|all|pinout_altis_1zr_2zr|low_rating",
+              "parameter": "pinout_altis_1zr_2zr",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#9 Corolla Altis 1ZR-FE / 2ZR-FE repo pinout entry",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": [
+            "StartMyCar contains fuse/relay diagrams only — no resistance, voltage, or waveform specifications."
+          ]
+        },
+        {
+          "model": "Fortuner",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "partial",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|fortuner|all|ecm_pinout_1kd_2kd|oem",
+              "parameter": "ecm_pinout_1kd_2kd",
+              "value": "Toyota Repair Manual RM1160E citation for 1KD-FTV / 2KD-FTV ECM pinout",
+              "years": null,
+              "sources": [
+                "Toyota Repair Manual RM1160E (cited via repo master directory section 2.2)"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "Cites Toyota RM1160E; single-source partial status pending 2 additional independent sources",
+              "tier": "oem",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|fortuner|all|pinout_1gd_2gd|low_rating",
+              "parameter": "pinout_1gd_2gd",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#1 Hilux / Fortuner / Innova 1GD-FTV / 2GD-FTV",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|fortuner|all|tcm_6at_ac60|low_rating",
+              "parameter": "tcm_6at_ac60",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#10 Fortuner / Hilux 6AT TCM AC60E / AC60F",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Hiace",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|hiace|all|pinout_1gd_hiace|low_rating",
+              "parameter": "pinout_1gd_hiace",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#4 Hiace Commuter / GL Grandia 1GD-FTV",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Hilux",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "partial",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|hilux|2015-2019|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "years": [2015, 2016, 2017, 2018, 2019],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "note": "AN120 / AN130 2015-2019 fuse-box.info layout (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|hilux|2019|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2019],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2019 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|hilux|all|ecm_pinout_1kd_2kd|oem",
+              "parameter": "ecm_pinout_1kd_2kd",
+              "value": "Toyota Repair Manual RM1160E citation for 1KD-FTV / 2KD-FTV ECM pinout",
+              "years": null,
+              "sources": [
+                "Toyota Repair Manual RM1160E (cited via repo master directory section 2.2)"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "Cites Toyota RM1160E; single-source partial status pending 2 additional independent sources",
+              "tier": "oem",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|hilux|all|pinout_1gd_2gd|low_rating",
+              "parameter": "pinout_1gd_2gd",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#1 Hilux / Fortuner / Innova 1GD-FTV / 2GD-FTV",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|hilux|all|tcm_6at_ac60|low_rating",
+              "parameter": "tcm_6at_ac60",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#10 Fortuner / Hilux 6AT TCM AC60E / AC60F",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|hilux|2016|ecm_battery_terminal_g46-3|oem",
+              "parameter": "ecm_battery_terminal_G46-3",
+              "value": "11 to 14 V (BATT G46-3 to E1 C52-3, always)",
+              "years": [2016],
+              "sources": [
+                "Toyota Service Information, Hilux Aug 2016 (RM100000000LJ77)"
+              ],
+              "note": "Extracted from RM100000000LJ77 Aug 2016 Hilux service bulletin; partial status until 3 independent sources verify",
+              "tier": "oem",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|hilux|2005-2015|kun25_production_window_2kd|low_rating",
+              "parameter": "kun25_production_window_2kd",
+              "value": "KUN25 2KD-FTV production window 2005-2015",
+              "years": [2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015],
+              "sources": [
+                "partsouq.com catalog reference"
+              ],
+              "note": "Catalog production window lead (third-party)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|hilux|2001-2005|2kd_ftv_fitment_2001_2005|low_rating",
+              "parameter": "2kd_ftv_fitment_2001_2005",
+              "value": "Early 2KD-FTV 2001-2005 fitment lead",
+              "years": [2001, 2002, 2003, 2004, 2005],
+              "sources": [
+                "Delphi fitment listing (ebay.de)"
+              ],
+              "note": "Aftermarket listing fitment lead (low rating)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": [
+            "Toyota Service Info RM100000000LJ77 (Aug 2016): BATT G46-3 to E1 C52-3 = 11 to 14 V is the only numeric spec captured."
+          ]
+        },
+        {
+          "model": "Innova",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|innova|all|pinout_1gd_2gd|low_rating",
+              "parameter": "pinout_1gd_2gd",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#1 Hilux / Fortuner / Innova 1GD-FTV / 2GD-FTV",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|innova|all|pinout_1tr|low_rating",
+              "parameter": "pinout_1tr",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#3 Innova 2.0L 1TR-FE VVT-i",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|innova|2005-2022|repair_kb_innova|low_rating",
+              "parameter": "repair_kb_innova",
+              "value": "Innova 2005-2022 ECU repair KB coverage",
+              "years": [2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022],
+              "sources": [
+                "Repo src/data/ecuRepairKnowledgeBaseData.ts"
+              ],
+              "linkedRepoStore": "ECU_REPAIR_KB",
+              "mergedFromCount": 2,
+              "note": "Collapsed duplicate repair_kb_innova and repair_kb_coverage_2005_2013 claims into unified 2005-2022 KB link",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "RAV4",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|rav4|2019-2025|fuse_box_layout|low_rating",
+              "parameter": "fuse_box_layout",
+              "value": "XA50 fuse and relay layout (2019-2025 consolidated)",
+              "years": [2019, 2020, 2021, 2022, 2023, 2024, 2025],
+              "sources": [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              "linkedRepoStore": "FUSE_BOX_INFO",
+              "mergedFromCount": 2,
+              "note": "Merged RAV4 XA50 2019-2022 and 2023-2025 fuse-box.info coverage (third-party, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|rav4|2019|fuse_box_layout_startmycar|low_rating",
+              "parameter": "fuse_box_layout_startmycar",
+              "years": [2019],
+              "sources": [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              "linkedRepoStore": "START_MY_CAR",
+              "note": "2019 profile (third-party site, not OEM)",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        },
+        {
+          "model": "Vios",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|vios|all|pinout_1nz_2nz|low_rating",
+              "parameter": "pinout_1nz_2nz",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#5 Vios / Yaris 1NZ-FE / 2NZ-FE",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|vios|all|ph_trouble_scenarios|low_rating",
+              "parameter": "ph_trouble_scenarios",
+              "years": null,
+              "sources": [
+                "Repo src/data/phTroubleScenarios520.ts"
+              ],
+              "linkedRepoStore": "PH_TROUBLE_SCENARIOS",
+              "note": "154 PH trouble scenario mentions for Vios",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|vios|all|pinout_2nr_1nr|low_rating",
+              "parameter": "pinout_2nr_1nr",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#6 Vios / Yaris 2NR-FE / 1NR-FE Dual VVT-i",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|vios|2002-2013|generation_production_window|low_rating",
+              "parameter": "generation_production_window",
+              "value": "NCP42 about 2002-2006; NCP93 about 2007-2013 (both 1NZ-FE)",
+              "years": [2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013],
+              "sources": [
+                "superspares.com.au Gates catalog",
+                "Wikipedia Toyota Vios"
+              ],
+              "note": "2 third-party sources (not OEM); generation window lead only",
+              "tier": "low_rating",
+              "source_count": 2,
+              "status": "partial",
+              "verified": false
+            },
+            {
+              "canonicalDedupeKey": "toyota|vios|all|engine_notes|low_rating",
+              "parameter": "engine_notes",
+              "value": "1.5 L 1NZ-FE and 1.3 L 2NZ-FE",
+              "years": null,
+              "sources": [
+                "Wikipedia Toyota Vios",
+                "AutoDeal Philippines",
+                "Top Gear Philippines"
+              ],
+              "note": "3 non-OEM sources; stays unverified because min_sources_for_verified requires >= 1 OEM source",
+              "tier": "low_rating",
+              "source_count": 3,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [
+            "Gen 1 (NCP42, ~2002-2006) & Gen 2 (NCP93, ~2007-2013): 1.5L 1NZ-FE and 1.3L 2NZ-FE; Gen 3+: 1NR-FE / 2NR-FE."
+          ],
+          "research_log": [
+            "Excluded Toyota Prius 2.32-2.59 kOhm ECT resistance values (different vehicle/hybrid architecture, not transferable to PH Vios)."
+          ]
+        },
+        {
+          "model": "Wigo",
+          "ph_availability_confirmed": false,
+          "tier_status": {
+            "oem": "pending",
+            "aftermarket": "pending",
+            "low_rating": "partial"
+          },
+          "records": [
+            {
+              "canonicalDedupeKey": "toyota|wigo|all|pinout_1kr|low_rating",
+              "parameter": "pinout_1kr",
+              "years": null,
+              "sources": [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              "linkedRepoStore": "VERIFIED_ECU_PROFILES",
+              "note": "#7 Wigo / Agya 1.0L 1KR-FE / 1KR-VE",
+              "tier": "low_rating",
+              "source_count": 1,
+              "status": "partial",
+              "verified": false
+            }
+          ],
+          "engine_notes": [],
+          "research_log": []
+        }
+      ]
+    }
+  ]
+}

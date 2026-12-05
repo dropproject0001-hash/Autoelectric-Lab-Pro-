@@ -13,6 +13,7 @@ import {
   createStaffIssuerAccount,
   createTrialPinRecord,
   exportEncryptedRegistryVault,
+  type FirestoreDeviceLockAdapter,
   getDeviceTrialEligibility,
   getTrialStatusForDevice,
   hydrateRegistryFromVaultToken,
@@ -23,10 +24,12 @@ import {
   resetClaimedFreeTrialDevice,
   resetTrialStoreForTests,
   rotateStaffIssuerPin,
+  setFirestoreDeviceLockAdapterForTests,
   setStaffIssuerRevocation,
   setTrialStoreFilePathForTests,
   verifyTrialBearerToken,
 } from '../../server/services/trialPinService';
+import { hashDeviceIdentifier } from '../../server/services/trialPinCrypto';
 
 async function runTest(name: string, fn: () => Promise<void> | void): Promise<void> {
   try {
@@ -51,9 +54,9 @@ async function startTestServer() {
 }
 
 async function main() {
-  // 1. One Device, One Free Trial Only (4-Hour Self-Service Cap + Device Marking + Reset)
+  // 1. One Device, One Free Trial Only (30-Minute Self-Service Cap + Fingerprint + Device Marking + Reset)
   await runTest(
-    'Policy 1: One device, one 4h self-service free trial only; marked devices blocked from re-registering but can redeem staff passes and be reset by Super Admin',
+    'Policy 1: One device, one 30m self-service free trial only; marked devices blocked across storage wipes/Incognito but can redeem staff passes and be reset by Super Admin',
     async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aelp-policy-1-'));
       const storePath = path.join(tmpDir, 'trials.json');
@@ -68,11 +71,15 @@ async function main() {
       const { server, baseUrl } = await startTestServer();
       try {
         const deviceX = 'workstation_device_x_001';
+        const deviceXFingerprint = 'vecl_fp_v1_workstation_x_hw_signature_001';
         const deviceY = 'workstation_device_y_002';
 
         // Before registration, Device X is eligible
         const statusBeforeRes = await fetch(`${baseUrl}/api/autoelectric/trial/status`, {
-          headers: { 'X-VECL-Device-Id': deviceX },
+          headers: {
+            'X-VECL-Device-Id': deviceX,
+            'X-VECL-Device-Fingerprint': deviceXFingerprint,
+          },
         });
         assert.equal(statusBeforeRes.status, 200);
         const statusBefore = (await statusBeforeRes.json()) as {
@@ -82,28 +89,32 @@ async function main() {
         assert.equal(statusBefore.accessState, 'UNLICENSED');
         assert.equal(statusBefore.deviceTrialEligibility.hasUsedFreeTrial, false);
 
-        // Self-service cannot request anything other than 4 hours
-        const badDurRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-VECL-Device-Id': deviceX,
-          },
-          body: JSON.stringify({
-            technicianName: 'Tech One',
-            bayLabel: 'Bay 1',
-            durationHours: 720,
-          }),
-        });
-        assert.equal(badDurRes.status, 403);
-        assert.equal(((await badDurRes.json()) as { code?: string }).code, 'DURATION_NOT_PERMITTED');
+        // Self-service cannot request anything other than 30 minutes (0.5h), including legacy 4h or 720h
+        for (const unauthorizedHours of [4, 720]) {
+          const badDurRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-VECL-Device-Id': deviceX,
+              'X-VECL-Device-Fingerprint': deviceXFingerprint,
+            },
+            body: JSON.stringify({
+              technicianName: 'Tech One',
+              bayLabel: 'Bay 1',
+              durationHours: unauthorizedHours,
+            }),
+          });
+          assert.equal(badDurRes.status, 403);
+          assert.equal(((await badDurRes.json()) as { code?: string }).code, 'DURATION_NOT_PERMITTED');
+        }
 
-        // Fresh Device X registers self-service 4h free trial
+        // Fresh Device X registers self-service 30m free trial
         const reg1Res = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-VECL-Device-Id': deviceX,
+            'X-VECL-Device-Fingerprint': deviceXFingerprint,
           },
           body: JSON.stringify({
             technicianName: 'Tech One',
@@ -116,13 +127,19 @@ async function main() {
           trialToken: string;
           trial: {
             durationHours: number;
+            activatedAtMs: number | null;
+            expiresAtMs: number | null;
             accountOrigin: string;
             allowDeviceSwitch: boolean;
             issuedByRole: string;
           };
           deviceTrialEligibility: { hasUsedFreeTrial: boolean; claimedAtMs?: number | null };
         };
-        assert.equal(reg1Body.trial.durationHours, 4);
+        assert.equal(reg1Body.trial.durationHours, 0.5);
+        assert.equal(
+          (reg1Body.trial.expiresAtMs ?? 0) - (reg1Body.trial.activatedAtMs ?? 0),
+          1_800_000
+        );
         assert.equal(reg1Body.trial.accountOrigin, 'SELF_SERVICE');
         assert.equal(reg1Body.trial.allowDeviceSwitch, false);
         assert.equal(reg1Body.trial.issuedByRole, 'SELF_SERVICE');
@@ -134,6 +151,7 @@ async function main() {
           headers: {
             Authorization: `Bearer ${reg1Body.trialToken}`,
             'X-VECL-Device-Id': deviceX,
+            'X-VECL-Device-Fingerprint': deviceXFingerprint,
           },
         });
         assert.equal(statusAfterRes.status, 200);
@@ -150,6 +168,7 @@ async function main() {
           headers: {
             'Content-Type': 'application/json',
             'X-VECL-Device-Id': deviceX,
+            'X-VECL-Device-Fingerprint': deviceXFingerprint,
           },
           body: JSON.stringify({
             technicianName: 'Tech One Retry',
@@ -164,7 +183,42 @@ async function main() {
         assert.equal(reg2Body.code, 'DEVICE_TRIAL_ALREADY_USED');
         assert.equal(reg2Body.deviceTrialEligibility?.hasUsedFreeTrial, true);
 
-        // Self-service 4h PIN is strictly device-locked: Device Y cannot redeem it
+        // Simulated Incognito / localStorage-wiped window on the SAME device (new deviceId, SAME fingerprint)
+        const incognitoStatusRes = await fetch(`${baseUrl}/api/autoelectric/trial/status`, {
+          headers: {
+            'X-VECL-Device-Id': 'incognito_wiped_device_id_999',
+            'X-VECL-Device-Fingerprint': deviceXFingerprint,
+          },
+        });
+        assert.equal(incognitoStatusRes.status, 200);
+        const incognitoStatus = (await incognitoStatusRes.json()) as {
+          deviceTrialEligibility: { hasUsedFreeTrial: boolean };
+        };
+        assert.equal(
+          incognitoStatus.deviceTrialEligibility.hasUsedFreeTrial,
+          true,
+          'Incognito / storage-wiped session on same hardware fingerprint must show used free trial'
+        );
+
+        const incognitoRegRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-VECL-Device-Id': 'incognito_wiped_device_id_999',
+            'X-VECL-Device-Fingerprint': deviceXFingerprint,
+          },
+          body: JSON.stringify({
+            technicianName: 'Incognito Bypass Attempt',
+            bayLabel: 'Private Window',
+          }),
+        });
+        assert.equal(incognitoRegRes.status, 403);
+        assert.equal(
+          ((await incognitoRegRes.json()) as { code?: string }).code,
+          'DEVICE_TRIAL_ALREADY_USED'
+        );
+
+        // Self-service 30m PIN is strictly device-locked: Device Y cannot redeem it
         const foreignRedeemRes = await fetch(`${baseUrl}/api/autoelectric/trial/redeem`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -218,7 +272,7 @@ async function main() {
         assert.equal(markedRedeem.trial.durationHours, 720);
         assert.equal(markedRedeem.trial.allowDeviceSwitch, true);
 
-        // Super Admin inspects claimed devices list and resets Device X's trial mark
+        // Super Admin inspects claimed devices list and resets Device X's trial mark (clears both deviceIdHash and fingerprintHash)
         const claimedListRes = await fetch(`${baseUrl}/api/autoelectric/trial/admin/claimed-devices`, {
           headers: { Authorization: `Bearer ${superLogin.adminToken}` },
         });
@@ -243,13 +297,14 @@ async function main() {
         );
         assert.equal(resetMarkRes.status, 200);
 
-        // After reset, Device X is eligible again and can register a free trial once more
-        assert.equal(getDeviceTrialEligibility(deviceX).hasUsedFreeTrial, false);
+        // After reset, Device X (both deviceId & fingerprint) is eligible again and can register a 30m free trial once more
+        assert.equal(getDeviceTrialEligibility(deviceX, deviceXFingerprint).hasUsedFreeTrial, false);
         const regAfterResetRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-VECL-Device-Id': deviceX,
+            'X-VECL-Device-Fingerprint': deviceXFingerprint,
           },
           body: JSON.stringify({
             technicianName: 'Tech One Re-Eligible',
@@ -257,9 +312,183 @@ async function main() {
           }),
         });
         assert.equal(regAfterResetRes.status, 201);
-        assert.equal(getDeviceTrialEligibility(deviceX).hasUsedFreeTrial, true);
+        assert.equal(getDeviceTrialEligibility(deviceX, deviceXFingerprint).hasUsedFreeTrial, true);
       } finally {
         server.close();
+        if (prevMasterPin === undefined) delete process.env.VECL_ADMIN_MASTER_PIN;
+        else process.env.VECL_ADMIN_MASTER_PIN = prevMasterPin;
+        if (prevSecret === undefined) delete process.env.VECL_LICENSE_HMAC_SECRET;
+        else process.env.VECL_LICENSE_HMAC_SECRET = prevSecret;
+        resetTrialStoreForTests();
+        setTrialStoreFilePathForTests(null);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  // 1b. Firestore Device Lock Sync & Prior 4h Claim Block Retention
+  await runTest(
+    'Policy 1b: Firestore device-lock sync survives serverless store wipes, keeps prior 4h device marks blocked, and clears cloud locks on Super Admin reset',
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aelp-policy-1b-'));
+      const storePath = path.join(tmpDir, 'trials.json');
+      const prevMasterPin = process.env.VECL_ADMIN_MASTER_PIN;
+      const prevSecret = process.env.VECL_LICENSE_HMAC_SECRET;
+      process.env.VECL_ADMIN_MASTER_PIN = '61928374';
+      process.env.VECL_LICENSE_HMAC_SECRET = 'policy-cloud-sync-secret-32-chars-minimum-12';
+
+      // Mock Firestore trialDeviceLocks backend
+      const cloudLocks = new Map<string, Record<string, unknown>>();
+      const mockAdapter: FirestoreDeviceLockAdapter = {
+        async findLock(docKeys) {
+          for (const key of docKeys) {
+            const doc = cloudLocks.get(key);
+            if (doc) {
+              return {
+                deviceIdHash: String(doc.deviceIdHash || ''),
+                deviceFingerprintHash:
+                  typeof doc.deviceFingerprintHash === 'string' ? doc.deviceFingerprintHash : null,
+                maskedDeviceId: String(doc.maskedDeviceId || 'dev_•••'),
+                deviceLabel: String(doc.deviceLabel || 'Workstation'),
+                technicianName: String(doc.technicianName || 'Technician'),
+                trialId: String(doc.trialId || ''),
+                claimedAtMs: Number(doc.claimedAtMs || Date.now()),
+                durationHours:
+                  typeof doc.durationHours === 'number'
+                    ? (doc.durationHours as 0.5 | 4)
+                    : undefined,
+              };
+            }
+          }
+          return null;
+        },
+        async saveLock(record) {
+          cloudLocks.set(`dev_${record.deviceIdHash}`, { ...record, lockType: 'DEVICE_ID' });
+          if (record.deviceFingerprintHash) {
+            cloudLocks.set(`fp_${record.deviceFingerprintHash}`, { ...record, lockType: 'FINGERPRINT' });
+          }
+        },
+        async deleteLock(docKeys) {
+          for (const key of docKeys) {
+            cloudLocks.delete(key);
+          }
+        },
+      };
+
+      setTrialStoreFilePathForTests(storePath);
+      resetTrialStoreForTests();
+      setFirestoreDeviceLockAdapterForTests(mockAdapter);
+
+      const { server, baseUrl } = await startTestServer();
+      try {
+        const devCloud = 'cloud_workstation_001';
+        const fpCloud = 'vecl_fp_v1_cloud_hw_001';
+
+        // Register once -> writes both local store + Firestore cloudLocks
+        const regRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-VECL-Device-Id': devCloud,
+            'X-VECL-Device-Fingerprint': fpCloud,
+          },
+          body: JSON.stringify({ technicianName: 'Cloud Tech', bayLabel: 'Bay Cloud' }),
+        });
+        assert.equal(regRes.status, 201);
+        assert.equal(cloudLocks.size, 2, 'Firestore device + fingerprint locks persisted');
+
+        // Simulate fresh ephemeral serverless container (wipe memory & point to empty store)
+        resetTrialStoreForTests();
+        setTrialStoreFilePathForTests(path.join(tmpDir, 'cold-empty.json'));
+
+        // Even after complete local wipe AND new browser deviceId, Firestore lock + fingerprint blocks repeat trial
+        const coldStatusRes = await fetch(`${baseUrl}/api/autoelectric/trial/status`, {
+          headers: {
+            'X-VECL-Device-Id': 'brand_new_incognito_dev',
+            'X-VECL-Device-Fingerprint': fpCloud,
+          },
+        });
+        assert.equal(coldStatusRes.status, 200);
+        const coldStatus = (await coldStatusRes.json()) as {
+          deviceTrialEligibility: { hasUsedFreeTrial: boolean };
+        };
+        assert.equal(coldStatus.deviceTrialEligibility.hasUsedFreeTrial, true);
+
+        const coldRegRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-VECL-Device-Id': 'brand_new_incognito_dev',
+            'X-VECL-Device-Fingerprint': fpCloud,
+          },
+          body: JSON.stringify({ technicianName: 'Blocked Cold User', bayLabel: 'Incognito' }),
+        });
+        assert.equal(coldRegRes.status, 403);
+        assert.equal(((await coldRegRes.json()) as { code?: string }).code, 'DEVICE_TRIAL_ALREADY_USED');
+
+        // Seed a previously marked legacy 4h device in cloudLocks and verify it remains blocked
+        const legacy4hDevice = 'legacy_marked_4h_device_01';
+        const legacy4hHash = hashDeviceIdentifier(legacy4hDevice);
+        cloudLocks.set(`dev_${legacy4hHash}`, {
+          deviceIdHash: legacy4hHash,
+          deviceFingerprintHash: null,
+          maskedDeviceId: 'dev_•••e_01',
+          deviceLabel: 'Legacy 4h Shop PC',
+          technicianName: 'Prior Tech',
+          trialId: 'trial_prior_4h',
+          claimedAtMs: Date.now() - 86_400_000,
+          durationHours: 4,
+        });
+        const legacyRegRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-VECL-Device-Id': legacy4hDevice,
+          },
+          body: JSON.stringify({ technicianName: 'Repeat After 4h', bayLabel: 'Bay Legacy' }),
+        });
+        assert.equal(legacyRegRes.status, 403);
+        assert.equal(((await legacyRegRes.json()) as { code?: string }).code, 'DEVICE_TRIAL_ALREADY_USED');
+
+        // Super Admin reset clears BOTH local mark and Firestore cloudLocks
+        const superLoginRes = await fetch(`${baseUrl}/api/autoelectric/trial/admin/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ masterPin: '61928374' }),
+        });
+        const { adminToken } = (await superLoginRes.json()) as { adminToken: string };
+        const devCloudHash = hashDeviceIdentifier(devCloud);
+        const resetRes = await fetch(`${baseUrl}/api/autoelectric/trial/admin/claimed-devices/reset`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ deviceIdHash: devCloudHash }),
+        });
+        assert.equal(resetRes.status, 200);
+        assert.equal(cloudLocks.has(`dev_${devCloudHash}`), false, 'Cloud dev lock cleared');
+        assert.equal(
+          Array.from(cloudLocks.keys()).some((k) => k.startsWith('fp_')),
+          false,
+          'Cloud fingerprint lock cleared'
+        );
+
+        // Device can register a 30-minute free trial once more after Super Admin reset
+        const reRegRes = await fetch(`${baseUrl}/api/autoelectric/trial/register`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-VECL-Device-Id': devCloud,
+            'X-VECL-Device-Fingerprint': fpCloud,
+          },
+          body: JSON.stringify({ technicianName: 'Cloud Tech Reset', bayLabel: 'Bay Cloud' }),
+        });
+        assert.equal(reRegRes.status, 201);
+        assert.equal(((await reRegRes.json()) as { trial: { durationHours: number } }).trial.durationHours, 0.5);
+      } finally {
+        server.close();
+        setFirestoreDeviceLockAdapterForTests(null);
         if (prevMasterPin === undefined) delete process.env.VECL_ADMIN_MASTER_PIN;
         else process.env.VECL_ADMIN_MASTER_PIN = prevMasterPin;
         if (prevSecret === undefined) delete process.env.VECL_LICENSE_HMAC_SECRET;

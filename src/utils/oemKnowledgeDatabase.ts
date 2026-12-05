@@ -689,17 +689,18 @@ export const RESTRICTED_MODEL_DATABASE: RestrictedModelEntry[] = [
     restrictionReason: 'No verified pin-by-pin cavity table ingested for this model trim; metadata & DLC protocol only.',
   })),
 
-  // Ford PART_METADATA_ONLY models (Mustang & Expedition remain metadata-only; Ranger/Everest T6 & EcoBlue, EcoSport, Fiesta, Focus, PowerShift TCM, Territory, Escape/Duratec, Explorer, Transit 2.2L TDCi are now VERIFIED)
+  // Ford PART_METADATA_ONLY models (Mustang & Expedition remain metadata-only; F-150 has third-party fuse/relay layout only; Ranger/Everest T6 & EcoBlue, EcoSport, Fiesta, Focus, PowerShift TCM, Territory, Escape/Duratec, Explorer, Transit 2.2L TDCi are now VERIFIED)
   ...([
-    'Mustang',
-    'Expedition',
-  ]).map((modelName, idx) => ({
-    id: `ford-meta-${idx + 1}`,
+    ['Mustang', 'FoMoCo PCM Metadata Only (verified pinouts available for Ranger/Everest T6 & EcoBlue, EcoSport/Fiesta 1.5L, Focus/EcoSport GDI, PowerShift TCM, Territory 1.5L EcoBoost, Ranger 2.5L NA, Escape/Focus Duratec, Explorer, and Transit 2.2L TDCi)'],
+    ['Expedition', 'FoMoCo PCM Metadata Only (verified pinouts available for Ranger/Everest T6 & EcoBlue, EcoSport/Fiesta 1.5L, Focus/EcoSport GDI, PowerShift TCM, Territory 1.5L EcoBoost, Ranger 2.5L NA, Escape/Focus Duratec, Explorer, and Transit 2.2L TDCi)'],
+    ['F-150 (2015–2023 · Fuse/Relay Only)', 'Ford F-150 PH Bracket Metadata: consolidated Fuse/Relay layout (2015–2020, 2023) indexed; no verified PCM cavity pinout table ingested'],
+  ] as const).map(([modelName, note], idx) => ({
+    id: modelName.startsWith('F-150') ? 'ford-meta-f150' : `ford-meta-${idx + 1}`,
     brandKey: 'ford',
     brandLabel: 'Ford',
-    modelName: `${modelName} (Metadata Only)`,
+    modelName: modelName.includes('(') ? modelName : `${modelName} (Metadata Only)`,
     status: 'PART_METADATA_ONLY' as const,
-    oemControllerNote: 'FoMoCo PCM Metadata Only (verified pinouts available for Ranger/Everest T6 & EcoBlue, EcoSport/Fiesta 1.5L, Focus/EcoSport GDI, PowerShift TCM, Territory 1.5L EcoBoost, Ranger 2.5L NA, Escape/Focus Duratec, Explorer, and Transit 2.2L TDCi)',
+    oemControllerNote: note,
     dlcProtocol: 'Ford HS-CAN (Pins 6 & 14) + MS-CAN (Pins 3 & 11)',
     restrictionReason: 'No verified pin-by-pin PCM cavity map ingested for this model; do not substitute other FoMoCo pins.',
   })),
@@ -707,8 +708,10 @@ export const RESTRICTED_MODEL_DATABASE: RestrictedModelEntry[] = [
   // Toyota PART_METADATA_ONLY models (Hilux/Fortuner/Innova 1GD/2GD, Hilux/Fortuner/Hiace 1KD/2KD, Innova 1TR-FE, Hiace 1GD-FTV, Vios/Yaris 1NZ/2NZ & 2NR/1NR, Wigo/Agya 1KR-FE/VE, Avanza/Rush 2NR-VE/1NR-VE, Corolla Altis 1ZR/2ZR, and Fortuner/Hilux 6AT TCM AC60 are now VERIFIED)
   ...([
     ['Raize (1.2L WA-VE / 1.0T 1KR-VET)', 'Daihatsu / Denso DNGA Controller Metadata Only (Do not mix with Wigo 1KR-FE)'],
+    ['Camry (XV70 2018–2024 · Fuse/Relay Only)', 'Toyota Camry XV70 PH Bracket Metadata: consolidated Fuse/Relay layout (2018–2024) indexed; no verified OEM ECM pinout cavity table ingested'],
+    ['RAV4 (XA50 2019–2025 · Fuse/Relay Only)', 'Toyota RAV4 XA50 PH Bracket Metadata: consolidated Fuse/Relay layout (2019–2025) indexed; no verified OEM ECM pinout cavity table ingested'],
   ] as const).map(([modelName, note], idx) => ({
-    id: `toyota-meta-${idx + 1}`,
+    id: idx === 0 ? 'toyota-meta-1' : modelName.startsWith('Camry') ? 'toyota-meta-camry' : 'toyota-meta-rav4',
     brandKey: 'toyota',
     brandLabel: 'Toyota',
     modelName,
@@ -820,13 +823,16 @@ export const RESTRICTED_MODEL_DATABASE: RestrictedModelEntry[] = [
     'Kicks e-Power',
     'Patrol',
     'Juke',
+    'Sentra B17 / B18 (2013–2025 · Fuse/Relay Only)',
   ]).map((modelName, idx) => ({
-    id: `nissan-meta-${idx + 1}`,
+    id: modelName.startsWith('Sentra B17') ? 'nissan-meta-sentra-b17-b18' : `nissan-meta-${idx + 1}`,
     brandKey: 'nissan',
     brandLabel: 'Nissan',
     modelName,
     status: 'PART_METADATA_ONLY' as const,
-    oemControllerNote: 'Nissan / Hitachi / Denso / e-Power VCU Metadata Only (Do not mix N17/N18 or NV350 with N16 MEC11/D40)',
+    oemControllerNote: modelName.startsWith('Sentra B17')
+      ? 'Nissan Sentra B17 (2013–2019) & B18 (2020–2025) Fuse/Relay & Multimedia Metadata Only (Do not mix with Sentra N16 QG16DE MEC11/MEC22)'
+      : 'Nissan / Hitachi / Denso / e-Power VCU Metadata Only (Do not mix N17/N18 or NV350 with N16 MEC11/D40)',
     dlcProtocol: 'OBD-II ISO 15765 CAN (Pins 6 & 14)',
     restrictionReason: 'Factory pin-by-pin wiring table unavailable in retrieved record; metadata and DLC only.',
   })),
@@ -948,7 +954,11 @@ export function matchRestrictedModelsForQuery(text: string): RestrictedModelEntr
   const q = text.toLowerCase().trim();
   if (!q) return [];
   const results: RestrictedModelEntry[] = [];
-  const stopTokens = new Set(['cars', 'metadata', 'only', 'mech', 'diesel', 'mechanical', 'ecu', 'no', 'non', 'ev', 'trims', 'unverified', 'trim', 'heavy', 'duty', 'cavity', 'maps', 'restricted', 'platforms']);
+  const stopTokens = new Set([
+    'cars', 'metadata', 'only', 'mech', 'diesel', 'mechanical', 'ecu', 'pcm', 'no', 'non',
+    'ev', 'trims', 'unverified', 'trim', 'heavy', 'duty', 'cavity', 'maps', 'restricted',
+    'platforms', 'fuse', 'relay', 'pin', 'pinout', 'box', 'wire',
+  ]);
 
   for (const entry of RESTRICTED_MODEL_DATABASE) {
     if (entry.brandKey === 'mg-cars') {
@@ -972,12 +982,16 @@ export function matchRestrictedModelsForQuery(text: string): RestrictedModelEntr
     if (entry.id === 'toyota-meta-1' && (!/\braize\b|\b1kr-vet\b|\bwa-ve\b/i.test(q) || /\bwigo\b|\bagya\b|\b1kr-fe\b|\b1kr-ve\b/i.test(q))) {
       continue;
     }
+    // Sentra B17/B18 is PART_METADATA_ONLY for ECM pinouts only when explicitly querying B17/B18 (keep Sentra N16 MEC11 & multimedia clear)
+    if (entry.id === 'nissan-meta-sentra-b17-b18' && !/\bb17\b|\bb18\b|sentra\s*(?:201[3-9]|202[0-5])/i.test(q)) {
+      continue;
+    }
 
     const baseName = entry.modelName.replace(/\([^)]*\)/g, '').trim().toLowerCase();
     const parenContent = (entry.modelName.match(/\(([^)]*)\)/)?.[1] || '').toLowerCase();
-    const modelTokens = [...baseName.split(/[\s/,-]+/), ...parenContent.split(/[\s/,-]+/)]
+    const modelTokens = [...baseName.split(/[\s/,-]+/), ...parenContent.split(/[\s/,·–-]+/)]
       .map((t) => t.trim())
-      .filter((t) => t.length >= 3 && !stopTokens.has(t) && t !== '4d56');
+      .filter((t) => t.length >= 3 && !stopTokens.has(t) && t !== '4d56' && !/^\d{4}(?:[–-]\d{4})?$/.test(t));
 
     // Include explicit short model tokens like 'gt', 'xl7', 'apv', 'br-v', 'cr-v', 'hr-v'
     const exactBase = baseName.replace(/\s+/g, ' ');

@@ -17,6 +17,7 @@ const IDB_STORE_NAME = 'kv';
 const KEY_ACTIVE_TRIAL_TOKEN = 'active_trial_token_v1';
 const KEY_REGISTRY_VAULT_TOKEN = 'registry_vault_token_v1';
 const KEY_ADMIN_SESSION_TOKEN = 'admin_session_token_v1';
+const KEY_FREE_TRIAL_CLAIM_HINT = 'free_trial_claim_hint_v1';
 
 let memoryVaultToken: string | null = null;
 
@@ -97,6 +98,14 @@ export async function loadPersistedTrialSessionToken(): Promise<string | null> {
 
 export async function savePersistedTrialSessionToken(token: string | null): Promise<void> {
   await idbSetString(KEY_ACTIVE_TRIAL_TOKEN, token);
+}
+
+export async function loadPersistedFreeTrialClaimHint(): Promise<string | null> {
+  return idbGetString(KEY_FREE_TRIAL_CLAIM_HINT);
+}
+
+export async function savePersistedFreeTrialClaimHint(hintJson: string | null): Promise<void> {
+  await idbSetString(KEY_FREE_TRIAL_CLAIM_HINT, hintJson);
 }
 
 /**

@@ -839,7 +839,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 landingStage === 'PIN_GATE' && activeTab === 'SELF_SERVICE_TRIAL' ? 'text-[#19C8F5] underline' : ''
               }`}
             >
-              Free 4h Pass
+              Free 30m Pass
             </button>
             <button
               type="button"
@@ -1118,7 +1118,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 border-b border-[#203653]/60 pb-3">
                 <span className="font-medium text-[#91A4BD]">Free Trial Rule</span>
                 <span className="font-mono text-xs sm:text-sm text-[#EAF3FF]">
-                  1 complimentary 4-hour pass per device (device-locked)
+                  1 complimentary 30-minute pass per device (device-locked)
                 </span>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 border-b border-[#203653]/60 pb-3">
@@ -1349,7 +1349,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Segmented Mode Tabs (Free 4h Pass, Enter PIN, Admin Master) */}
+            {/* Segmented Mode Tabs (Free 30m Pass, Enter PIN, Admin Master) */}
             <div
               role="tablist"
               aria-label="Verification method"
@@ -1370,7 +1370,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 }`}
               >
                 <Sparkles className="h-3.5 w-3.5 text-[#19C8F5]" aria-hidden="true" />
-                <span>Free 4h Pass</span>
+                <span>Free 30m Pass</span>
               </button>
 
               <button
@@ -1510,7 +1510,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
             {registeredPass && (
               <div
                 role="region"
-                aria-label="4-Hour Trial Pass Credentials"
+                aria-label="30-Minute Trial Pass Credentials"
                 className="rounded-xl border border-[#19C8F5]/60 bg-[#061220] p-4 space-y-3.5 shadow-2xl shadow-[#19C8F5]/15"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -1518,7 +1518,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                     <CheckCircle2 className="h-5 w-5 text-[#20D889] shrink-0" aria-hidden="true" />
                     <div>
                       <h4 className="font-hud text-sm font-bold text-[#EAF3FF] tracking-wide">
-                        4-Hour Free Pass Activated
+                        30-Minute Free Pass Activated
                       </h4>
                       <p className="font-mono text-xs text-[#91A4BD]">
                         Assigned to <span className="text-[#EAF3FF] font-semibold">{registeredPass.technicianName}</span> · <span className="text-[#19C8F5]">{registeredPass.bayLabel}</span>
@@ -1526,7 +1526,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                     </div>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded bg-[#19C8F5]/15 border border-[#19C8F5]/40 px-2 py-0.5 font-mono text-[11px] font-bold text-[#19C8F5]">
-                    <Clock className="w-3 h-3" aria-hidden="true" /> 4 Hours
+                    <Clock className="w-3 h-3" aria-hidden="true" /> 30 Minutes
                   </span>
                 </div>
 
@@ -1583,7 +1583,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
               </div>
             )}
 
-            {/* TAB: SELF-SERVICE 4-HOUR TRIAL REGISTRATION (ONE DEVICE, ONE TRIAL ONLY) */}
+            {/* TAB: SELF-SERVICE 30-MINUTE TRIAL REGISTRATION (ONE DEVICE, ONE TRIAL ONLY) */}
             {activeTab === 'SELF_SERVICE_TRIAL' && !registeredPass && (
               hasUsedFreeTrialOnDevice ? (
                 <div
@@ -1600,7 +1600,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                         Device Free Trial Already Used
                       </h3>
                       <p className="text-xs leading-relaxed text-[#D9E8FA]">
-                        Each device is limited to one complimentary 4-hour free trial. This workstation
+                        Each device is limited to one complimentary 30-minute free trial. This workstation
                         is marked as having already registered a trial account and cannot generate
                         another free trial.
                       </p>
@@ -1709,19 +1709,19 @@ export const IntroductionPinLandingPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Locked 4-Hour Duration Badge */}
+                  {/* Locked 30-Minute Duration Badge */}
                   <div className="rounded-lg border border-[#19C8F5]/35 bg-[#081729]/80 p-3 space-y-1.5">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-[#19C8F5]">
                         <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Free Trial Window: 4 Hours Only</span>
+                        <span>Free Trial Window: 30 Minutes Only</span>
                       </div>
                       <span className="font-mono text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-[#19C8F5]/20 text-[#19C8F5] border border-[#19C8F5]/40">
                         One Per Device
                       </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-[#91A4BD]">
-                      Each device receives one complimentary 4-hour trial locked to this workstation.
+                      Each device receives one complimentary 30-minute trial locked to this workstation.
                       Longer durations (4 hours to 1 year) with switchable multi-device access are
                       issued by a Super Admin, Admin, or Professor.
                     </p>
@@ -1738,7 +1738,7 @@ export const IntroductionPinLandingPage: React.FC = () => {
                       <Sparkles className="h-4 w-4 text-[#050A12]" aria-hidden="true" />
                     )}
                     <span>
-                      {isRegisteringSelfService ? 'Activating 4-Hour Pass...' : 'Activate 4-Hour Free Pass'}
+                      {isRegisteringSelfService ? 'Activating 30-Minute Pass...' : 'Activate 30-Minute Free Pass'}
                     </span>
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </button>

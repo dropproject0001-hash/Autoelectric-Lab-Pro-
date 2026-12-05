@@ -75,7 +75,7 @@ import {
   exportEncryptedRegistryVault,
   getAdminPinConfigStatus,
   getAdminTrialAuditSnapshot,
-  getDeviceTrialEligibility,
+  getDeviceTrialEligibilityWithCloudSync,
   getTrialStatusForDevice,
   hydrateRegistryFromVaultToken,
   importHistoricalAuditCsv,
@@ -85,11 +85,12 @@ import {
   MAX_VAULT_HEADER_BYTES,
   redeemTrialPin,
   registerSelfServiceTrialPin,
-  resetClaimedFreeTrialDevice,
+  resetClaimedFreeTrialDeviceWithCloudSync,
   resetTrialPinDevice,
   revokeAdminSessionToken,
   revokeAllAdminSessionTokens,
   rotateStaffIssuerPin,
+  SELF_SERVICE_TRIAL_DURATION_HOURS,
   setStaffIssuerRevocation,
   setTrialPinRevocation,
   setupFirstRunAdminPin,
@@ -835,7 +836,7 @@ export function createAutoelectricApiApp(): express.Express {
 
   const trialStatusIpBuckets = new Map<string, number[]>();
 
-  app.get('/api/autoelectric/trial/status', (req, res) => {
+  app.get('/api/autoelectric/trial/status', async (req, res) => {
     const ipKey = `trial-status:${req.ip || req.socket.remoteAddress || 'unknown'}`;
     const rateCheck = checkBucket(trialStatusIpBuckets, ipKey, 90, Date.now());
     if (!rateCheck.allowed) {
@@ -846,10 +847,14 @@ export function createAutoelectricApiApp(): express.Express {
       });
     }
 
-    // Read deviceId strictly from request header (never query string) to avoid URL/log leakage
+    // Read deviceId and hardware fingerprint strictly from request headers (never query string)
     const deviceId =
       typeof req.headers['x-vecl-device-id'] === 'string'
         ? req.headers['x-vecl-device-id'].trim()
+        : '';
+    const deviceFingerprint =
+      typeof req.headers['x-vecl-device-fingerprint'] === 'string'
+        ? req.headers['x-vecl-device-fingerprint'].trim()
         : '';
     const authHeader = req.headers.authorization;
     const headerBearer =
@@ -858,7 +863,10 @@ export function createAutoelectricApiApp(): express.Express {
         : undefined;
     const cookieToken = readCookieValue(req, TRIAL_SESSION_COOKIE_NAME);
     const candidateToken = headerBearer || cookieToken;
-    const deviceTrialEligibility = getDeviceTrialEligibility(deviceId);
+    const deviceTrialEligibility = await getDeviceTrialEligibilityWithCloudSync(
+      deviceId,
+      deviceFingerprint
+    );
 
     if (!candidateToken || !candidateToken.startsWith('vecl_trial_v1.')) {
       if (cookieToken) {
@@ -889,7 +897,7 @@ export function createAutoelectricApiApp(): express.Express {
           trial: null,
           trialToken: null,
           replacedByDeviceLabel: status.replacedByDeviceLabel ?? null,
-          deviceTrialEligibility: status.deviceTrialEligibility,
+          deviceTrialEligibility,
           serverNowMs: status.serverNowMs,
         });
       }
@@ -905,7 +913,7 @@ export function createAutoelectricApiApp(): express.Express {
         trial: safeAccessState === 'UNLICENSED' ? null : status.trial,
         trialToken: null,
         replacedByDeviceLabel: null,
-        deviceTrialEligibility: status.deviceTrialEligibility,
+        deviceTrialEligibility,
         serverNowMs: status.serverNowMs,
       });
     }
@@ -917,6 +925,7 @@ export function createAutoelectricApiApp(): express.Express {
     return res.json({
       status: 'SUCCESS',
       ...status,
+      deviceTrialEligibility,
     });
   });
 
@@ -1015,7 +1024,7 @@ export function createAutoelectricApiApp(): express.Express {
         DEVICE_LIMIT_REACHED: {
           http: 403,
           message:
-            'Single-device trial limit reached. Self-service 4-hour trials are locked to their original device. Ask a Super Admin, Admin, or Professor for a switchable account pass.',
+            'Single-device trial limit reached. Self-service free trials are locked to their original device. Ask a Super Admin, Admin, or Professor for a switchable account pass.',
         },
         REDEMPTION_IN_PROGRESS: {
           http: 409,
@@ -1028,13 +1037,17 @@ export function createAutoelectricApiApp(): express.Express {
   });
 
   app.post('/api/autoelectric/trial/register', smallJsonParser, async (req, res) => {
-    const { technicianName, bayLabel, deviceId, durationHours } = req.body || {};
+    const { technicianName, bayLabel, deviceId, deviceFingerprint, durationHours } = req.body || {};
 
-    // Reject any unauthorized duration requests from non-staff (enforces strict 4-hour rule)
-    if (durationHours !== undefined && durationHours !== null && durationHours !== 4) {
+    // Reject any unauthorized duration requests from non-staff (enforces strict 30-minute rule)
+    if (
+      durationHours !== undefined &&
+      durationHours !== null &&
+      Number(durationHours) !== SELF_SERVICE_TRIAL_DURATION_HOURS
+    ) {
       return res.status(403).json({
         error:
-          'Self-service free trial registration is strictly limited to 4 hours. Longer durations require a Super Admin, Admin, or Professor.',
+          'Self-service free trial registration is strictly limited to 30 minutes. Longer durations require a Super Admin, Admin, or Professor.',
         code: 'DURATION_NOT_PERMITTED',
       });
     }
@@ -1045,8 +1058,14 @@ export function createAutoelectricApiApp(): express.Express {
         : typeof req.headers['x-vecl-device-id'] === 'string'
           ? req.headers['x-vecl-device-id'].trim()
           : '';
+    const resolvedFingerprint =
+      typeof deviceFingerprint === 'string' && deviceFingerprint.trim()
+        ? deviceFingerprint.trim()
+        : typeof req.headers['x-vecl-device-fingerprint'] === 'string'
+          ? req.headers['x-vecl-device-fingerprint'].trim()
+          : '';
 
-    // Enforce per-IP and per-device rate limiting
+    // Enforce per-IP, per-device, and per-fingerprint rate limiting
     const ipRate = checkSelfServiceRegisterRateLimit(
       `trial-register-ip:${req.ip || req.socket.remoteAddress || 'unknown'}`
     );
@@ -1071,11 +1090,25 @@ export function createAutoelectricApiApp(): express.Express {
       }
     }
 
+    if (resolvedFingerprint) {
+      const fpRate = checkSelfServiceRegisterRateLimit(
+        `trial-register-fp:${resolvedFingerprint.slice(0, 80)}`
+      );
+      if (!fpRate.allowed) {
+        res.setHeader('Retry-After', String(fpRate.retryAfterSec || 60));
+        return res.status(429).json({
+          error: `Too many trial registration attempts for this device. Please wait ${fpRate.retryAfterSec}s before trying again.`,
+          code: 'TRIAL_RATE_LIMITED',
+        });
+      }
+    }
+
     try {
       const result = await registerSelfServiceTrialPin({
         technicianName: typeof technicianName === 'string' ? technicianName : '',
         bayLabel: typeof bayLabel === 'string' ? bayLabel : undefined,
         deviceId: resolvedDeviceId,
+        deviceFingerprint: resolvedFingerprint,
       });
 
       setTrialSessionCookie(req, res, result.trialToken, result.record.expiresAtMs);
@@ -1086,7 +1119,10 @@ export function createAutoelectricApiApp(): express.Express {
         trialToken: result.trialToken,
         plainPin: result.plainPin,
         formattedPin: result.formattedPin,
-        deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId),
+        deviceTrialEligibility: await getDeviceTrialEligibilityWithCloudSync(
+          resolvedDeviceId,
+          resolvedFingerprint
+        ),
         serverNowMs: result.serverNowMs,
       });
     } catch (err: unknown) {
@@ -1094,9 +1130,12 @@ export function createAutoelectricApiApp(): express.Express {
       if (rawCode === 'DEVICE_TRIAL_ALREADY_USED') {
         return res.status(403).json({
           error:
-            'This device has already used its one-time 4-hour free trial. Enter an 8-digit access PIN issued by a Super Admin, Admin, or Professor to continue.',
+            'This device has already used its one-time 30-minute free trial. Enter an 8-digit access PIN issued by a Super Admin, Admin, or Professor to continue.',
           code: 'DEVICE_TRIAL_ALREADY_USED',
-          deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId),
+          deviceTrialEligibility: await getDeviceTrialEligibilityWithCloudSync(
+            resolvedDeviceId,
+            resolvedFingerprint
+          ),
         });
       }
       const map: Record<string, { http: number; message: string; code: string }> = {
@@ -1608,13 +1647,16 @@ export function createAutoelectricApiApp(): express.Express {
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
     smallJsonParser,
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       hydrateAdminTrialRegistryFromRequest(req);
       const { deviceIdHash } = req.body || {};
       if (!deviceIdHash || typeof deviceIdHash !== 'string') {
         return res.status(400).json({ error: 'Missing deviceIdHash.', code: 'INVALID_REQUEST' });
       }
-      const result = resetClaimedFreeTrialDevice(deviceIdHash, resolveAdminActor(req));
+      const result = await resetClaimedFreeTrialDeviceWithCloudSync(
+        deviceIdHash,
+        resolveAdminActor(req)
+      );
       if (!result.removed) {
         return res.status(404).json({
           error: 'Marked free-trial device record not found.',

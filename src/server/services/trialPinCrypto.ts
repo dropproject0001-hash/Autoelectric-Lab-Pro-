@@ -14,6 +14,13 @@ export function hashDeviceIdentifier(deviceId: string): string {
   return crypto.createHash('sha256').update(`vecl:dev:v1:${deviceId.trim()}`).digest('hex');
 }
 
+export function hashDeviceFingerprint(fingerprint: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`vecl:fp:v1:${fingerprint.trim().toLowerCase()}`)
+    .digest('hex');
+}
+
 export function maskDeviceIdentifier(deviceId: string | null | undefined): string | null {
   const clean = (deviceId || '').trim();
   if (!clean) return null;

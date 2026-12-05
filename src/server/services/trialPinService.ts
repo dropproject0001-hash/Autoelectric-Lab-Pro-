@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { getAdminFirestore } from '../../lib/firebase-admin';
 import {
   computePinLookupHash,
   computeStatelessPinHmacTag,
@@ -19,6 +20,7 @@ import {
   constantTimeUtf8DigestEquals,
   derivePinScryptDigest,
   formatTrialPin,
+  hashDeviceFingerprint,
   hashDeviceIdentifier,
   isTrivialPinSequence,
   isValidTrialPinFormat,
@@ -29,7 +31,9 @@ import {
 
 export { formatTrialPin, isValidTrialPinFormat, normalizeTrialPin };
 
-export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
+export const SELF_SERVICE_TRIAL_DURATION_HOURS = 0.5 as const;
+
+export type TrialDurationHours = 0.5 | 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
 export type AccountOrigin = 'SELF_SERVICE' | 'STAFF_ISSUED';
 export type StaffRole = 'SUPER_ADMIN' | 'ADMIN' | 'PROFESSOR';
@@ -55,11 +59,13 @@ export type TrialAuditEventType =
 
 export interface ClaimedFreeTrialDeviceRecord {
   deviceIdHash: string;
+  deviceFingerprintHash?: string | null;
   maskedDeviceId: string;
   deviceLabel: string;
   technicianName: string;
   trialId: string;
   claimedAtMs: number;
+  durationHours?: TrialDurationHours;
 }
 
 export interface DeviceTrialEligibility {
@@ -67,6 +73,7 @@ export interface DeviceTrialEligibility {
   claimedAtMs: number | null;
   maskedDeviceId: string | null;
   trialId: string | null;
+  matchedBy?: 'DEVICE_ID' | 'FINGERPRINT' | 'FIRESTORE_LOCK' | 'LEGACY_RECORD' | null;
 }
 
 export interface StaffIssuerRecord {
@@ -251,7 +258,10 @@ interface DurableTrialStorePayload {
 const ORDERED_TRIAL_DURATIONS: readonly TrialDurationHours[] = [
   3, 4, 5, 6, 720, 2160, 4320, 8760,
 ] as const;
-const VALID_TRIAL_DURATIONS = new Set<number>(ORDERED_TRIAL_DURATIONS);
+const VALID_TRIAL_DURATIONS = new Set<number>([
+  SELF_SERVICE_TRIAL_DURATION_HOURS,
+  ...ORDERED_TRIAL_DURATIONS,
+]);
 const STAFF_ISSUABLE_DURATIONS = new Set<number>([3, 4, 5, 6, 720, 2160, 4320, 8760]);
 const DEFAULT_UNUSED_EXPIRY_HOURS = 72;
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -268,6 +278,7 @@ const LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
 const trialsById = new Map<string, TrialPinRecord>();
 const trialIdByLookupHash = new Map<string, string>();
 const claimedFreeTrialDevicesByHash = new Map<string, ClaimedFreeTrialDeviceRecord>();
+const claimedFingerprintTrialByHash = new Map<string, string>();
 const staffIssuersById = new Map<string, StaffIssuerRecord>();
 const wipedLookupHashesInProcess = new Set<string>();
 const revokedTrialIdsInProcess = new Set<string>();
@@ -552,6 +563,7 @@ export function reloadTrialStoreFromDisk(): {
   trialsById.clear();
   trialIdByLookupHash.clear();
   claimedFreeTrialDevicesByHash.clear();
+  claimedFingerprintTrialByHash.clear();
   staffIssuersById.clear();
   auditEvents.length = 0;
   revokedAdminTokenExpiries.clear();
@@ -580,14 +592,27 @@ export function reloadTrialStoreFromDisk(): {
     if (Array.isArray(parsed.claimedFreeTrialDevices)) {
       for (const entry of parsed.claimedFreeTrialDevices) {
         if (entry && typeof entry.deviceIdHash === 'string' && entry.deviceIdHash.length >= 16) {
+          const cleanFpHash =
+            typeof entry.deviceFingerprintHash === 'string' &&
+            entry.deviceFingerprintHash.length >= 16
+              ? entry.deviceFingerprintHash
+              : null;
           claimedFreeTrialDevicesByHash.set(entry.deviceIdHash, {
             deviceIdHash: entry.deviceIdHash,
+            deviceFingerprintHash: cleanFpHash,
             maskedDeviceId: typeof entry.maskedDeviceId === 'string' ? entry.maskedDeviceId : 'dev_••••',
             deviceLabel: typeof entry.deviceLabel === 'string' ? entry.deviceLabel : 'Workstation',
             technicianName: typeof entry.technicianName === 'string' ? entry.technicianName : 'Technician',
             trialId: typeof entry.trialId === 'string' ? entry.trialId : 'trial_legacy',
             claimedAtMs: typeof entry.claimedAtMs === 'number' ? entry.claimedAtMs : Date.now(),
+            durationHours:
+              typeof entry.durationHours === 'number' && VALID_TRIAL_DURATIONS.has(entry.durationHours)
+                ? (entry.durationHours as TrialDurationHours)
+                : undefined,
           });
+          if (cleanFpHash) {
+            claimedFingerprintTrialByHash.set(cleanFpHash, entry.deviceIdHash);
+          }
         }
       }
     }
@@ -673,12 +698,14 @@ export function resetTrialStoreForTests(): void {
   trialsById.clear();
   trialIdByLookupHash.clear();
   claimedFreeTrialDevicesByHash.clear();
+  claimedFingerprintTrialByHash.clear();
   staffIssuersById.clear();
   revokedTrialIdsInProcess.clear();
   auditEvents.length = 0;
   trialRedemptionLocks.clear();
   trialAttemptBuckets.clear();
   adminAttemptBuckets.clear();
+  selfServiceAttemptBuckets.clear();
   revokedAdminTokenExpiries.clear();
   adminSessionMinIssuedAtMs = 0;
   storedAdminCredential = null;
@@ -800,6 +827,7 @@ function assertEnvAdminPinStrength(envPin: string): void {
 }
 
 export function generatePlainTrialPin(durationHours: TrialDurationHours = 4): string {
+  const isSelfServiceHalfHour = durationHours === SELF_SERVICE_TRIAL_DURATION_HOURS;
   const durIdx = Math.max(0, ORDERED_TRIAL_DURATIONS.indexOf(durationHours));
   let secret: string | null = null;
   try {
@@ -812,7 +840,9 @@ export function generatePlainTrialPin(durationHours: TrialDurationHours = 4): st
     if (secret) {
       const seed3Num = crypto.randomInt(100, 1000);
       const seed3 = String(seed3Num).padStart(3, '0');
-      const d4 = String((durIdx + seed3Num) % 8);
+      const d4 = isSelfServiceHalfHour
+        ? String(8 + (seed3Num % 2))
+        : String((durIdx + seed3Num) % 8);
       const prefix4 = `${seed3}${d4}`;
       const tag4 = computeStatelessPinHmacTag(prefix4, secret);
       const digits = `${prefix4}${tag4}`;
@@ -841,7 +871,7 @@ function verifyStatelessTrialPin(normalizedPin: string): {
   const tag4 = normalizedPin.slice(4, 8);
   const seed3Num = Number(prefix4.slice(0, 3));
   const d4Num = Number(prefix4[3]);
-  if (!Number.isInteger(seed3Num) || seed3Num < 100 || !Number.isInteger(d4Num) || d4Num < 0 || d4Num > 7) {
+  if (!Number.isInteger(seed3Num) || seed3Num < 100 || !Number.isInteger(d4Num) || d4Num < 0 || d4Num > 9) {
     return { valid: false };
   }
   let secret: string;
@@ -853,6 +883,12 @@ function verifyStatelessTrialPin(normalizedPin: string): {
   const expectedTag4 = computeStatelessPinHmacTag(prefix4, secret);
   if (!constantTimeUtf8DigestEquals(tag4, expectedTag4)) {
     return { valid: false };
+  }
+  if (d4Num === 8 || d4Num === 9) {
+    if (d4Num !== 8 + (seed3Num % 2)) {
+      return { valid: false };
+    }
+    return { valid: true, durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS };
   }
   const durIdx = (d4Num - (seed3Num % 8) + 8) % 8;
   const durationHours = ORDERED_TRIAL_DURATIONS[durIdx] ?? 4;
@@ -1915,53 +1951,280 @@ export function issueStaffSessionForVerifiedFirebaseUser(
 }
 
 // ============================================================================
-// ONE-DEVICE, ONE-TRIAL REGISTRY (SELF-SERVICE 4-HOUR ENFORCEMENT)
+// ONE-DEVICE, ONE-TRIAL REGISTRY (SELF-SERVICE 30-MIN ENFORCEMENT + FINGERPRINT + FIRESTORE)
 // ============================================================================
 
-export function getDeviceTrialEligibility(deviceId: string): DeviceTrialEligibility {
+const FIRESTORE_DEVICE_LOCKS_COLLECTION = 'trialDeviceLocks';
+const FIRESTORE_SYNC_TIMEOUT_MS = 1500;
+
+export interface FirestoreDeviceLockAdapter {
+  findLock: (docKeys: string[]) => Promise<ClaimedFreeTrialDeviceRecord | null>;
+  saveLock: (record: ClaimedFreeTrialDeviceRecord) => Promise<void>;
+  deleteLock: (docKeys: string[]) => Promise<void>;
+}
+
+let customFirestoreDeviceLockAdapter: FirestoreDeviceLockAdapter | null = null;
+
+export function setFirestoreDeviceLockAdapterForTests(
+  adapter: FirestoreDeviceLockAdapter | null
+): void {
+  customFirestoreDeviceLockAdapter = adapter;
+}
+
+function normalizeRawDeviceFingerprint(rawFingerprint: string | null | undefined): string | null {
+  const clean = (rawFingerprint || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 128);
+  if (clean.length < 16) return null;
+  return hashDeviceFingerprint(clean);
+}
+
+function registerClaimedFreeTrialDevice(entry: ClaimedFreeTrialDeviceRecord): void {
+  const cleanFpHash =
+    typeof entry.deviceFingerprintHash === 'string' && entry.deviceFingerprintHash.length >= 16
+      ? entry.deviceFingerprintHash
+      : null;
+  const normalized: ClaimedFreeTrialDeviceRecord = {
+    ...entry,
+    deviceFingerprintHash: cleanFpHash,
+  };
+  claimedFreeTrialDevicesByHash.set(normalized.deviceIdHash, normalized);
+  if (cleanFpHash) {
+    claimedFingerprintTrialByHash.set(cleanFpHash, normalized.deviceIdHash);
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function getDefaultFirestoreDeviceLockAdapter(): FirestoreDeviceLockAdapter {
+  return {
+    async findLock(docKeys: string[]): Promise<ClaimedFreeTrialDeviceRecord | null> {
+      if (docKeys.length === 0) return null;
+      try {
+        const db = await getAdminFirestore();
+        if (!db) return null;
+        return await withTimeout(
+          (async () => {
+            for (const docKey of docKeys) {
+              const snap = await db.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(docKey).get();
+              if (snap.exists) {
+                const data = snap.data() as Partial<ClaimedFreeTrialDeviceRecord> | undefined;
+                if (data && typeof data.deviceIdHash === 'string' && data.deviceIdHash.length >= 16) {
+                  return {
+                    deviceIdHash: data.deviceIdHash,
+                    deviceFingerprintHash:
+                      typeof data.deviceFingerprintHash === 'string' ? data.deviceFingerprintHash : null,
+                    maskedDeviceId:
+                      typeof data.maskedDeviceId === 'string' ? data.maskedDeviceId : 'dev_••••',
+                    deviceLabel:
+                      typeof data.deviceLabel === 'string' ? data.deviceLabel : 'Workstation',
+                    technicianName:
+                      typeof data.technicianName === 'string' ? data.technicianName : 'Technician',
+                    trialId: typeof data.trialId === 'string' ? data.trialId : 'trial_cloud_lock',
+                    claimedAtMs:
+                      typeof data.claimedAtMs === 'number' ? data.claimedAtMs : Date.now(),
+                    durationHours:
+                      typeof data.durationHours === 'number' && VALID_TRIAL_DURATIONS.has(data.durationHours)
+                        ? (data.durationHours as TrialDurationHours)
+                        : undefined,
+                  };
+                }
+              }
+            }
+            return null;
+          })(),
+          FIRESTORE_SYNC_TIMEOUT_MS,
+          null
+        );
+      } catch {
+        return null;
+      }
+    },
+    async saveLock(record: ClaimedFreeTrialDeviceRecord): Promise<void> {
+      try {
+        const db = await getAdminFirestore();
+        if (!db) return;
+        const docData = {
+          deviceIdHash: record.deviceIdHash,
+          deviceFingerprintHash: record.deviceFingerprintHash ?? null,
+          maskedDeviceId: record.maskedDeviceId,
+          deviceLabel: record.deviceLabel,
+          technicianName: record.technicianName,
+          trialId: record.trialId,
+          claimedAtMs: record.claimedAtMs,
+          durationHours: record.durationHours ?? SELF_SERVICE_TRIAL_DURATION_HOURS,
+        };
+        const writes: Promise<unknown>[] = [
+          db
+            .collection(FIRESTORE_DEVICE_LOCKS_COLLECTION)
+            .doc(`dev_${record.deviceIdHash}`)
+            .set(docData, { merge: true }),
+        ];
+        if (record.deviceFingerprintHash) {
+          writes.push(
+            db
+              .collection(FIRESTORE_DEVICE_LOCKS_COLLECTION)
+              .doc(`fp_${record.deviceFingerprintHash}`)
+              .set(docData, { merge: true })
+          );
+        }
+        await withTimeout(Promise.all(writes).then(() => undefined), FIRESTORE_SYNC_TIMEOUT_MS, undefined);
+      } catch {
+        // Offline or non-Firebase environments gracefully rely on local durable store + vault
+      }
+    },
+    async deleteLock(docKeys: string[]): Promise<void> {
+      if (docKeys.length === 0) return;
+      try {
+        const db = await getAdminFirestore();
+        if (!db) return;
+        await withTimeout(
+          Promise.all(
+            docKeys.map((k) => db.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(k).delete())
+          ).then(() => undefined),
+          FIRESTORE_SYNC_TIMEOUT_MS,
+          undefined
+        );
+      } catch {
+        // Ignore offline/unavailable cloud delete errors cleanly
+      }
+    },
+  };
+}
+
+function resolveFirestoreDeviceLockAdapter(): FirestoreDeviceLockAdapter {
+  return customFirestoreDeviceLockAdapter ?? getDefaultFirestoreDeviceLockAdapter();
+}
+
+export function getDeviceTrialEligibility(
+  deviceId: string,
+  deviceFingerprint?: string | null
+): DeviceTrialEligibility {
   ensureTrialStoreLoaded();
   const cleanDeviceId = (deviceId || '').trim();
-  if (!cleanDeviceId || cleanDeviceId.length < 6) {
-    return {
-      hasUsedFreeTrial: false,
-      claimedAtMs: null,
-      maskedDeviceId: null,
-      trialId: null,
-    };
+  const fpHash = normalizeRawDeviceFingerprint(deviceFingerprint);
+  const hasValidDeviceId = cleanDeviceId.length >= 6;
+  const devHash = hasValidDeviceId ? hashDeviceIdentifier(cleanDeviceId) : null;
+
+  if (devHash) {
+    const direct = claimedFreeTrialDevicesByHash.get(devHash);
+    if (direct) {
+      if (fpHash && !direct.deviceFingerprintHash) {
+        direct.deviceFingerprintHash = fpHash;
+        claimedFingerprintTrialByHash.set(fpHash, direct.deviceIdHash);
+        persistTrialStoreToDisk();
+      }
+      return {
+        hasUsedFreeTrial: true,
+        claimedAtMs: direct.claimedAtMs,
+        maskedDeviceId: direct.maskedDeviceId,
+        trialId: direct.trialId,
+        matchedBy: 'DEVICE_ID',
+      };
+    }
   }
-  const devHash = hashDeviceIdentifier(cleanDeviceId);
-  const direct = claimedFreeTrialDevicesByHash.get(devHash);
-  if (direct) {
-    return {
-      hasUsedFreeTrial: true,
-      claimedAtMs: direct.claimedAtMs,
-      maskedDeviceId: direct.maskedDeviceId,
-      trialId: direct.trialId,
-    };
+
+  if (fpHash) {
+    const linkedDevHash = claimedFingerprintTrialByHash.get(fpHash);
+    const fpRecord = linkedDevHash ? claimedFreeTrialDevicesByHash.get(linkedDevHash) : undefined;
+    if (fpRecord) {
+      return {
+        hasUsedFreeTrial: true,
+        claimedAtMs: fpRecord.claimedAtMs,
+        maskedDeviceId: fpRecord.maskedDeviceId,
+        trialId: fpRecord.trialId,
+        matchedBy: 'FINGERPRINT',
+      };
+    }
+    for (const entry of claimedFreeTrialDevicesByHash.values()) {
+      if (entry.deviceFingerprintHash && entry.deviceFingerprintHash === fpHash) {
+        claimedFingerprintTrialByHash.set(fpHash, entry.deviceIdHash);
+        return {
+          hasUsedFreeTrial: true,
+          claimedAtMs: entry.claimedAtMs,
+          maskedDeviceId: entry.maskedDeviceId,
+          trialId: entry.trialId,
+          matchedBy: 'FINGERPRINT',
+        };
+      }
+    }
   }
 
   // Defense-in-depth fallback for legacy self-service trials before schema v3
-  for (const raw of trialsById.values()) {
-    const rec = ensureBackfilledRecordHistory(raw);
-    if (rec.accountOrigin !== 'SELF_SERVICE') continue;
-    if (rec.freeTrialMarkResetAtMs) continue;
-    const matchHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === devHash);
-    if (rec.boundDeviceId === cleanDeviceId || matchHistory) {
-      return {
-        hasUsedFreeTrial: true,
-        claimedAtMs: rec.activatedAtMs ?? rec.createdAtMs,
-        maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
-        trialId: rec.trialId,
-      };
+  if (devHash) {
+    for (const raw of trialsById.values()) {
+      const rec = ensureBackfilledRecordHistory(raw);
+      if (rec.accountOrigin !== 'SELF_SERVICE') continue;
+      if (rec.freeTrialMarkResetAtMs) continue;
+      const matchHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === devHash);
+      if (rec.boundDeviceId === cleanDeviceId || matchHistory) {
+        return {
+          hasUsedFreeTrial: true,
+          claimedAtMs: rec.activatedAtMs ?? rec.createdAtMs,
+          maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
+          trialId: rec.trialId,
+          matchedBy: 'LEGACY_RECORD',
+        };
+      }
     }
   }
 
   return {
     hasUsedFreeTrial: false,
     claimedAtMs: null,
-    maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
+    maskedDeviceId: hasValidDeviceId ? maskDeviceIdentifier(cleanDeviceId) : null,
     trialId: null,
+    matchedBy: null,
   };
+}
+
+export async function getDeviceTrialEligibilityWithCloudSync(
+  deviceId: string,
+  deviceFingerprint?: string | null
+): Promise<DeviceTrialEligibility> {
+  const local = getDeviceTrialEligibility(deviceId, deviceFingerprint);
+  if (local.hasUsedFreeTrial) {
+    return local;
+  }
+
+  const cleanDeviceId = (deviceId || '').trim();
+  const devHash = cleanDeviceId.length >= 6 ? hashDeviceIdentifier(cleanDeviceId) : null;
+  const fpHash = normalizeRawDeviceFingerprint(deviceFingerprint);
+
+  const lookupKeys: string[] = [];
+  if (devHash) lookupKeys.push(`dev_${devHash}`);
+  if (fpHash) lookupKeys.push(`fp_${fpHash}`);
+  if (lookupKeys.length === 0) {
+    return local;
+  }
+
+  const cloudRecord = await resolveFirestoreDeviceLockAdapter().findLock(lookupKeys);
+  if (cloudRecord) {
+    registerClaimedFreeTrialDevice(cloudRecord);
+    persistTrialStoreToDisk();
+    return {
+      hasUsedFreeTrial: true,
+      claimedAtMs: cloudRecord.claimedAtMs,
+      maskedDeviceId: cloudRecord.maskedDeviceId,
+      trialId: cloudRecord.trialId,
+      matchedBy: 'FIRESTORE_LOCK',
+    };
+  }
+
+  return local;
 }
 
 export function listClaimedFreeTrialDevices(): ClaimedFreeTrialDeviceRecord[] {
@@ -1969,6 +2232,33 @@ export function listClaimedFreeTrialDevices(): ClaimedFreeTrialDeviceRecord[] {
   return Array.from(claimedFreeTrialDevicesByHash.values()).sort(
     (a, b) => b.claimedAtMs - a.claimedAtMs
   );
+}
+
+function collectFirestoreLockKeysToDelete(
+  cleanHash: string,
+  existing: ClaimedFreeTrialDeviceRecord
+): string[] {
+  const keys = new Set<string>([`dev_${cleanHash}`]);
+  if (existing.deviceFingerprintHash) {
+    keys.add(`fp_${existing.deviceFingerprintHash}`);
+  }
+  for (const [keyHash, rec] of claimedFreeTrialDevicesByHash.entries()) {
+    if (
+      rec.trialId === existing.trialId ||
+      (existing.deviceFingerprintHash && rec.deviceFingerprintHash === existing.deviceFingerprintHash)
+    ) {
+      keys.add(`dev_${keyHash}`);
+      if (rec.deviceFingerprintHash) keys.add(`fp_${rec.deviceFingerprintHash}`);
+      claimedFreeTrialDevicesByHash.delete(keyHash);
+    }
+  }
+  for (const [fpHash, targetDevHash] of claimedFingerprintTrialByHash.entries()) {
+    if (targetDevHash === cleanHash || fpHash === existing.deviceFingerprintHash) {
+      keys.add(`fp_${fpHash}`);
+      claimedFingerprintTrialByHash.delete(fpHash);
+    }
+  }
+  return Array.from(keys);
 }
 
 export function resetClaimedFreeTrialDevice(
@@ -1983,6 +2273,7 @@ export function resetClaimedFreeTrialDevice(
     return { removed: false, record: null };
   }
   claimedFreeTrialDevicesByHash.delete(cleanHash);
+  const deletedCloudKeys = collectFirestoreLockKeysToDelete(cleanHash, existing);
   // Stamp matching legacy/self-service trial records so the defense-in-depth fallback respects this Super Admin reset
   for (const raw of trialsById.values()) {
     const rec = ensureBackfilledRecordHistory(raw);
@@ -2007,6 +2298,47 @@ export function resetClaimedFreeTrialDevice(
     detail: `Super Admin cleared one-trial-per-device mark for ${existing.maskedDeviceId} (${existing.deviceLabel})`,
   });
   persistTrialStoreToDisk(nowMs);
+  void resolveFirestoreDeviceLockAdapter().deleteLock(deletedCloudKeys);
+  return { removed: true, record: existing };
+}
+
+export async function resetClaimedFreeTrialDeviceWithCloudSync(
+  deviceIdHash: string,
+  actor = 'Super Admin',
+  nowMs = Date.now()
+): Promise<{ removed: boolean; record: ClaimedFreeTrialDeviceRecord | null }> {
+  ensureTrialStoreLoaded();
+  const cleanHash = (deviceIdHash || '').trim();
+  const existing = claimedFreeTrialDevicesByHash.get(cleanHash) || null;
+  if (!existing) {
+    return { removed: false, record: null };
+  }
+  const deletedCloudKeys = collectFirestoreLockKeysToDelete(cleanHash, existing);
+  claimedFreeTrialDevicesByHash.delete(cleanHash);
+  for (const raw of trialsById.values()) {
+    const rec = ensureBackfilledRecordHistory(raw);
+    if (rec.accountOrigin !== 'SELF_SERVICE') continue;
+    const matchesBound =
+      typeof rec.boundDeviceId === 'string' &&
+      rec.boundDeviceId.trim().length > 0 &&
+      hashDeviceIdentifier(rec.boundDeviceId.trim()) === cleanHash;
+    const matchesHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === cleanHash);
+    if (rec.trialId === existing.trialId || matchesBound || matchesHistory) {
+      rec.freeTrialMarkResetAtMs = nowMs;
+      trialsById.set(rec.trialId, rec);
+    }
+  }
+  appendSystemAuditEvent({
+    eventType: 'DEVICE_TRIAL_RESET',
+    trialId: existing.trialId,
+    maskedPin: '••••-FREE',
+    timestampMs: nowMs,
+    actor,
+    deviceLabel: existing.deviceLabel,
+    detail: `Super Admin cleared one-trial-per-device mark for ${existing.maskedDeviceId} (${existing.deviceLabel})`,
+  });
+  persistTrialStoreToDisk(nowMs);
+  await resolveFirestoreDeviceLockAdapter().deleteLock(deletedCloudKeys);
   return { removed: true, record: existing };
 }
 
@@ -2015,7 +2347,17 @@ export function resetClaimedFreeTrialDevice(
 // ============================================================================
 
 function formatDurLabel(h: TrialDurationHours): string {
-  return h === 720 ? '30d' : h === 2160 ? '3m' : h === 4320 ? '6m' : h === 8760 ? '1y' : `${h}h`;
+  return h === 0.5
+    ? '30m'
+    : h === 720
+      ? '30d'
+      : h === 2160
+        ? '3m'
+        : h === 4320
+          ? '6m'
+          : h === 8760
+            ? '1y'
+            : `${h}h`;
 }
 
 export function createTrialPinRecord(params: {
@@ -2036,7 +2378,12 @@ export function createTrialPinRecord(params: {
 } {
   ensureTrialStoreLoaded();
   const hours = Number(params.durationHours);
-  if (!Number.isInteger(hours) || !VALID_TRIAL_DURATIONS.has(hours) || !STAFF_ISSUABLE_DURATIONS.has(hours)) {
+  const accountOrigin: AccountOrigin = params.accountOrigin ?? 'STAFF_ISSUED';
+  if (accountOrigin === 'SELF_SERVICE') {
+    if (hours !== SELF_SERVICE_TRIAL_DURATION_HOURS) {
+      throw new Error('Self-service pre-trial duration is strictly 30 minutes (0.5 hours).');
+    }
+  } else if (!Number.isInteger(hours) || !STAFF_ISSUABLE_DURATIONS.has(hours)) {
     throw new Error(
       'Trial duration must be 3h, 4h, 5h, 6h, 30 days (720h), 3 months (2160h), 6 months (4320h), or 1 year (8760h).'
     );
@@ -2051,7 +2398,6 @@ export function createTrialPinRecord(params: {
       ? Math.floor(params.unusedExpiryHours)
       : DEFAULT_UNUSED_EXPIRY_HOURS;
 
-  const accountOrigin: AccountOrigin = params.accountOrigin ?? 'STAFF_ISSUED';
   const issuedByRole: AccountIssuerRole =
     params.issuedByRole ?? (accountOrigin === 'SELF_SERVICE' ? 'SELF_SERVICE' : 'SUPER_ADMIN');
   const issuedByActor = sanitizeAuditActor(
@@ -2137,7 +2483,7 @@ export function createTrialPinRecord(params: {
 }
 
 export function signTrialSessionToken(record: TrialPinRecord, nowMs = Date.now()): string {
-  const expiresAtMs = record.expiresAtMs ?? nowMs + record.durationHours * 3_600_000;
+  const expiresAtMs = record.expiresAtMs ?? nowMs + Math.round(record.durationHours * 3_600_000);
   return signHmacToken('vecl_trial_v1', {
     kind: 'trial_v1',
     trialId: record.trialId,
@@ -2292,7 +2638,7 @@ export async function redeemTrialPin(params: {
     let newlyActivated = false;
     if (record.activatedAtMs === null) {
       record.activatedAtMs = nowMs;
-      record.expiresAtMs = nowMs + record.durationHours * 3_600_000;
+      record.expiresAtMs = nowMs + Math.round(record.durationHours * 3_600_000);
       newlyActivated = true;
     }
 
@@ -2400,14 +2746,16 @@ export async function redeemTrialPin(params: {
 /**
  * Self-service trial account registration for technicians on the landing page.
  * Strictly enforced policy rules:
- * 1) Strictly 4-hour duration only (longer durations require Super Admin, Admin, or Professor).
- * 2) One device, one free trial only — permanently marks the device so it cannot register another trial.
+ * 1) Strictly 30-minute (0.5h) duration only (longer durations require Super Admin, Admin, or Professor).
+ * 2) One device, one free trial only — permanently marks both workstation ID and browser/hardware
+ *    fingerprint (synced to Firestore) so the same device cannot create another free trial.
  * 3) Locked to its registered device (no cross-device switching).
  */
 export async function registerSelfServiceTrialPin(params: {
   technicianName: string;
   bayLabel?: string;
   deviceId: string;
+  deviceFingerprint?: string | null;
   nowMs?: number;
 }): Promise<{
   plainPin: string;
@@ -2428,74 +2776,93 @@ export async function registerSelfServiceTrialPin(params: {
     throw new Error('DEVICE_ID_REQUIRED');
   }
 
-  // Enforce One Device, One Free Trial Only
-  const eligibility = getDeviceTrialEligibility(deviceId);
-  if (eligibility.hasUsedFreeTrial) {
+  const devHash = hashDeviceIdentifier(deviceId);
+  const fpHash = normalizeRawDeviceFingerprint(params.deviceFingerprint);
+  const lockKeys = [`reg:dev:${devHash}`, ...(fpHash ? [`reg:fp:${fpHash}`] : [])];
+  if (lockKeys.some((k) => trialRedemptionLocks.has(k))) {
+    throw new Error('REDEMPTION_IN_PROGRESS');
+  }
+  for (const k of lockKeys) trialRedemptionLocks.add(k);
+
+  try {
+    // Enforce One Device, One Free Trial Only (workstation ID + browser fingerprint + Firestore lock)
+    const eligibility = await getDeviceTrialEligibilityWithCloudSync(
+      deviceId,
+      params.deviceFingerprint
+    );
+    if (eligibility.hasUsedFreeTrial) {
+      appendSystemAuditEvent({
+        eventType: 'DEVICE_TRIAL_BLOCKED',
+        trialId: eligibility.trialId || 'device_trial_guard',
+        maskedPin: '••••-FREE',
+        durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS,
+        timestampMs: nowMs,
+        actor: `Self-Service (${cleanTechName})`,
+        deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
+        deviceId,
+        detail: `Blocked duplicate 30m free trial registration on already-marked device ${eligibility.maskedDeviceId || 'dev_••••'}${eligibility.matchedBy === 'FINGERPRINT' || eligibility.matchedBy === 'FIRESTORE_LOCK' ? ` (${eligibility.matchedBy.toLowerCase()})` : ''}`,
+      });
+      persistTrialStoreToDisk(nowMs);
+      throw new Error('DEVICE_TRIAL_ALREADY_USED');
+    }
+
+    // Create single-device 30-minute (0.5h) self-service trial PIN record
+    const created = createTrialPinRecord({
+      durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS,
+      notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
+      actor: `Self-Service (${cleanTechName})`,
+      accountOrigin: 'SELF_SERVICE',
+      issuedByRole: 'SELF_SERVICE',
+      issuedByActor: `Self-Service (${cleanTechName})`,
+      allowDeviceSwitch: false,
+      nowMs,
+    });
+
+    // Immediately redeem and bind this workstation
+    const activated = await redeemTrialPin({
+      rawPin: created.plainPin,
+      deviceId,
+      deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
+      nowMs,
+    });
+
+    // Permanently mark this device + browser fingerprint as having claimed its one-time 30m free trial
+    const maskedDevId = maskDeviceIdentifier(deviceId) || 'dev_••••';
+    const claimedRecord: ClaimedFreeTrialDeviceRecord = {
+      deviceIdHash: devHash,
+      deviceFingerprintHash: fpHash,
+      maskedDeviceId: maskedDevId,
+      deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
+      technicianName: cleanTechName,
+      trialId: activated.record.trialId,
+      claimedAtMs: nowMs,
+      durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS,
+    };
+    registerClaimedFreeTrialDevice(claimedRecord);
     appendSystemAuditEvent({
-      eventType: 'DEVICE_TRIAL_BLOCKED',
-      trialId: eligibility.trialId || 'device_trial_guard',
-      maskedPin: '••••-FREE',
+      eventType: 'DEVICE_TRIAL_MARKED',
+      trialId: activated.record.trialId,
+      maskedPin: activated.record.maskedPin,
+      durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS,
       timestampMs: nowMs,
       actor: `Self-Service (${cleanTechName})`,
       deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
       deviceId,
-      detail: `Blocked duplicate 4h free trial registration on already-marked device ${eligibility.maskedDeviceId || 'dev_••••'}`,
+      detail: `Marked device ${maskedDevId} as having consumed its one-time 30m free trial`,
     });
     persistTrialStoreToDisk(nowMs);
-    throw new Error('DEVICE_TRIAL_ALREADY_USED');
+    await resolveFirestoreDeviceLockAdapter().saveLock(claimedRecord);
+
+    return {
+      plainPin: created.plainPin,
+      formattedPin: created.formattedPin,
+      record: activated.record,
+      trialToken: activated.trialToken,
+      serverNowMs: activated.serverNowMs,
+    };
+  } finally {
+    for (const k of lockKeys) trialRedemptionLocks.delete(k);
   }
-
-  // Create single-device 4-hour self-service trial PIN record
-  const created = createTrialPinRecord({
-    durationHours: 4,
-    notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
-    actor: `Self-Service (${cleanTechName})`,
-    accountOrigin: 'SELF_SERVICE',
-    issuedByRole: 'SELF_SERVICE',
-    issuedByActor: `Self-Service (${cleanTechName})`,
-    allowDeviceSwitch: false,
-    nowMs,
-  });
-
-  // Immediately redeem and bind this workstation
-  const activated = await redeemTrialPin({
-    rawPin: created.plainPin,
-    deviceId,
-    deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
-    nowMs,
-  });
-
-  // Permanently mark this device as having claimed its one-time 4-hour free trial
-  const devHash = hashDeviceIdentifier(deviceId);
-  const maskedDevId = maskDeviceIdentifier(deviceId) || 'dev_••••';
-  claimedFreeTrialDevicesByHash.set(devHash, {
-    deviceIdHash: devHash,
-    maskedDeviceId: maskedDevId,
-    deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
-    technicianName: cleanTechName,
-    trialId: activated.record.trialId,
-    claimedAtMs: nowMs,
-  });
-  appendSystemAuditEvent({
-    eventType: 'DEVICE_TRIAL_MARKED',
-    trialId: activated.record.trialId,
-    maskedPin: activated.record.maskedPin,
-    durationHours: 4,
-    timestampMs: nowMs,
-    actor: `Self-Service (${cleanTechName})`,
-    deviceLabel: `${cleanTechName} · ${cleanBayLabel}`,
-    deviceId,
-    detail: `Marked device ${maskedDevId} as having consumed its one-time 4h free trial`,
-  });
-  persistTrialStoreToDisk(nowMs);
-
-  return {
-    plainPin: created.plainPin,
-    formattedPin: created.formattedPin,
-    record: activated.record,
-    trialToken: activated.trialToken,
-    serverNowMs: activated.serverNowMs,
-  };
 }
 
 export function verifyTrialBearerToken(
@@ -3056,6 +3423,17 @@ function parseRfc4180CsvRows(rawCsv: string): string[][] {
 function parseDurationHoursFromCsv(raw: string): TrialDurationHours | null {
   const clean = stripCsvFormulaGuard(raw).toLowerCase();
   if (!clean) return null;
+  if (
+    clean === '0.5' ||
+    clean === '0.5h' ||
+    clean === '30m' ||
+    clean === '30min' ||
+    clean === '30 mins' ||
+    clean === '30 minute' ||
+    clean === '30 minutes'
+  ) {
+    return 0.5;
+  }
   if (clean === '3' || clean === '3h' || clean === '3 hours' || clean === '3 hour') return 3;
   if (clean === '4' || clean === '4h' || clean === '4 hours' || clean === '4 hour') return 4;
   if (clean === '5' || clean === '5h' || clean === '5 hours' || clean === '5 hour') return 5;
@@ -3064,8 +3442,8 @@ function parseDurationHoursFromCsv(raw: string): TrialDurationHours | null {
   if (clean === '2160' || clean === '3m' || clean === '3 months' || clean === '3 month') return 2160;
   if (clean === '4320' || clean === '6m' || clean === '6 months' || clean === '6 month') return 4320;
   if (clean === '8760' || clean === '1y' || clean === '1 year' || clean === '12 months') return 8760;
-  const numeric = Number(clean.replace(/[^\d]/g, ''));
-  if (Number.isInteger(numeric) && VALID_TRIAL_DURATIONS.has(numeric)) {
+  const numeric = Number(clean.replace(/[^\d.]/g, ''));
+  if (VALID_TRIAL_DURATIONS.has(numeric)) {
     return numeric as TrialDurationHours;
   }
   return null;
@@ -3587,7 +3965,7 @@ export function hydrateRegistryFromVaultToken(
     if (Array.isArray(parsed.claimedFreeTrialDevices)) {
       for (const dev of parsed.claimedFreeTrialDevices) {
         if (dev && typeof dev.deviceIdHash === 'string' && !claimedFreeTrialDevicesByHash.has(dev.deviceIdHash)) {
-          claimedFreeTrialDevicesByHash.set(dev.deviceIdHash, { ...dev });
+          registerClaimedFreeTrialDevice({ ...dev });
           hydratedAuxiliary = true;
         }
       }

@@ -88,6 +88,148 @@ export function getOrCreateWorkstationDeviceId(): string {
   }
 }
 
+let inMemoryWorkstationFingerprint: string | null = null;
+let inMemoryFingerprintPromise: Promise<string> | null = null;
+
+function collectCanvasFingerprintSnippet(): string {
+  if (typeof document === 'undefined') return 'no_dom';
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 220;
+    canvas.height = 48;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return 'no_2d';
+    ctx.textBaseline = 'top';
+    ctx.font = '14px sans-serif';
+    ctx.fillStyle = '#10243d';
+    ctx.fillRect(0, 0, 220, 48);
+    ctx.fillStyle = '#19c8f5';
+    ctx.fillText('RMATI-VECL-ECU-FP', 4, 6);
+    ctx.strokeStyle = '#ffb020';
+    ctx.beginPath();
+    ctx.arc(180, 24, 14, 0, Math.PI * 1.5);
+    ctx.stroke();
+    return canvas.toDataURL().slice(-64);
+  } catch {
+    return 'canvas_err';
+  }
+}
+
+function collectWebGlRendererSnippet(): string {
+  if (typeof document === 'undefined') return 'no_dom';
+  try {
+    const canvas = document.createElement('canvas');
+    const gl =
+      (canvas.getContext('webgl') as WebGLRenderingContext | null) ||
+      (canvas.getContext('experimental-webgl') as WebGLRenderingContext | null);
+    if (!gl) return 'no_webgl';
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) {
+      const vendor = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || '');
+      const renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+      return `${vendor}|${renderer}`;
+    }
+    return `${String(gl.getParameter(gl.VENDOR) || '')}|${String(gl.getParameter(gl.RENDERER) || '')}`;
+  } catch {
+    return 'webgl_err';
+  }
+}
+
+function collectAudioHardwareSnippet(): string {
+  if (typeof window === 'undefined') return 'no_dom';
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return 'no_audio';
+    const ctx = new AudioCtx();
+    const info = `${ctx.sampleRate}|${ctx.destination?.maxChannelCount ?? 0}`;
+    void ctx.close().catch(() => {});
+    return info;
+  } catch {
+    return 'audio_err';
+  }
+}
+
+function deterministicHexFallback64(input: string): string {
+  // Deterministic 256-bit (64 hex chars) pure-JS digest fallback when crypto.subtle is unavailable
+  const seeds = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1, 0xd3a2646c, 0xfd7046c5];
+  const state = [...seeds];
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    for (let s = 0; s < state.length; s++) {
+      state[s] = Math.imul(state[s] ^ (code + i + s * 31), 0x01000193) >>> 0;
+    }
+  }
+  return state.map((v) => v.toString(16).padStart(8, '0')).join('');
+}
+
+async function computeWorkstationFingerprintInternal(): Promise<string> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return '';
+  }
+  const tz = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      return '';
+    }
+  })();
+  const navAny = navigator as Navigator & { deviceMemory?: number };
+  const screenInfo =
+    typeof window.screen !== 'undefined'
+      ? `${window.screen.width}x${window.screen.height}x${window.screen.colorDepth}@${window.devicePixelRatio || 1}`
+      : 'no_screen';
+  const signals = [
+    navigator.platform || '',
+    String(navigator.hardwareConcurrency || ''),
+    String(navAny.deviceMemory || ''),
+    String(navigator.maxTouchPoints || 0),
+    screenInfo,
+    tz,
+    Array.isArray(navigator.languages) ? navigator.languages.join(',') : navigator.language || '',
+    collectWebGlRendererSnippet(),
+    collectCanvasFingerprintSnippet(),
+    collectAudioHardwareSnippet(),
+  ].join('||');
+
+  try {
+    if (globalThis.crypto?.subtle && typeof TextEncoder !== 'undefined') {
+      const encoded = new TextEncoder().encode(`vecl:client-fp:v1:${signals}`);
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+      const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      return `vecl_fp_v1_${hex}`;
+    }
+  } catch {
+    // Fall through to deterministic digest fallback
+  }
+  return `vecl_fp_v1_${deterministicHexFallback64(`vecl:client-fp:v1:${signals}`)}`;
+}
+
+/**
+ * Computes and caches a deterministic non-PII workstation hardware/browser fingerprint
+ * that persists across localStorage resets and Incognito/private windows on the same device.
+ */
+export async function getOrCreateWorkstationFingerprint(): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  if (inMemoryWorkstationFingerprint) {
+    return inMemoryWorkstationFingerprint;
+  }
+  if (!inMemoryFingerprintPromise) {
+    inMemoryFingerprintPromise = computeWorkstationFingerprintInternal()
+      .then((fp) => {
+        if (fp) {
+          inMemoryWorkstationFingerprint = fp;
+        }
+        return fp;
+      })
+      .finally(() => {
+        inMemoryFingerprintPromise = null;
+      });
+  }
+  return inMemoryFingerprintPromise;
+}
+
 export function getDefaultWorkstationLabel(): string {
   if (typeof navigator === 'undefined') return 'Virtual ECU Bench Workstation';
   const platform = navigator.platform || 'Workstation';

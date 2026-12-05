@@ -25,6 +25,7 @@ import {
   getAdminSessionProfile,
   loginAdminWithGoogleClient,
   PublicTrialDeviceUsage,
+  readDurableFreeTrialHint,
   readLocalFreeTrialHint,
   redeemTrialPinClient,
   registerSelfServiceTrialClient,
@@ -283,7 +284,11 @@ export const TrialAccessProvider: React.FC<{ children: React.ReactNode }> = ({ c
         setReplacedByDeviceLabel(null);
       }
     } catch {
-      // Non-fatal offline tolerance: keep existing client state unless expired
+      // Non-fatal offline tolerance: restore durable IndexedDB claim hint if localStorage was cleared
+      const durableHint = await readDurableFreeTrialHint();
+      if (durableHint) {
+        setDeviceTrialEligibility((prev) => prev ?? durableHint);
+      }
     } finally {
       setAccessReady(true);
     }

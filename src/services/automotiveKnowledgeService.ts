@@ -30,6 +30,10 @@ import {
 } from './archiveOrgToyotaKnowledgeService';
 import { buildOscilloscopeWaveformRepairReferences } from './oscilloscopeWaveformKnowledgeService';
 import { buildEcuPcbComponentRepairReferences } from './ecuPcbComponentKnowledgeService';
+import {
+  buildPhOemBracketRepairReferences,
+  buildPhOemBracketVehicleModels,
+} from './phOemBracketKnowledgeService';
 
 const STORAGE_KEY = 'autolab_automotive_knowledge_index_v1';
 
@@ -101,6 +105,8 @@ function buildEnrichedDefaultCatalog(): AutomotiveKnowledgeCatalog {
   const archiveOrgRefs = buildArchiveOrgToyotaRepairReferences();
   const oscWaveformRefs = buildOscilloscopeWaveformRepairReferences();
   const pcbComponentRefs = buildEcuPcbComponentRepairReferences();
+  const phBracketVehicles = buildPhOemBracketVehicleModels();
+  const phBracketRefs = buildPhOemBracketRepairReferences();
 
   const deduplicated = deduplicateCatalog({
     ...INITIAL_AUTOMOTIVE_CATALOG,
@@ -113,6 +119,7 @@ function buildEnrichedDefaultCatalog(): AutomotiveKnowledgeCatalog {
       ...INITIAL_AUTOMOTIVE_CATALOG.vehicles,
       ...(compiled.vehicleModelRecords || []),
       ...archiveOrgVehicles,
+      ...phBracketVehicles,
     ],
     repairReferences: [
       ...INITIAL_AUTOMOTIVE_CATALOG.repairReferences,
@@ -120,6 +127,7 @@ function buildEnrichedDefaultCatalog(): AutomotiveKnowledgeCatalog {
       ...oscWaveformRefs,
       ...pcbComponentRefs,
       ...archiveOrgRefs,
+      ...phBracketRefs,
     ],
   });
 

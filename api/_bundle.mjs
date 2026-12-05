@@ -1982,20 +1982,94 @@ function resolveConfiguredMasterAdminPin(env = process.env) {
 
 // src/server/services/firebaseAuthMiddleware.ts
 import crypto3 from "node:crypto";
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 
 // src/server/services/trialPinService.ts
 import crypto2 from "node:crypto";
-import fs from "node:fs";
+import fs2 from "node:fs";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 import zlib from "node:zlib";
+
+// src/lib/firebase-admin.ts
+import fs from "node:fs";
+import path from "node:path";
+var cachedAdminAuth = null;
+var cachedAdminFirestore = null;
+var firestoreInitAttempted = false;
+function resolveServerFirestoreDatabaseId() {
+  const fromEnv = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || "").trim();
+  if (fromEnv && fromEnv !== "(default)") {
+    return fromEnv;
+  }
+  try {
+    const appletCfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(appletCfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(appletCfgPath, "utf8"));
+      const id = (cfg?.firestoreDatabaseId || "").trim();
+      if (id && id !== "(default)") return id;
+    }
+  } catch {
+  }
+  try {
+    const firebaseJsonPath = path.resolve(process.cwd(), "firebase.json");
+    if (fs.existsSync(firebaseJsonPath)) {
+      const cfg = JSON.parse(fs.readFileSync(firebaseJsonPath, "utf8"));
+      const id = (cfg?.firestore?.database || "").trim();
+      if (id && id !== "(default)") return id;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function hasFirebaseAdminRuntimeHints() {
+  return Boolean(
+    resolveFirebaseProjectId() || process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT || process.env.FIREBASE_CONFIG || process.env.FIRESTORE_EMULATOR_HOST || process.env.GOOGLE_APPLICATION_CREDENTIALS
+  );
+}
+async function getAdminAuth() {
+  if (cachedAdminAuth) return cachedAdminAuth;
+  const [{ getApp, getApps, initializeApp }, { getAuth }] = await Promise.all([
+    import("firebase-admin/app"),
+    import("firebase-admin/auth")
+  ]);
+  const resolvedProjectId = resolveFirebaseProjectId() || process.env.GOOGLE_CLOUD_PROJECT || void 0;
+  const adminApp = getApps().length ? getApp() : initializeApp(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
+  cachedAdminAuth = getAuth(adminApp);
+  return cachedAdminAuth;
+}
+async function getAdminFirestore() {
+  if (cachedAdminFirestore) return cachedAdminFirestore;
+  if (firestoreInitAttempted || !hasFirebaseAdminRuntimeHints()) {
+    return null;
+  }
+  firestoreInitAttempted = true;
+  try {
+    const [{ getApp, getApps, initializeApp }, { getFirestore }] = await Promise.all([
+      import("firebase-admin/app"),
+      import("firebase-admin/firestore")
+    ]);
+    const resolvedProjectId = resolveFirebaseProjectId() || process.env.GOOGLE_CLOUD_PROJECT || void 0;
+    if (!resolvedProjectId && !process.env.FIRESTORE_EMULATOR_HOST) {
+      return null;
+    }
+    const adminApp = getApps().length ? getApp() : initializeApp(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
+    const databaseId = resolveServerFirestoreDatabaseId();
+    cachedAdminFirestore = databaseId ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
+    return cachedAdminFirestore;
+  } catch {
+    return null;
+  }
+}
 
 // src/server/services/trialPinCrypto.ts
 import crypto from "node:crypto";
 function hashDeviceIdentifier(deviceId) {
   return crypto.createHash("sha256").update(`vecl:dev:v1:${deviceId.trim()}`).digest("hex");
+}
+function hashDeviceFingerprint(fingerprint) {
+  return crypto.createHash("sha256").update(`vecl:fp:v1:${fingerprint.trim().toLowerCase()}`).digest("hex");
 }
 function maskDeviceIdentifier(deviceId) {
   const clean = (deviceId || "").trim();
@@ -2052,6 +2126,7 @@ function computeStatelessPinHmacTag(prefix4, secret) {
 }
 
 // src/server/services/trialPinService.ts
+var SELF_SERVICE_TRIAL_DURATION_HOURS = 0.5;
 var ORDERED_TRIAL_DURATIONS = [
   3,
   4,
@@ -2062,7 +2137,10 @@ var ORDERED_TRIAL_DURATIONS = [
   4320,
   8760
 ];
-var VALID_TRIAL_DURATIONS = new Set(ORDERED_TRIAL_DURATIONS);
+var VALID_TRIAL_DURATIONS = /* @__PURE__ */ new Set([
+  SELF_SERVICE_TRIAL_DURATION_HOURS,
+  ...ORDERED_TRIAL_DURATIONS
+]);
 var STAFF_ISSUABLE_DURATIONS = /* @__PURE__ */ new Set([3, 4, 5, 6, 720, 2160, 4320, 8760]);
 var DEFAULT_UNUSED_EXPIRY_HOURS = 72;
 var ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1e3;
@@ -2077,6 +2155,7 @@ var LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
 var trialsById = /* @__PURE__ */ new Map();
 var trialIdByLookupHash = /* @__PURE__ */ new Map();
 var claimedFreeTrialDevicesByHash = /* @__PURE__ */ new Map();
+var claimedFingerprintTrialByHash = /* @__PURE__ */ new Map();
 var staffIssuersById = /* @__PURE__ */ new Map();
 var wipedLookupHashesInProcess = /* @__PURE__ */ new Set();
 var revokedTrialIdsInProcess = /* @__PURE__ */ new Set();
@@ -2153,18 +2232,18 @@ function ensureBackfilledRecordHistory(rec) {
 function resolveDurableDataDir() {
   const envDir = (process.env.VECL_DATA_DIR || "").trim();
   if (envDir) {
-    return path.resolve(envDir);
+    return path2.resolve(envDir);
   }
   if (process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)) {
-    return path.join(os.tmpdir(), "autoelectric-lab-pro-data");
+    return path2.join(os.tmpdir(), "autoelectric-lab-pro-data");
   }
-  const localDir = path.resolve(process.cwd(), ".data");
+  const localDir = path2.resolve(process.cwd(), ".data");
   try {
-    fs.mkdirSync(localDir, { recursive: true });
-    fs.accessSync(localDir, fs.constants.W_OK);
+    fs2.mkdirSync(localDir, { recursive: true });
+    fs2.accessSync(localDir, fs2.constants.W_OK);
     return localDir;
   } catch {
-    return path.join(os.tmpdir(), "autoelectric-lab-pro-data");
+    return path2.join(os.tmpdir(), "autoelectric-lab-pro-data");
   }
 }
 function resolveTrialStoreFilePath() {
@@ -2172,16 +2251,16 @@ function resolveTrialStoreFilePath() {
     return customTrialStoreFilePath;
   }
   if (process.env.VECL_TRIAL_STORE_PATH && process.env.VECL_TRIAL_STORE_PATH.trim()) {
-    return path.resolve(process.env.VECL_TRIAL_STORE_PATH.trim());
+    return path2.resolve(process.env.VECL_TRIAL_STORE_PATH.trim());
   }
   if (process.env.VECL_LICENSE_STORE_PATH && process.env.VECL_LICENSE_STORE_PATH.trim()) {
-    return path.join(path.dirname(path.resolve(process.env.VECL_LICENSE_STORE_PATH.trim())), "vecl-trials.store.json");
+    return path2.join(path2.dirname(path2.resolve(process.env.VECL_LICENSE_STORE_PATH.trim())), "vecl-trials.store.json");
   }
-  return path.join(resolveDurableDataDir(), "vecl-trials.store.json");
+  return path2.join(resolveDurableDataDir(), "vecl-trials.store.json");
 }
 function resolveHmacKeyFilePath() {
-  const storeDir = path.dirname(resolveTrialStoreFilePath());
-  return path.join(storeDir, "vecl-license-hmac.key");
+  const storeDir = path2.dirname(resolveTrialStoreFilePath());
+  return path2.join(storeDir, "vecl-license-hmac.key");
 }
 function getHmacSecret() {
   const envSecret = (process.env.VECL_LICENSE_HMAC_SECRET || "").trim();
@@ -2222,18 +2301,18 @@ function getHmacSecret() {
   }
   try {
     const keyPath = resolveHmacKeyFilePath();
-    if (fs.existsSync(keyPath)) {
-      const existing = fs.readFileSync(keyPath, "utf8").trim();
+    if (fs2.existsSync(keyPath)) {
+      const existing = fs2.readFileSync(keyPath, "utf8").trim();
       if (existing.length >= 64) {
         cachedHmacSecret = existing;
         return existing;
       }
     }
-    fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+    fs2.mkdirSync(path2.dirname(keyPath), { recursive: true });
     const generated = crypto2.randomBytes(32).toString("hex");
     const tmpKeyPath = `${keyPath}.${process.pid}.${crypto2.randomBytes(6).toString("hex")}.tmp`;
-    fs.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
-    fs.renameSync(tmpKeyPath, keyPath);
+    fs2.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
+    fs2.renameSync(tmpKeyPath, keyPath);
     cachedHmacSecret = generated;
     return generated;
   } catch {
@@ -2254,7 +2333,7 @@ function persistTrialStoreToDisk(nowMs = Date.now()) {
   try {
     pruneExpiredRevokedAdminTokens(nowMs);
     const filePath = resolveTrialStoreFilePath();
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs2.mkdirSync(path2.dirname(filePath), { recursive: true });
     const payload = {
       schemaVersion: 3,
       updatedAtMs: nowMs,
@@ -2270,11 +2349,11 @@ function persistTrialStoreToDisk(nowMs = Date.now()) {
       adminSessionMinIssuedAtMs
     };
     const tmpPath = `${filePath}.${process.pid}.${nowMs}.${crypto2.randomBytes(6).toString("hex")}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
+    fs2.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
     });
-    fs.renameSync(tmpPath, filePath);
+    fs2.renameSync(tmpPath, filePath);
   } catch (err) {
     console.warn("[TrialPinService] Durable store write warning:", err);
   }
@@ -2284,17 +2363,18 @@ function reloadTrialStoreFromDisk() {
   trialsById.clear();
   trialIdByLookupHash.clear();
   claimedFreeTrialDevicesByHash.clear();
+  claimedFingerprintTrialByHash.clear();
   staffIssuersById.clear();
   auditEvents.length = 0;
   revokedAdminTokenExpiries.clear();
   adminSessionMinIssuedAtMs = 0;
   storedAdminCredential = null;
   isTrialStoreLoaded = true;
-  if (!fs.existsSync(filePath)) {
+  if (!fs2.existsSync(filePath)) {
     return { loadedTrials: 0, storeFilePath: filePath };
   }
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const raw = fs2.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed.trials)) {
       for (const rec of parsed.trials) {
@@ -2310,14 +2390,20 @@ function reloadTrialStoreFromDisk() {
     if (Array.isArray(parsed.claimedFreeTrialDevices)) {
       for (const entry of parsed.claimedFreeTrialDevices) {
         if (entry && typeof entry.deviceIdHash === "string" && entry.deviceIdHash.length >= 16) {
+          const cleanFpHash = typeof entry.deviceFingerprintHash === "string" && entry.deviceFingerprintHash.length >= 16 ? entry.deviceFingerprintHash : null;
           claimedFreeTrialDevicesByHash.set(entry.deviceIdHash, {
             deviceIdHash: entry.deviceIdHash,
+            deviceFingerprintHash: cleanFpHash,
             maskedDeviceId: typeof entry.maskedDeviceId === "string" ? entry.maskedDeviceId : "dev_\u2022\u2022\u2022\u2022",
             deviceLabel: typeof entry.deviceLabel === "string" ? entry.deviceLabel : "Workstation",
             technicianName: typeof entry.technicianName === "string" ? entry.technicianName : "Technician",
             trialId: typeof entry.trialId === "string" ? entry.trialId : "trial_legacy",
-            claimedAtMs: typeof entry.claimedAtMs === "number" ? entry.claimedAtMs : Date.now()
+            claimedAtMs: typeof entry.claimedAtMs === "number" ? entry.claimedAtMs : Date.now(),
+            durationHours: typeof entry.durationHours === "number" && VALID_TRIAL_DURATIONS.has(entry.durationHours) ? entry.durationHours : void 0
           });
+          if (cleanFpHash) {
+            claimedFingerprintTrialByHash.set(cleanFpHash, entry.deviceIdHash);
+          }
         }
       }
     }
@@ -2458,6 +2544,7 @@ function assertEnvAdminPinStrength(envPin) {
   }
 }
 function generatePlainTrialPin(durationHours = 4) {
+  const isSelfServiceHalfHour = durationHours === SELF_SERVICE_TRIAL_DURATION_HOURS;
   const durIdx = Math.max(0, ORDERED_TRIAL_DURATIONS.indexOf(durationHours));
   let secret = null;
   try {
@@ -2469,7 +2556,7 @@ function generatePlainTrialPin(durationHours = 4) {
     if (secret) {
       const seed3Num = crypto2.randomInt(100, 1e3);
       const seed3 = String(seed3Num).padStart(3, "0");
-      const d4 = String((durIdx + seed3Num) % 8);
+      const d4 = isSelfServiceHalfHour ? String(8 + seed3Num % 2) : String((durIdx + seed3Num) % 8);
       const prefix4 = `${seed3}${d4}`;
       const tag4 = computeStatelessPinHmacTag(prefix4, secret);
       const digits = `${prefix4}${tag4}`;
@@ -2494,7 +2581,7 @@ function verifyStatelessTrialPin(normalizedPin) {
   const tag4 = normalizedPin.slice(4, 8);
   const seed3Num = Number(prefix4.slice(0, 3));
   const d4Num = Number(prefix4[3]);
-  if (!Number.isInteger(seed3Num) || seed3Num < 100 || !Number.isInteger(d4Num) || d4Num < 0 || d4Num > 7) {
+  if (!Number.isInteger(seed3Num) || seed3Num < 100 || !Number.isInteger(d4Num) || d4Num < 0 || d4Num > 9) {
     return { valid: false };
   }
   let secret;
@@ -2506,6 +2593,12 @@ function verifyStatelessTrialPin(normalizedPin) {
   const expectedTag4 = computeStatelessPinHmacTag(prefix4, secret);
   if (!constantTimeUtf8DigestEquals(tag4, expectedTag4)) {
     return { valid: false };
+  }
+  if (d4Num === 8 || d4Num === 9) {
+    if (d4Num !== 8 + seed3Num % 2) {
+      return { valid: false };
+    }
+    return { valid: true, durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS };
   }
   const durIdx = (d4Num - seed3Num % 8 + 8) % 8;
   const durationHours = ORDERED_TRIAL_DURATIONS[durIdx] ?? 4;
@@ -3341,47 +3434,220 @@ function issueStaffSessionForVerifiedFirebaseUser(user, nowMs = Date.now()) {
   }
   return null;
 }
-function getDeviceTrialEligibility(deviceId) {
+var FIRESTORE_DEVICE_LOCKS_COLLECTION = "trialDeviceLocks";
+var FIRESTORE_SYNC_TIMEOUT_MS = 1500;
+var customFirestoreDeviceLockAdapter = null;
+function normalizeRawDeviceFingerprint(rawFingerprint) {
+  const clean = (rawFingerprint || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  if (clean.length < 16) return null;
+  return hashDeviceFingerprint(clean);
+}
+function registerClaimedFreeTrialDevice(entry) {
+  const cleanFpHash = typeof entry.deviceFingerprintHash === "string" && entry.deviceFingerprintHash.length >= 16 ? entry.deviceFingerprintHash : null;
+  const normalized = {
+    ...entry,
+    deviceFingerprintHash: cleanFpHash
+  };
+  claimedFreeTrialDevicesByHash.set(normalized.deviceIdHash, normalized);
+  if (cleanFpHash) {
+    claimedFingerprintTrialByHash.set(cleanFpHash, normalized.deviceIdHash);
+  }
+}
+async function withTimeout(promise, timeoutMs, fallback) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallback), timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+function getDefaultFirestoreDeviceLockAdapter() {
+  return {
+    async findLock(docKeys) {
+      if (docKeys.length === 0) return null;
+      try {
+        const db2 = await getAdminFirestore();
+        if (!db2) return null;
+        return await withTimeout(
+          (async () => {
+            for (const docKey of docKeys) {
+              const snap = await db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(docKey).get();
+              if (snap.exists) {
+                const data = snap.data();
+                if (data && typeof data.deviceIdHash === "string" && data.deviceIdHash.length >= 16) {
+                  return {
+                    deviceIdHash: data.deviceIdHash,
+                    deviceFingerprintHash: typeof data.deviceFingerprintHash === "string" ? data.deviceFingerprintHash : null,
+                    maskedDeviceId: typeof data.maskedDeviceId === "string" ? data.maskedDeviceId : "dev_\u2022\u2022\u2022\u2022",
+                    deviceLabel: typeof data.deviceLabel === "string" ? data.deviceLabel : "Workstation",
+                    technicianName: typeof data.technicianName === "string" ? data.technicianName : "Technician",
+                    trialId: typeof data.trialId === "string" ? data.trialId : "trial_cloud_lock",
+                    claimedAtMs: typeof data.claimedAtMs === "number" ? data.claimedAtMs : Date.now(),
+                    durationHours: typeof data.durationHours === "number" && VALID_TRIAL_DURATIONS.has(data.durationHours) ? data.durationHours : void 0
+                  };
+                }
+              }
+            }
+            return null;
+          })(),
+          FIRESTORE_SYNC_TIMEOUT_MS,
+          null
+        );
+      } catch {
+        return null;
+      }
+    },
+    async saveLock(record) {
+      try {
+        const db2 = await getAdminFirestore();
+        if (!db2) return;
+        const docData = {
+          deviceIdHash: record.deviceIdHash,
+          deviceFingerprintHash: record.deviceFingerprintHash ?? null,
+          maskedDeviceId: record.maskedDeviceId,
+          deviceLabel: record.deviceLabel,
+          technicianName: record.technicianName,
+          trialId: record.trialId,
+          claimedAtMs: record.claimedAtMs,
+          durationHours: record.durationHours ?? SELF_SERVICE_TRIAL_DURATION_HOURS
+        };
+        const writes = [
+          db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(`dev_${record.deviceIdHash}`).set(docData, { merge: true })
+        ];
+        if (record.deviceFingerprintHash) {
+          writes.push(
+            db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(`fp_${record.deviceFingerprintHash}`).set(docData, { merge: true })
+          );
+        }
+        await withTimeout(Promise.all(writes).then(() => void 0), FIRESTORE_SYNC_TIMEOUT_MS, void 0);
+      } catch {
+      }
+    },
+    async deleteLock(docKeys) {
+      if (docKeys.length === 0) return;
+      try {
+        const db2 = await getAdminFirestore();
+        if (!db2) return;
+        await withTimeout(
+          Promise.all(
+            docKeys.map((k) => db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(k).delete())
+          ).then(() => void 0),
+          FIRESTORE_SYNC_TIMEOUT_MS,
+          void 0
+        );
+      } catch {
+      }
+    }
+  };
+}
+function resolveFirestoreDeviceLockAdapter() {
+  return customFirestoreDeviceLockAdapter ?? getDefaultFirestoreDeviceLockAdapter();
+}
+function getDeviceTrialEligibility(deviceId, deviceFingerprint) {
   ensureTrialStoreLoaded();
   const cleanDeviceId = (deviceId || "").trim();
-  if (!cleanDeviceId || cleanDeviceId.length < 6) {
-    return {
-      hasUsedFreeTrial: false,
-      claimedAtMs: null,
-      maskedDeviceId: null,
-      trialId: null
-    };
-  }
-  const devHash = hashDeviceIdentifier(cleanDeviceId);
-  const direct = claimedFreeTrialDevicesByHash.get(devHash);
-  if (direct) {
-    return {
-      hasUsedFreeTrial: true,
-      claimedAtMs: direct.claimedAtMs,
-      maskedDeviceId: direct.maskedDeviceId,
-      trialId: direct.trialId
-    };
-  }
-  for (const raw of trialsById.values()) {
-    const rec = ensureBackfilledRecordHistory(raw);
-    if (rec.accountOrigin !== "SELF_SERVICE") continue;
-    if (rec.freeTrialMarkResetAtMs) continue;
-    const matchHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === devHash);
-    if (rec.boundDeviceId === cleanDeviceId || matchHistory) {
+  const fpHash = normalizeRawDeviceFingerprint(deviceFingerprint);
+  const hasValidDeviceId = cleanDeviceId.length >= 6;
+  const devHash = hasValidDeviceId ? hashDeviceIdentifier(cleanDeviceId) : null;
+  if (devHash) {
+    const direct = claimedFreeTrialDevicesByHash.get(devHash);
+    if (direct) {
+      if (fpHash && !direct.deviceFingerprintHash) {
+        direct.deviceFingerprintHash = fpHash;
+        claimedFingerprintTrialByHash.set(fpHash, direct.deviceIdHash);
+        persistTrialStoreToDisk();
+      }
       return {
         hasUsedFreeTrial: true,
-        claimedAtMs: rec.activatedAtMs ?? rec.createdAtMs,
-        maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
-        trialId: rec.trialId
+        claimedAtMs: direct.claimedAtMs,
+        maskedDeviceId: direct.maskedDeviceId,
+        trialId: direct.trialId,
+        matchedBy: "DEVICE_ID"
       };
+    }
+  }
+  if (fpHash) {
+    const linkedDevHash = claimedFingerprintTrialByHash.get(fpHash);
+    const fpRecord = linkedDevHash ? claimedFreeTrialDevicesByHash.get(linkedDevHash) : void 0;
+    if (fpRecord) {
+      return {
+        hasUsedFreeTrial: true,
+        claimedAtMs: fpRecord.claimedAtMs,
+        maskedDeviceId: fpRecord.maskedDeviceId,
+        trialId: fpRecord.trialId,
+        matchedBy: "FINGERPRINT"
+      };
+    }
+    for (const entry of claimedFreeTrialDevicesByHash.values()) {
+      if (entry.deviceFingerprintHash && entry.deviceFingerprintHash === fpHash) {
+        claimedFingerprintTrialByHash.set(fpHash, entry.deviceIdHash);
+        return {
+          hasUsedFreeTrial: true,
+          claimedAtMs: entry.claimedAtMs,
+          maskedDeviceId: entry.maskedDeviceId,
+          trialId: entry.trialId,
+          matchedBy: "FINGERPRINT"
+        };
+      }
+    }
+  }
+  if (devHash) {
+    for (const raw of trialsById.values()) {
+      const rec = ensureBackfilledRecordHistory(raw);
+      if (rec.accountOrigin !== "SELF_SERVICE") continue;
+      if (rec.freeTrialMarkResetAtMs) continue;
+      const matchHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === devHash);
+      if (rec.boundDeviceId === cleanDeviceId || matchHistory) {
+        return {
+          hasUsedFreeTrial: true,
+          claimedAtMs: rec.activatedAtMs ?? rec.createdAtMs,
+          maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
+          trialId: rec.trialId,
+          matchedBy: "LEGACY_RECORD"
+        };
+      }
     }
   }
   return {
     hasUsedFreeTrial: false,
     claimedAtMs: null,
-    maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
-    trialId: null
+    maskedDeviceId: hasValidDeviceId ? maskDeviceIdentifier(cleanDeviceId) : null,
+    trialId: null,
+    matchedBy: null
   };
+}
+async function getDeviceTrialEligibilityWithCloudSync(deviceId, deviceFingerprint) {
+  const local = getDeviceTrialEligibility(deviceId, deviceFingerprint);
+  if (local.hasUsedFreeTrial) {
+    return local;
+  }
+  const cleanDeviceId = (deviceId || "").trim();
+  const devHash = cleanDeviceId.length >= 6 ? hashDeviceIdentifier(cleanDeviceId) : null;
+  const fpHash = normalizeRawDeviceFingerprint(deviceFingerprint);
+  const lookupKeys = [];
+  if (devHash) lookupKeys.push(`dev_${devHash}`);
+  if (fpHash) lookupKeys.push(`fp_${fpHash}`);
+  if (lookupKeys.length === 0) {
+    return local;
+  }
+  const cloudRecord = await resolveFirestoreDeviceLockAdapter().findLock(lookupKeys);
+  if (cloudRecord) {
+    registerClaimedFreeTrialDevice(cloudRecord);
+    persistTrialStoreToDisk();
+    return {
+      hasUsedFreeTrial: true,
+      claimedAtMs: cloudRecord.claimedAtMs,
+      maskedDeviceId: cloudRecord.maskedDeviceId,
+      trialId: cloudRecord.trialId,
+      matchedBy: "FIRESTORE_LOCK"
+    };
+  }
+  return local;
 }
 function listClaimedFreeTrialDevices() {
   ensureTrialStoreLoaded();
@@ -3389,13 +3655,34 @@ function listClaimedFreeTrialDevices() {
     (a, b) => b.claimedAtMs - a.claimedAtMs
   );
 }
-function resetClaimedFreeTrialDevice(deviceIdHash, actor = "Super Admin", nowMs = Date.now()) {
+function collectFirestoreLockKeysToDelete(cleanHash, existing) {
+  const keys = /* @__PURE__ */ new Set([`dev_${cleanHash}`]);
+  if (existing.deviceFingerprintHash) {
+    keys.add(`fp_${existing.deviceFingerprintHash}`);
+  }
+  for (const [keyHash, rec] of claimedFreeTrialDevicesByHash.entries()) {
+    if (rec.trialId === existing.trialId || existing.deviceFingerprintHash && rec.deviceFingerprintHash === existing.deviceFingerprintHash) {
+      keys.add(`dev_${keyHash}`);
+      if (rec.deviceFingerprintHash) keys.add(`fp_${rec.deviceFingerprintHash}`);
+      claimedFreeTrialDevicesByHash.delete(keyHash);
+    }
+  }
+  for (const [fpHash, targetDevHash] of claimedFingerprintTrialByHash.entries()) {
+    if (targetDevHash === cleanHash || fpHash === existing.deviceFingerprintHash) {
+      keys.add(`fp_${fpHash}`);
+      claimedFingerprintTrialByHash.delete(fpHash);
+    }
+  }
+  return Array.from(keys);
+}
+async function resetClaimedFreeTrialDeviceWithCloudSync(deviceIdHash, actor = "Super Admin", nowMs = Date.now()) {
   ensureTrialStoreLoaded();
   const cleanHash = (deviceIdHash || "").trim();
   const existing = claimedFreeTrialDevicesByHash.get(cleanHash) || null;
   if (!existing) {
     return { removed: false, record: null };
   }
+  const deletedCloudKeys = collectFirestoreLockKeysToDelete(cleanHash, existing);
   claimedFreeTrialDevicesByHash.delete(cleanHash);
   for (const raw of trialsById.values()) {
     const rec = ensureBackfilledRecordHistory(raw);
@@ -3417,15 +3704,21 @@ function resetClaimedFreeTrialDevice(deviceIdHash, actor = "Super Admin", nowMs 
     detail: `Super Admin cleared one-trial-per-device mark for ${existing.maskedDeviceId} (${existing.deviceLabel})`
   });
   persistTrialStoreToDisk(nowMs);
+  await resolveFirestoreDeviceLockAdapter().deleteLock(deletedCloudKeys);
   return { removed: true, record: existing };
 }
 function formatDurLabel(h) {
-  return h === 720 ? "30d" : h === 2160 ? "3m" : h === 4320 ? "6m" : h === 8760 ? "1y" : `${h}h`;
+  return h === 0.5 ? "30m" : h === 720 ? "30d" : h === 2160 ? "3m" : h === 4320 ? "6m" : h === 8760 ? "1y" : `${h}h`;
 }
 function createTrialPinRecord(params) {
   ensureTrialStoreLoaded();
   const hours = Number(params.durationHours);
-  if (!Number.isInteger(hours) || !VALID_TRIAL_DURATIONS.has(hours) || !STAFF_ISSUABLE_DURATIONS.has(hours)) {
+  const accountOrigin = params.accountOrigin ?? "STAFF_ISSUED";
+  if (accountOrigin === "SELF_SERVICE") {
+    if (hours !== SELF_SERVICE_TRIAL_DURATION_HOURS) {
+      throw new Error("Self-service pre-trial duration is strictly 30 minutes (0.5 hours).");
+    }
+  } else if (!Number.isInteger(hours) || !STAFF_ISSUABLE_DURATIONS.has(hours)) {
     throw new Error(
       "Trial duration must be 3h, 4h, 5h, 6h, 30 days (720h), 3 months (2160h), 6 months (4320h), or 1 year (8760h)."
     );
@@ -3433,7 +3726,6 @@ function createTrialPinRecord(params) {
   const durationHours = hours;
   const nowMs = params.nowMs ?? Date.now();
   const unusedExpiryHours = typeof params.unusedExpiryHours === "number" && Number.isFinite(params.unusedExpiryHours) && params.unusedExpiryHours >= 1 && params.unusedExpiryHours <= 8760 ? Math.floor(params.unusedExpiryHours) : DEFAULT_UNUSED_EXPIRY_HOURS;
-  const accountOrigin = params.accountOrigin ?? "STAFF_ISSUED";
   const issuedByRole = params.issuedByRole ?? (accountOrigin === "SELF_SERVICE" ? "SELF_SERVICE" : "SUPER_ADMIN");
   const issuedByActor = sanitizeAuditActor(
     params.issuedByActor ?? params.actor,
@@ -3504,7 +3796,7 @@ function createTrialPinRecord(params) {
   };
 }
 function signTrialSessionToken(record, nowMs = Date.now()) {
-  const expiresAtMs = record.expiresAtMs ?? nowMs + record.durationHours * 36e5;
+  const expiresAtMs = record.expiresAtMs ?? nowMs + Math.round(record.durationHours * 36e5);
   return signHmacToken("vecl_trial_v1", {
     kind: "trial_v1",
     trialId: record.trialId,
@@ -3626,7 +3918,7 @@ async function redeemTrialPin(params) {
     let newlyActivated = false;
     if (record.activatedAtMs === null) {
       record.activatedAtMs = nowMs;
-      record.expiresAtMs = nowMs + record.durationHours * 36e5;
+      record.expiresAtMs = nowMs + Math.round(record.durationHours * 36e5);
       newlyActivated = true;
     }
     if (newlyActivated || wasUnboundBeforeRedeem || isDifferentDevice || !record.activeSessionId) {
@@ -3728,66 +4020,84 @@ async function registerSelfServiceTrialPin(params) {
   if (!deviceId || deviceId.length < 6) {
     throw new Error("DEVICE_ID_REQUIRED");
   }
-  const eligibility = getDeviceTrialEligibility(deviceId);
-  if (eligibility.hasUsedFreeTrial) {
+  const devHash = hashDeviceIdentifier(deviceId);
+  const fpHash = normalizeRawDeviceFingerprint(params.deviceFingerprint);
+  const lockKeys = [`reg:dev:${devHash}`, ...fpHash ? [`reg:fp:${fpHash}`] : []];
+  if (lockKeys.some((k) => trialRedemptionLocks.has(k))) {
+    throw new Error("REDEMPTION_IN_PROGRESS");
+  }
+  for (const k of lockKeys) trialRedemptionLocks.add(k);
+  try {
+    const eligibility = await getDeviceTrialEligibilityWithCloudSync(
+      deviceId,
+      params.deviceFingerprint
+    );
+    if (eligibility.hasUsedFreeTrial) {
+      appendSystemAuditEvent({
+        eventType: "DEVICE_TRIAL_BLOCKED",
+        trialId: eligibility.trialId || "device_trial_guard",
+        maskedPin: "\u2022\u2022\u2022\u2022-FREE",
+        durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS,
+        timestampMs: nowMs,
+        actor: `Self-Service (${cleanTechName})`,
+        deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
+        deviceId,
+        detail: `Blocked duplicate 30m free trial registration on already-marked device ${eligibility.maskedDeviceId || "dev_\u2022\u2022\u2022\u2022"}${eligibility.matchedBy === "FINGERPRINT" || eligibility.matchedBy === "FIRESTORE_LOCK" ? ` (${eligibility.matchedBy.toLowerCase()})` : ""}`
+      });
+      persistTrialStoreToDisk(nowMs);
+      throw new Error("DEVICE_TRIAL_ALREADY_USED");
+    }
+    const created = createTrialPinRecord({
+      durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS,
+      notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
+      actor: `Self-Service (${cleanTechName})`,
+      accountOrigin: "SELF_SERVICE",
+      issuedByRole: "SELF_SERVICE",
+      issuedByActor: `Self-Service (${cleanTechName})`,
+      allowDeviceSwitch: false,
+      nowMs
+    });
+    const activated = await redeemTrialPin({
+      rawPin: created.plainPin,
+      deviceId,
+      deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
+      nowMs
+    });
+    const maskedDevId = maskDeviceIdentifier(deviceId) || "dev_\u2022\u2022\u2022\u2022";
+    const claimedRecord = {
+      deviceIdHash: devHash,
+      deviceFingerprintHash: fpHash,
+      maskedDeviceId: maskedDevId,
+      deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
+      technicianName: cleanTechName,
+      trialId: activated.record.trialId,
+      claimedAtMs: nowMs,
+      durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS
+    };
+    registerClaimedFreeTrialDevice(claimedRecord);
     appendSystemAuditEvent({
-      eventType: "DEVICE_TRIAL_BLOCKED",
-      trialId: eligibility.trialId || "device_trial_guard",
-      maskedPin: "\u2022\u2022\u2022\u2022-FREE",
+      eventType: "DEVICE_TRIAL_MARKED",
+      trialId: activated.record.trialId,
+      maskedPin: activated.record.maskedPin,
+      durationHours: SELF_SERVICE_TRIAL_DURATION_HOURS,
       timestampMs: nowMs,
       actor: `Self-Service (${cleanTechName})`,
       deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
       deviceId,
-      detail: `Blocked duplicate 4h free trial registration on already-marked device ${eligibility.maskedDeviceId || "dev_\u2022\u2022\u2022\u2022"}`
+      detail: `Marked device ${maskedDevId} as having consumed its one-time 30m free trial`
     });
     persistTrialStoreToDisk(nowMs);
-    throw new Error("DEVICE_TRIAL_ALREADY_USED");
+    await resolveFirestoreDeviceLockAdapter().saveLock(claimedRecord);
+    return {
+      plainPin: created.plainPin,
+      formattedPin: created.formattedPin,
+      record: activated.record,
+      trialToken: activated.trialToken,
+      serverNowMs: activated.serverNowMs
+    };
+  } finally {
+    for (const k of lockKeys) trialRedemptionLocks.delete(k);
   }
-  const created = createTrialPinRecord({
-    durationHours: 4,
-    notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
-    actor: `Self-Service (${cleanTechName})`,
-    accountOrigin: "SELF_SERVICE",
-    issuedByRole: "SELF_SERVICE",
-    issuedByActor: `Self-Service (${cleanTechName})`,
-    allowDeviceSwitch: false,
-    nowMs
-  });
-  const activated = await redeemTrialPin({
-    rawPin: created.plainPin,
-    deviceId,
-    deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
-    nowMs
-  });
-  const devHash = hashDeviceIdentifier(deviceId);
-  const maskedDevId = maskDeviceIdentifier(deviceId) || "dev_\u2022\u2022\u2022\u2022";
-  claimedFreeTrialDevicesByHash.set(devHash, {
-    deviceIdHash: devHash,
-    maskedDeviceId: maskedDevId,
-    deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
-    technicianName: cleanTechName,
-    trialId: activated.record.trialId,
-    claimedAtMs: nowMs
-  });
-  appendSystemAuditEvent({
-    eventType: "DEVICE_TRIAL_MARKED",
-    trialId: activated.record.trialId,
-    maskedPin: activated.record.maskedPin,
-    durationHours: 4,
-    timestampMs: nowMs,
-    actor: `Self-Service (${cleanTechName})`,
-    deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
-    deviceId,
-    detail: `Marked device ${maskedDevId} as having consumed its one-time 4h free trial`
-  });
-  persistTrialStoreToDisk(nowMs);
-  return {
-    plainPin: created.plainPin,
-    formattedPin: created.formattedPin,
-    record: activated.record,
-    trialToken: activated.trialToken,
-    serverNowMs: activated.serverNowMs
-  };
 }
 function verifyTrialBearerToken(token, deviceIdHeader, nowMs = Date.now()) {
   ensureTrialStoreLoaded();
@@ -4239,6 +4549,9 @@ function parseRfc4180CsvRows(rawCsv) {
 function parseDurationHoursFromCsv(raw) {
   const clean = stripCsvFormulaGuard(raw).toLowerCase();
   if (!clean) return null;
+  if (clean === "0.5" || clean === "0.5h" || clean === "30m" || clean === "30min" || clean === "30 mins" || clean === "30 minute" || clean === "30 minutes") {
+    return 0.5;
+  }
   if (clean === "3" || clean === "3h" || clean === "3 hours" || clean === "3 hour") return 3;
   if (clean === "4" || clean === "4h" || clean === "4 hours" || clean === "4 hour") return 4;
   if (clean === "5" || clean === "5h" || clean === "5 hours" || clean === "5 hour") return 5;
@@ -4247,8 +4560,8 @@ function parseDurationHoursFromCsv(raw) {
   if (clean === "2160" || clean === "3m" || clean === "3 months" || clean === "3 month") return 2160;
   if (clean === "4320" || clean === "6m" || clean === "6 months" || clean === "6 month") return 4320;
   if (clean === "8760" || clean === "1y" || clean === "1 year" || clean === "12 months") return 8760;
-  const numeric = Number(clean.replace(/[^\d]/g, ""));
-  if (Number.isInteger(numeric) && VALID_TRIAL_DURATIONS.has(numeric)) {
+  const numeric = Number(clean.replace(/[^\d.]/g, ""));
+  if (VALID_TRIAL_DURATIONS.has(numeric)) {
     return numeric;
   }
   return null;
@@ -4632,7 +4945,7 @@ function hydrateRegistryFromVaultToken(vaultToken, nowMs = Date.now()) {
     if (Array.isArray(parsed.claimedFreeTrialDevices)) {
       for (const dev of parsed.claimedFreeTrialDevices) {
         if (dev && typeof dev.deviceIdHash === "string" && !claimedFreeTrialDevicesByHash.has(dev.deviceIdHash)) {
-          claimedFreeTrialDevicesByHash.set(dev.deviceIdHash, { ...dev });
+          registerClaimedFreeTrialDevice({ ...dev });
           hydratedAuxiliary = true;
         }
       }
@@ -4787,9 +5100,9 @@ function parseJsonSegment(segment) {
 }
 function readLocalFirebaseConfig() {
   try {
-    const configPath = path2.resolve(process.cwd(), "firebase-applet-config.json");
-    if (!fs2.existsSync(configPath)) return null;
-    const raw = fs2.readFileSync(configPath, "utf8");
+    const configPath = path3.resolve(process.cwd(), "firebase-applet-config.json");
+    if (!fs3.existsSync(configPath)) return null;
+    const raw = fs3.readFileSync(configPath, "utf8");
     return JSON.parse(raw);
   } catch {
     return null;
@@ -5061,7 +5374,7 @@ async function requireAuthOrTrialSession(req, res, next) {
 
 // src/server/services/connectionHealthService.ts
 import net from "node:net";
-import path3 from "node:path";
+import path4 from "node:path";
 var DEFAULT_PG_PROBE_TIMEOUT_MS = 3e3;
 var PG_SSL_REQUEST_PACKET = Buffer.from([
   0,
@@ -5110,7 +5423,7 @@ async function probePostgresConnection(options) {
   const startedAt = Date.now();
   return new Promise((resolve) => {
     let settled = false;
-    const socketPath = isUnixSocket ? sqlHost.includes(".s.PGSQL.") ? sqlHost : path3.join(sqlHost, `.s.PGSQL.${port}`) : null;
+    const socketPath = isUnixSocket ? sqlHost.includes(".s.PGSQL.") ? sqlHost : path4.join(sqlHost, `.s.PGSQL.${port}`) : null;
     const socket = socketPath ? net.createConnection({ path: socketPath }) : net.createConnection({ host: sqlHost, port });
     const finish = (result) => {
       if (settled) return;
@@ -22446,6 +22759,1549 @@ function buildEcuPcbComponentRepairReferences() {
   }));
 }
 
+// src/data/phOemBracketCatalog.filtered.json
+var phOemBracketCatalog_filtered_default = {
+  schema_version: "3.0-filtered",
+  description: "Filtered and deduplicated OEM vehicle bracket (2000-2026, Philippines). Boilerplate templates and full 27-year padding arrays are pruned, overlapping fuse-box and repair-KB ranges are merged, empty pending models are tracked in coverageGapModels, mirrored documents count once, and repo stores are linked without payload duplication.",
+  bracket: {
+    year_start: 2e3,
+    year_end: 2026,
+    market: "Philippines"
+  },
+  verification_rules: {
+    verified: "A record is marked verified only when it has at least 3 independent unique source documents, and at least one of them is an OEM source.",
+    min_sources_for_verified: 3,
+    status_values: [
+      "pending",
+      "partial",
+      "verified",
+      "conflicting",
+      "not_available"
+    ],
+    deduplication: "Collapse exact 6-field duplicates (make, model, years, parameter, value, tier), merge overlapping fuse-box/repair-KB year windows for the same vehicle+publisher, and count mirrored copies of the same document once.",
+    dedupe_key_fields: [
+      "make",
+      "model",
+      "year",
+      "parameter",
+      "value",
+      "tier"
+    ]
+  },
+  summary: {
+    brands: 7,
+    total_models: 26,
+    active_models: 23,
+    coverage_gap_models: 3,
+    raw_record_count: 71,
+    filtered_record_count: 62,
+    duplicates_removed: 9,
+    records_by_tier: {
+      low_rating: 56,
+      oem: 6
+    },
+    verified_records: 0
+  },
+  phTroubleMentionCounts: {
+    totalDatasetScenarios: 2080,
+    topMentionedModels: {
+      Vios: 154,
+      City: 136,
+      Hilux: 126,
+      Ranger: 125,
+      Fortuner: 117,
+      "Montero Sport": 106,
+      Innova: 95,
+      Mirage: 86,
+      Hiace: 79,
+      Everest: 71,
+      Navara: 70,
+      Ertiga: 58,
+      "D-Max": 57,
+      Wigo: 54,
+      Strada: 52,
+      "BR-V": 50,
+      Avanza: 18
+    }
+  },
+  coverageGapModels: [
+    {
+      make: "Honda",
+      model: "BR-V",
+      ph_availability_confirmed: false,
+      tier_status: {
+        oem: "pending",
+        aftermarket: "pending",
+        low_rating: "pending"
+      },
+      research_log: []
+    },
+    {
+      make: "Honda",
+      model: "City",
+      ph_availability_confirmed: false,
+      tier_status: {
+        oem: "pending",
+        aftermarket: "pending",
+        low_rating: "pending"
+      },
+      research_log: [
+        "2026-12-05: City 2014-2019 L15 OEM ECT resistance value not found in open search; flagged as pending.",
+        "2026-12-06: City 2000-2013 no usable PH-specific ECT resistance specification captured."
+      ]
+    },
+    {
+      make: "Suzuki",
+      model: "Ertiga",
+      ph_availability_confirmed: false,
+      tier_status: {
+        oem: "pending",
+        aftermarket: "pending",
+        low_rating: "pending"
+      },
+      research_log: []
+    }
+  ],
+  brands: [
+    {
+      make: "Ford",
+      models: [
+        {
+          model: "Everest",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "ford|everest|all|pinout_t6_c1e|low_rating",
+              parameter: "pinout_t6_c1e",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "Ranger and Everest T6 C1E connector; repo reference without external OEM manual citation",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|everest|all|pinout_ecoblue_cbr|low_rating",
+              parameter: "pinout_ecoblue_cbr",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "Next-gen Ranger/Everest EcoBlue CBR connector; repo reference without external OEM manual citation",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "F-150",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "ford|f-150|2015-2020,2023|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              value: "Fuse and relay layout (13th/14th Gen sets)",
+              years: [2015, 2016, 2017, 2018, 2019, 2020, 2023],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              mergedFromCount: 2,
+              note: "Consolidated 2015-2020 and 2023 fuse-box.info layouts (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|f-150|2016|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2016],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2016 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Ranger",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "partial",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "ford|ranger|2012-2015,2019,2023|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              value: "Fuse and relay layout (PX1/PX3 sets)",
+              years: [2012, 2013, 2014, 2015, 2019, 2023],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              mergedFromCount: 3,
+              note: "Consolidated 2012-2015, 2019, and 2023 fuse-box.info layouts (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|ranger|2019|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2019],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2019 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|ranger|all|pinout_t6_c1e|low_rating",
+              parameter: "pinout_t6_c1e",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "Ranger and Everest T6 C1E connector; repo reference",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|ranger|all|pinout_ecoblue_cbr|low_rating",
+              parameter: "pinout_ecoblue_cbr",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "Next-gen Ranger/Everest EcoBlue CBR connector; repo reference",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|ranger|all|pinout_ranger_2_5_na|low_rating",
+              parameter: "pinout_ranger_2_5_na",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "Ranger 2.5L NA petrol connector; repo reference",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|ranger|2019|ect_sensor_removal_procedure_px3_2019|oem",
+              parameter: "ect_sensor_removal_procedure_px3_2019",
+              value: "Procedure only (base part 12A648); no resistance table captured",
+              years: [2019],
+              sources: [
+                "Ford workshop manual 303-14 ECT sensor, 2019 Ranger PX3 (fordservicecontent)"
+              ],
+              marketTransferable: false,
+              marketMismatchWarning: "US-market 2.3L EcoBoost procedure only \u2014 NOT transferable to Philippine 2.2 TDCi, 3.2 TDCi, or 2.0 EcoBlue engines.",
+              note: "Covers US 2.3L EcoBoost; requires PH-market 2.2/3.2 TDCi and 2.0 EcoBlue OEM manual verification",
+              tier: "oem",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "ford|ranger|all|ph_engine_variants|low_rating",
+              parameter: "ph_engine_variants",
+              value: "2.2 TDCi, 3.2 TDCi, and 2.0 EcoBlue (confirm by VIN)",
+              years: null,
+              sources: [
+                "buyacar.co.uk Ford Ranger review (third-party)"
+              ],
+              note: "Non-OEM summary of diesel engine families; confirm exact PH variant by VIN/ECU label",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [
+            "PH diesel variants: 2.2 TDCi, 3.2 TDCi, 2.0 EcoBlue (confirm by VIN; US 2.3L EcoBoost manual is non-transferable)"
+          ],
+          research_log: [
+            "2026-12-05: TDCi ECT resistance values not found; US 2019 PX3 303-14 document lacks resistance table and covers 2.3L EcoBoost."
+          ]
+        }
+      ]
+    },
+    {
+      make: "Honda",
+      models: [
+        {
+          model: "CR-V",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "honda|cr-v|2017-2019|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              years: [2017, 2018, 2019],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              note: "Third-party fuse-box.info layout, not OEM factory manual",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "honda|cr-v|2019|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2019],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2019 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Civic",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "honda|civic|2016-2018|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              years: [2016, 2017, 2018],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              note: "Third-party fuse-box.info layout, not OEM factory manual",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "honda|civic|2018|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2018],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2018 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: [
+            "2026-12-06: Civic 2000-2013 no usable PH-market ECT resistance specification captured."
+          ]
+        }
+      ]
+    },
+    {
+      make: "Isuzu",
+      models: [
+        {
+          model: "D-Max",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "partial",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "isuzu|d-max|2017-2020|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              years: [2017, 2018, 2019, 2020],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              note: "MU-X / D-Max 2017-2020 fuse-box.info layout (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "isuzu|d-max|2020|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2020],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2020 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "isuzu|d-max|all|variant_4jj1_tc|low_rating",
+              parameter: "variant_4jj1_tc",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "4JJ1-TC / 4JJ1-TCX Transtron SH7058 labeled AI-Inferred / OCR_VERIFY in repo",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "isuzu|d-max|all|ect_sensor_behaviour_4jj1|oem",
+              parameter: "ect_sensor_behaviour_4jj1",
+              value: "Variable resistor (NTC thermistor): resistance falls as coolant temperature rises. No numeric resistance table in retrieved document.",
+              years: null,
+              sources: [
+                "Isuzu 4JJ1 Function, Structure, Operation of Engine (unique document across mirrors)"
+              ],
+              note: "Qualitative shared 4JJ1 engine-family OEM reference (mirrors collapse to 1 unique document); confirm PH model/ECU label",
+              tier: "oem",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "isuzu|d-max|all|denso_crs_4hk1_4jj1_operation|oem",
+              parameter: "denso_crs_4hk1_4jj1_operation",
+              value: "Common rail system operation manual for 4HK1 and 4JJ1 (Isuzu Elf reference; no ECT resistance values in copy).",
+              years: null,
+              sources: [
+                "Denso CRS manual 00400601EA"
+              ],
+              note: "Shared 4HK1/4JJ1 engine family operation reference; commercial 24V vs pickup 12V verification required",
+              tier: "oem",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [
+            "4JJ1 shared engine family manuals do not carry numeric ECT tables; confirm 12V D-Max vs 24V commercial N-Series/Elf hardware."
+          ],
+          research_log: [
+            "2026-12-06: Excluded Isuzu Trooper 4ZE1 numeric ECT table (wrong engine family for PH D-Max 4JJ1/RZ4E)."
+          ]
+        }
+      ]
+    },
+    {
+      make: "Mitsubishi",
+      models: [
+        {
+          model: "Mirage",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "mitsubishi|mirage|all|repair_kb_mirage|low_rating",
+              parameter: "repair_kb_mirage",
+              years: null,
+              sources: [
+                "Repo src/data/ecuRepairKnowledgeBaseData.ts"
+              ],
+              linkedRepoStore: "ECU_REPAIR_KB",
+              note: "Mirage / Xpander Melco repair KB entry; no external OEM source citation",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Montero Sport",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "mitsubishi|montero sport|all|variant_4n15_4d56|low_rating",
+              parameter: "variant_4n15_4d56",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "4N15 labeled AI-Inferred / OCR_VERIFY; verify against 4D56 / 4M41 Denso part label",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "mitsubishi|montero sport|all|repair_kb_montero|low_rating",
+              parameter: "repair_kb_montero",
+              years: null,
+              sources: [
+                "Repo src/data/ecuRepairKnowledgeBaseData.ts"
+              ],
+              linkedRepoStore: "ECU_REPAIR_KB",
+              note: "Montero 4D56 / 4M41 repair KB entry",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Strada",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "mitsubishi|strada|all|variant_4n15|low_rating",
+              parameter: "variant_4n15",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "4N15 Denso variant labeled AI-Inferred / OCR_VERIFY",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        }
+      ]
+    },
+    {
+      make: "Nissan",
+      models: [
+        {
+          model: "Navara",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "nissan|navara|2015-2024|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              value: "D23 NP300 fuse and relay layout (2015-2024 consolidated)",
+              years: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              mergedFromCount: 2,
+              note: "Merged D23 2015-2022 and 2023-2024 fuse-box.info coverage (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "nissan|navara|2020|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2020],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2020 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "nissan|navara|all|variant_yd25_d40|low_rating",
+              parameter: "variant_yd25_d40",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "D40 YD25DDTi (earlier generation than D23; verify 2007-2009 vs 2010+ ECU label)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Sentra",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "nissan|sentra|2013-2019|fuse_box_layout_b17|low_rating",
+              parameter: "fuse_box_layout_b17",
+              value: "B17 fuse and relay layout (2013-2019 consolidated)",
+              years: [2013, 2014, 2015, 2016, 2017, 2018, 2019],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              mergedFromCount: 2,
+              note: "Merged overlapping Sentra B17 2013-2019 and 2014-2019 fuse-box.info entries (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "nissan|sentra|2023-2025|fuse_box_layout_2023_2025|low_rating",
+              parameter: "fuse_box_layout_2023_2025",
+              value: "B18 fuse and relay layout",
+              years: [2023, 2024, 2025],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              note: "B18 generation fuse-box.info layout (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "nissan|sentra|2016-2018|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2016, 2017, 2018],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2016-2018 profiles (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        }
+      ]
+    },
+    {
+      make: "Suzuki",
+      models: [
+        {
+          model: "Jimny",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "suzuki|jimny|2018-2020|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              years: [2018, 2019, 2020],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              note: "Third-party fuse-box.info layout, not OEM factory manual",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "suzuki|jimny|2020|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2020],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2020 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Swift",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "suzuki|swift|2017-2019|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              years: [2017, 2018, 2019],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              note: "Third-party fuse-box.info layout, not OEM factory manual",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "suzuki|swift|2018|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2018],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2018 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        }
+      ]
+    },
+    {
+      make: "Toyota",
+      models: [
+        {
+          model: "Avanza",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|avanza|all|pinout_2nr_1nr_ve|low_rating",
+              parameter: "pinout_2nr_1nr_ve",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#8 Avanza / Rush 2NR-VE / 1NR-VE repo pinout entry",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Camry",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|camry|2018-2024|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              value: "XV70 fuse and relay layout (2018-2024 consolidated)",
+              years: [2018, 2019, 2020, 2021, 2022, 2023, 2024],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              mergedFromCount: 2,
+              note: "Merged Camry XV70 2018-2022 and 2023-2024 fuse-box.info coverage (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|camry|2020|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2020],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2020 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Corolla",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|corolla|2019-2025|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              value: "E210 fuse and relay layout (2019-2025 consolidated)",
+              years: [2019, 2020, 2021, 2022, 2023, 2024, 2025],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              mergedFromCount: 2,
+              note: "Merged Corolla E210 2019-2022 and 2023-2025 fuse-box.info coverage (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|corolla|2020|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2020],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2020 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|corolla|all|pinout_altis_1zr_2zr|low_rating",
+              parameter: "pinout_altis_1zr_2zr",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#9 Corolla Altis 1ZR-FE / 2ZR-FE repo pinout entry",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: [
+            "StartMyCar contains fuse/relay diagrams only \u2014 no resistance, voltage, or waveform specifications."
+          ]
+        },
+        {
+          model: "Fortuner",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "partial",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|fortuner|all|ecm_pinout_1kd_2kd|oem",
+              parameter: "ecm_pinout_1kd_2kd",
+              value: "Toyota Repair Manual RM1160E citation for 1KD-FTV / 2KD-FTV ECM pinout",
+              years: null,
+              sources: [
+                "Toyota Repair Manual RM1160E (cited via repo master directory section 2.2)"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "Cites Toyota RM1160E; single-source partial status pending 2 additional independent sources",
+              tier: "oem",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|fortuner|all|pinout_1gd_2gd|low_rating",
+              parameter: "pinout_1gd_2gd",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#1 Hilux / Fortuner / Innova 1GD-FTV / 2GD-FTV",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|fortuner|all|tcm_6at_ac60|low_rating",
+              parameter: "tcm_6at_ac60",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#10 Fortuner / Hilux 6AT TCM AC60E / AC60F",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Hiace",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|hiace|all|pinout_1gd_hiace|low_rating",
+              parameter: "pinout_1gd_hiace",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#4 Hiace Commuter / GL Grandia 1GD-FTV",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Hilux",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "partial",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|hilux|2015-2019|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              years: [2015, 2016, 2017, 2018, 2019],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              note: "AN120 / AN130 2015-2019 fuse-box.info layout (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|hilux|2019|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2019],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2019 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|hilux|all|ecm_pinout_1kd_2kd|oem",
+              parameter: "ecm_pinout_1kd_2kd",
+              value: "Toyota Repair Manual RM1160E citation for 1KD-FTV / 2KD-FTV ECM pinout",
+              years: null,
+              sources: [
+                "Toyota Repair Manual RM1160E (cited via repo master directory section 2.2)"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "Cites Toyota RM1160E; single-source partial status pending 2 additional independent sources",
+              tier: "oem",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|hilux|all|pinout_1gd_2gd|low_rating",
+              parameter: "pinout_1gd_2gd",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#1 Hilux / Fortuner / Innova 1GD-FTV / 2GD-FTV",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|hilux|all|tcm_6at_ac60|low_rating",
+              parameter: "tcm_6at_ac60",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#10 Fortuner / Hilux 6AT TCM AC60E / AC60F",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|hilux|2016|ecm_battery_terminal_g46-3|oem",
+              parameter: "ecm_battery_terminal_G46-3",
+              value: "11 to 14 V (BATT G46-3 to E1 C52-3, always)",
+              years: [2016],
+              sources: [
+                "Toyota Service Information, Hilux Aug 2016 (RM100000000LJ77)"
+              ],
+              note: "Extracted from RM100000000LJ77 Aug 2016 Hilux service bulletin; partial status until 3 independent sources verify",
+              tier: "oem",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|hilux|2005-2015|kun25_production_window_2kd|low_rating",
+              parameter: "kun25_production_window_2kd",
+              value: "KUN25 2KD-FTV production window 2005-2015",
+              years: [2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015],
+              sources: [
+                "partsouq.com catalog reference"
+              ],
+              note: "Catalog production window lead (third-party)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|hilux|2001-2005|2kd_ftv_fitment_2001_2005|low_rating",
+              parameter: "2kd_ftv_fitment_2001_2005",
+              value: "Early 2KD-FTV 2001-2005 fitment lead",
+              years: [2001, 2002, 2003, 2004, 2005],
+              sources: [
+                "Delphi fitment listing (ebay.de)"
+              ],
+              note: "Aftermarket listing fitment lead (low rating)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: [
+            "Toyota Service Info RM100000000LJ77 (Aug 2016): BATT G46-3 to E1 C52-3 = 11 to 14 V is the only numeric spec captured."
+          ]
+        },
+        {
+          model: "Innova",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|innova|all|pinout_1gd_2gd|low_rating",
+              parameter: "pinout_1gd_2gd",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#1 Hilux / Fortuner / Innova 1GD-FTV / 2GD-FTV",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|innova|all|pinout_1tr|low_rating",
+              parameter: "pinout_1tr",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#3 Innova 2.0L 1TR-FE VVT-i",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|innova|2005-2022|repair_kb_innova|low_rating",
+              parameter: "repair_kb_innova",
+              value: "Innova 2005-2022 ECU repair KB coverage",
+              years: [2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022],
+              sources: [
+                "Repo src/data/ecuRepairKnowledgeBaseData.ts"
+              ],
+              linkedRepoStore: "ECU_REPAIR_KB",
+              mergedFromCount: 2,
+              note: "Collapsed duplicate repair_kb_innova and repair_kb_coverage_2005_2013 claims into unified 2005-2022 KB link",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "RAV4",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|rav4|2019-2025|fuse_box_layout|low_rating",
+              parameter: "fuse_box_layout",
+              value: "XA50 fuse and relay layout (2019-2025 consolidated)",
+              years: [2019, 2020, 2021, 2022, 2023, 2024, 2025],
+              sources: [
+                "fuse-box.info (repo: src/data/fuseboxinfo)"
+              ],
+              linkedRepoStore: "FUSE_BOX_INFO",
+              mergedFromCount: 2,
+              note: "Merged RAV4 XA50 2019-2022 and 2023-2025 fuse-box.info coverage (third-party, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|rav4|2019|fuse_box_layout_startmycar|low_rating",
+              parameter: "fuse_box_layout_startmycar",
+              years: [2019],
+              sources: [
+                "startmycar.com (repo: src/data/startmycar)"
+              ],
+              linkedRepoStore: "START_MY_CAR",
+              note: "2019 profile (third-party site, not OEM)",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        },
+        {
+          model: "Vios",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|vios|all|pinout_1nz_2nz|low_rating",
+              parameter: "pinout_1nz_2nz",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#5 Vios / Yaris 1NZ-FE / 2NZ-FE",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|vios|all|ph_trouble_scenarios|low_rating",
+              parameter: "ph_trouble_scenarios",
+              years: null,
+              sources: [
+                "Repo src/data/phTroubleScenarios520.ts"
+              ],
+              linkedRepoStore: "PH_TROUBLE_SCENARIOS",
+              note: "154 PH trouble scenario mentions for Vios",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|vios|all|pinout_2nr_1nr|low_rating",
+              parameter: "pinout_2nr_1nr",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#6 Vios / Yaris 2NR-FE / 1NR-FE Dual VVT-i",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|vios|2002-2013|generation_production_window|low_rating",
+              parameter: "generation_production_window",
+              value: "NCP42 about 2002-2006; NCP93 about 2007-2013 (both 1NZ-FE)",
+              years: [2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013],
+              sources: [
+                "superspares.com.au Gates catalog",
+                "Wikipedia Toyota Vios"
+              ],
+              note: "2 third-party sources (not OEM); generation window lead only",
+              tier: "low_rating",
+              source_count: 2,
+              status: "partial",
+              verified: false
+            },
+            {
+              canonicalDedupeKey: "toyota|vios|all|engine_notes|low_rating",
+              parameter: "engine_notes",
+              value: "1.5 L 1NZ-FE and 1.3 L 2NZ-FE",
+              years: null,
+              sources: [
+                "Wikipedia Toyota Vios",
+                "AutoDeal Philippines",
+                "Top Gear Philippines"
+              ],
+              note: "3 non-OEM sources; stays unverified because min_sources_for_verified requires >= 1 OEM source",
+              tier: "low_rating",
+              source_count: 3,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [
+            "Gen 1 (NCP42, ~2002-2006) & Gen 2 (NCP93, ~2007-2013): 1.5L 1NZ-FE and 1.3L 2NZ-FE; Gen 3+: 1NR-FE / 2NR-FE."
+          ],
+          research_log: [
+            "Excluded Toyota Prius 2.32-2.59 kOhm ECT resistance values (different vehicle/hybrid architecture, not transferable to PH Vios)."
+          ]
+        },
+        {
+          model: "Wigo",
+          ph_availability_confirmed: false,
+          tier_status: {
+            oem: "pending",
+            aftermarket: "pending",
+            low_rating: "partial"
+          },
+          records: [
+            {
+              canonicalDedupeKey: "toyota|wigo|all|pinout_1kr|low_rating",
+              parameter: "pinout_1kr",
+              years: null,
+              sources: [
+                "Repo src/components/ecuPinoutData.ts"
+              ],
+              linkedRepoStore: "VERIFIED_ECU_PROFILES",
+              note: "#7 Wigo / Agya 1.0L 1KR-FE / 1KR-VE",
+              tier: "low_rating",
+              source_count: 1,
+              status: "partial",
+              verified: false
+            }
+          ],
+          engine_notes: [],
+          research_log: []
+        }
+      ]
+    }
+  ]
+};
+
+// src/services/phOemBracketKnowledgeService.ts
+function slugify(value) {
+  return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+function formatYearsLabel(years) {
+  if (!years || years.length === 0) return "all";
+  const sorted = Array.from(new Set(years)).sort((a, b) => a - b);
+  const ranges = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === prev + 1) {
+      prev = sorted[i];
+    } else {
+      ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+      start = sorted[i];
+      prev = sorted[i];
+    }
+  }
+  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return ranges.join(",");
+}
+var cachedFlattenedEntries = null;
+function getPhOemBracketCatalog() {
+  return phOemBracketCatalog_filtered_default;
+}
+function getAllPhBracketRecords() {
+  if (cachedFlattenedEntries) return cachedFlattenedEntries;
+  const dataset = getPhOemBracketCatalog();
+  const seenKeys = /* @__PURE__ */ new Set();
+  const flattened = [];
+  for (const brand of dataset.brands) {
+    const makeSlug = slugify(brand.make);
+    for (const modelEntry of brand.models) {
+      const modelSlug = slugify(modelEntry.model);
+      for (const rec of modelEntry.records) {
+        const key = rec.canonicalDedupeKey.toLowerCase();
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        flattened.push({
+          make: brand.make,
+          makeSlug,
+          model: modelEntry.model,
+          modelSlug,
+          record: rec,
+          yearsLabel: formatYearsLabel(rec.years),
+          engineNotes: modelEntry.engine_notes,
+          researchLog: modelEntry.research_log
+        });
+      }
+    }
+  }
+  cachedFlattenedEntries = flattened;
+  return flattened;
+}
+function buildPhOemBracketVehicleModels() {
+  const dataset = getPhOemBracketCatalog();
+  const vehicles = [];
+  for (const brand of dataset.brands) {
+    const makeSlug = slugify(brand.make);
+    for (const m of brand.models) {
+      const modelSlug = slugify(m.model);
+      const allYears = m.records.flatMap((r) => r.years || []);
+      const yearStart = allYears.length > 0 ? Math.min(...allYears) : dataset.bracket.year_start;
+      const yearEnd = allYears.length > 0 ? Math.max(...allYears) : dataset.bracket.year_end;
+      vehicles.push({
+        id: `veh-phbracket-${makeSlug}-${modelSlug}`,
+        make: brand.make,
+        makeSlug,
+        model: m.model,
+        generation: "PH Bracket (2000-2026)",
+        yearStart,
+        yearEnd,
+        market: dataset.bracket.market || "Philippines",
+        engine: {
+          engineCode: m.engine_notes[0] || null,
+          displacement: null,
+          fuelType: "Unknown",
+          configuration: null
+        },
+        transmission: {
+          type: "Unknown",
+          code: null
+        },
+        systems: ["engine_management_ecu", "diagnostics_obd_dtc", "body_electrical"],
+        sourceUrls: []
+      });
+    }
+  }
+  for (const gap of dataset.coverageGapModels) {
+    const makeSlug = slugify(gap.make);
+    const modelSlug = slugify(gap.model);
+    vehicles.push({
+      id: `veh-phbracket-${makeSlug}-${modelSlug}`,
+      make: gap.make,
+      makeSlug,
+      model: gap.model,
+      generation: "PH Bracket Pending Coverage",
+      yearStart: dataset.bracket.year_start,
+      yearEnd: dataset.bracket.year_end,
+      market: dataset.bracket.market || "Philippines",
+      engine: {
+        engineCode: null,
+        displacement: null,
+        fuelType: "Unknown",
+        configuration: null
+      },
+      transmission: {
+        type: "Unknown",
+        code: null
+      },
+      systems: ["diagnostics_obd_dtc"],
+      sourceUrls: []
+    });
+  }
+  return vehicles;
+}
+function buildPhOemBracketRepairReferences() {
+  const dataset = getPhOemBracketCatalog();
+  const entries = getAllPhBracketRecords();
+  const refs = [];
+  for (const entry of entries) {
+    const { make, makeSlug, model, modelSlug, record, yearsLabel, engineNotes, researchLog } = entry;
+    if (record.tier !== "oem" && record.linkedRepoStore) {
+      continue;
+    }
+    const vehicleId = `veh-phbracket-${makeSlug}-${modelSlug}`;
+    const isEcuOrPinSpec = record.parameter.includes("pinout") || record.parameter.includes("terminal") || record.parameter.includes("denso_crs");
+    const systemCategoryId = isEcuOrPinSpec ? "engine_management_ecu" : "diagnostics_obd_dtc";
+    const warningNote = record.marketMismatchWarning ? ` \u26A0\uFE0F ${record.marketMismatchWarning}` : "";
+    const engineCtx = engineNotes.length > 0 ? ` Engines: ${engineNotes.join(" ")}` : "";
+    const logCtx = researchLog.length > 0 ? ` Coverage note: ${researchLog[0]}` : "";
+    refs.push({
+      id: `ref-phbracket-${makeSlug}-${modelSlug}-${slugify(record.parameter)}`,
+      vehicleId,
+      make,
+      model,
+      years: yearsLabel === "all" ? "2000-2026 (PH Bracket)" : yearsLabel,
+      systemCategoryId,
+      referenceType: record.tier === "oem" ? "service_manual" : "training_guide",
+      title: `${make} ${model} (${yearsLabel === "all" ? "PH Bracket" : yearsLabel}) \u2014 ${record.parameter.replace(/_/g, " ")}`,
+      summary: `${record.value || record.note || record.parameter}${warningNote}${engineCtx}${logCtx}`.trim(),
+      tags: Array.from(
+        /* @__PURE__ */ new Set([
+          "ph-bracket",
+          makeSlug,
+          modelSlug,
+          record.tier,
+          record.status,
+          record.parameter,
+          ...record.marketTransferable === false ? ["non-transferable-market"] : []
+        ])
+      ),
+      verified: false,
+      source: {
+        sourceName: `PH OEM Bracket (${record.sources[0] || "Compiled Registry"})`,
+        originalUrl: "",
+        sourceType: record.tier === "oem" ? "oem_partial_extract" : "ph_bracket_lead",
+        collectedAt: "2026-12-05T00:00:00.000Z",
+        language: "en",
+        verificationStatus: record.tier === "oem" ? "source_metadata_only" : "unverified",
+        confidenceScore: record.tier === "oem" ? 0.65 : 0.4
+      },
+      provenance: {
+        evidenceType: "UNVERIFIED_DB",
+        verificationStatus: "PENDING",
+        sourceDocument: record.sources.join(" | "),
+        pageOrSection: `PH Bracket / ${make} ${model} / ${record.parameter}`,
+        revision: dataset.schema_version,
+        captureDate: "2026-12-05T00:00:00.000Z",
+        testConditions: record.marketTransferable === false ? "NON-TRANSFERABLE MARKET SPEC \u2014 DO NOT APPLY TO PH MODELS" : `PH Market Bracket (${record.tier}, ${record.source_count}/3 unique sources)`,
+        versionHistory: []
+      }
+    });
+  }
+  return refs;
+}
+
 // src/services/automotiveKnowledgeService.ts
 var STORAGE_KEY = "autolab_automotive_knowledge_index_v1";
 var cachedCatalog = null;
@@ -22493,6 +24349,8 @@ function buildEnrichedDefaultCatalog() {
   const archiveOrgRefs = buildArchiveOrgToyotaRepairReferences();
   const oscWaveformRefs = buildOscilloscopeWaveformRepairReferences();
   const pcbComponentRefs = buildEcuPcbComponentRepairReferences();
+  const phBracketVehicles = buildPhOemBracketVehicleModels();
+  const phBracketRefs = buildPhOemBracketRepairReferences();
   const deduplicated = deduplicateCatalog({
     ...INITIAL_AUTOMOTIVE_CATALOG,
     generatedAt: pickLatestIsoTimestamp(
@@ -22503,14 +24361,16 @@ function buildEnrichedDefaultCatalog() {
     vehicles: [
       ...INITIAL_AUTOMOTIVE_CATALOG.vehicles,
       ...compiled.vehicleModelRecords || [],
-      ...archiveOrgVehicles
+      ...archiveOrgVehicles,
+      ...phBracketVehicles
     ],
     repairReferences: [
       ...INITIAL_AUTOMOTIVE_CATALOG.repairReferences,
       ...compiled.knowledgeIndexEntries || [],
       ...oscWaveformRefs,
       ...pcbComponentRefs,
-      ...archiveOrgRefs
+      ...archiveOrgRefs,
+      ...phBracketRefs
     ]
   });
   const { migratedCatalog } = migrateCatalogV1ToV2(deduplicated, deduplicated.generatedAt);
@@ -22939,20 +24799,6 @@ function registerAdminAiControlRoutes(app2, deps) {
   );
 }
 
-// src/lib/firebase-admin.ts
-var cachedAdminAuth = null;
-async function getAdminAuth() {
-  if (cachedAdminAuth) return cachedAdminAuth;
-  const [{ getApp, getApps, initializeApp }, { getAuth }] = await Promise.all([
-    import("firebase-admin/app"),
-    import("firebase-admin/auth")
-  ]);
-  const resolvedProjectId = resolveFirebaseProjectId() || process.env.GOOGLE_CLOUD_PROJECT || void 0;
-  const adminApp = getApps().length ? getApp() : initializeApp(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
-  cachedAdminAuth = getAuth(adminApp);
-  return cachedAdminAuth;
-}
-
 // src/middleware/auth.ts
 var requireAuth = async (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -23257,9 +25103,9 @@ function registerCloudSqlRoutes(app2, deps) {
 
 // src/server/services/licenseService.ts
 import crypto5 from "node:crypto";
-import fs3 from "node:fs";
+import fs4 from "node:fs";
 import os2 from "node:os";
-import path4 from "node:path";
+import path5 from "node:path";
 
 // src/server/services/adminMasterPinService.ts
 import crypto4 from "node:crypto";
@@ -23729,25 +25575,25 @@ var isStoreLoaded = false;
 function resolveDurableDataDir2() {
   const envDir = (process.env.VECL_DATA_DIR || "").trim();
   if (envDir) {
-    return path4.resolve(envDir);
+    return path5.resolve(envDir);
   }
   if (process.env.VERCEL === "1") {
-    return path4.join(os2.tmpdir(), "autoelectric-lab-pro-data");
+    return path5.join(os2.tmpdir(), "autoelectric-lab-pro-data");
   }
-  return path4.resolve(process.cwd(), ".data");
+  return path5.resolve(process.cwd(), ".data");
 }
 function resolveLicenseStoreFilePath() {
   if (customStoreFilePath) {
     return customStoreFilePath;
   }
   if (process.env.VECL_LICENSE_STORE_PATH && process.env.VECL_LICENSE_STORE_PATH.trim()) {
-    return path4.resolve(process.env.VECL_LICENSE_STORE_PATH.trim());
+    return path5.resolve(process.env.VECL_LICENSE_STORE_PATH.trim());
   }
-  return path4.join(resolveDurableDataDir2(), "vecl-licenses.store.json");
+  return path5.join(resolveDurableDataDir2(), "vecl-licenses.store.json");
 }
 function resolveHmacKeyFilePath2() {
-  const storeDir = path4.dirname(resolveLicenseStoreFilePath());
-  return path4.join(storeDir, "vecl-license-hmac.key");
+  const storeDir = path5.dirname(resolveLicenseStoreFilePath());
+  return path5.join(storeDir, "vecl-license-hmac.key");
 }
 function getHmacSecret2() {
   const envSecret = (process.env.VECL_LICENSE_HMAC_SECRET || "").trim();
@@ -23767,18 +25613,18 @@ function getHmacSecret2() {
   }
   try {
     const keyPath = resolveHmacKeyFilePath2();
-    if (fs3.existsSync(keyPath)) {
-      const existing = fs3.readFileSync(keyPath, "utf8").trim();
+    if (fs4.existsSync(keyPath)) {
+      const existing = fs4.readFileSync(keyPath, "utf8").trim();
       if (existing.length >= 64) {
         cachedGeneratedHmacSecret = existing;
         return existing;
       }
     }
-    fs3.mkdirSync(path4.dirname(keyPath), { recursive: true });
+    fs4.mkdirSync(path5.dirname(keyPath), { recursive: true });
     const generated = crypto5.randomBytes(32).toString("hex");
     const tmpKeyPath = `${keyPath}.${process.pid}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
-    fs3.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
-    fs3.renameSync(tmpKeyPath, keyPath);
+    fs4.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
+    fs4.renameSync(tmpKeyPath, keyPath);
     cachedGeneratedHmacSecret = generated;
     return generated;
   } catch {
@@ -23791,7 +25637,7 @@ function getHmacSecret2() {
 function persistLicenseStoreToDisk() {
   try {
     const filePath = resolveLicenseStoreFilePath();
-    fs3.mkdirSync(path4.dirname(filePath), { recursive: true });
+    fs4.mkdirSync(path5.dirname(filePath), { recursive: true });
     const payload = {
       schemaVersion: 1,
       updatedAtMs: Date.now(),
@@ -23800,11 +25646,11 @@ function persistLicenseStoreToDisk() {
       verifiedAdminUids: Array.from(verifiedAdminUids.values())
     };
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
-    fs3.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
+    fs4.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
     });
-    fs3.renameSync(tmpPath, filePath);
+    fs4.renameSync(tmpPath, filePath);
   } catch (err) {
     console.warn("[LicenseService] Durable store write warning:", err);
   }
@@ -23815,11 +25661,11 @@ function reloadLicenseStoreFromDisk() {
   licenseIdByCodeHash.clear();
   activeLicenseIdByUid.clear();
   isStoreLoaded = true;
-  if (!fs3.existsSync(filePath)) {
+  if (!fs4.existsSync(filePath)) {
     return { loadedLicenses: 0, storeFilePath: filePath };
   }
   try {
-    const raw = fs3.readFileSync(filePath, "utf8");
+    const raw = fs4.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed.licenses)) {
       for (const rec of parsed.licenses) {
@@ -24271,9 +26117,9 @@ function requireActiveLicense(req, res, next) {
 
 // src/server/services/offlineLicenseCrypto.ts
 import crypto6 from "node:crypto";
-import fs4 from "node:fs";
+import fs5 from "node:fs";
 import os3 from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 var cachedServerKeys = null;
 var issuedLedger = [];
 var customOfflineDataDir = null;
@@ -24284,27 +26130,27 @@ function resolveOfflineDataDir() {
   }
   const envDir = (process.env.VECL_DATA_DIR || "").trim();
   if (envDir) {
-    return path5.resolve(envDir);
+    return path6.resolve(envDir);
   }
   if (process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)) {
-    return path5.join(os3.tmpdir(), "autoelectric-lab-pro-data");
+    return path6.join(os3.tmpdir(), "autoelectric-lab-pro-data");
   }
-  return path5.resolve(process.cwd(), ".data");
+  return path6.resolve(process.cwd(), ".data");
 }
 function resolveSigningKeyFilePath() {
-  return path5.join(resolveOfflineDataDir(), "aelp-offline-signing-key.jwk");
+  return path6.join(resolveOfflineDataDir(), "aelp-offline-signing-key.jwk");
 }
 function resolveOfflineLedgerFilePath() {
-  return path5.join(resolveOfflineDataDir(), "aelp-offline-licenses.store.json");
+  return path6.join(resolveOfflineDataDir(), "aelp-offline-licenses.store.json");
 }
 function ensureLedgerLoaded() {
   if (isLedgerLoaded) return;
   isLedgerLoaded = true;
   issuedLedger.length = 0;
   const ledgerPath = resolveOfflineLedgerFilePath();
-  if (!fs4.existsSync(ledgerPath)) return;
+  if (!fs5.existsSync(ledgerPath)) return;
   try {
-    const raw = fs4.readFileSync(ledgerPath, "utf8");
+    const raw = fs5.readFileSync(ledgerPath, "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed.issuedLedger)) {
       for (const item of parsed.issuedLedger.slice(0, 200)) {
@@ -24320,18 +26166,18 @@ function ensureLedgerLoaded() {
 function persistLedgerToDisk() {
   try {
     const ledgerPath = resolveOfflineLedgerFilePath();
-    fs4.mkdirSync(path5.dirname(ledgerPath), { recursive: true });
+    fs5.mkdirSync(path6.dirname(ledgerPath), { recursive: true });
     const payload = {
       schemaVersion: 1,
       updatedAtMs: Date.now(),
       issuedLedger: issuedLedger.slice(0, 200)
     };
     const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
-    fs4.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
+    fs5.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
     });
-    fs4.renameSync(tmpPath, ledgerPath);
+    fs5.renameSync(tmpPath, ledgerPath);
   } catch (err) {
     console.warn("[OfflineLicenseCrypto] Durable ledger write warning:", err);
   }
@@ -24373,8 +26219,8 @@ function getOrInitializeServerSigningKeys() {
   }
   const keyFilePath = resolveSigningKeyFilePath();
   try {
-    if (fs4.existsSync(keyFilePath)) {
-      const storedJwk = JSON.parse(fs4.readFileSync(keyFilePath, "utf8"));
+    if (fs5.existsSync(keyFilePath)) {
+      const storedJwk = JSON.parse(fs5.readFileSync(keyFilePath, "utf8"));
       const privateKey2 = crypto6.createPrivateKey({ key: storedJwk, format: "jwk" });
       const publicKey2 = crypto6.createPublicKey(privateKey2);
       const publicKeyJwk2 = publicKey2.export({ format: "jwk" });
@@ -24389,13 +26235,13 @@ function getOrInitializeServerSigningKeys() {
   const publicKeyJwk = publicKey.export({ format: "jwk" });
   try {
     const privateKeyJwk = privateKey.export({ format: "jwk" });
-    fs4.mkdirSync(path5.dirname(keyFilePath), { recursive: true });
+    fs5.mkdirSync(path6.dirname(keyFilePath), { recursive: true });
     const tmpKeyPath = `${keyFilePath}.${process.pid}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
-    fs4.writeFileSync(tmpKeyPath, JSON.stringify(privateKeyJwk), {
+    fs5.writeFileSync(tmpKeyPath, JSON.stringify(privateKeyJwk), {
       encoding: "utf8",
       mode: 384
     });
-    fs4.renameSync(tmpKeyPath, keyFilePath);
+    fs5.renameSync(tmpKeyPath, keyFilePath);
   } catch {
   }
   cachedServerKeys = { privateKey, publicKeyJwk };
@@ -26230,7 +28076,7 @@ function createAutoelectricApiApp() {
     );
   };
   const trialStatusIpBuckets = /* @__PURE__ */ new Map();
-  app2.get("/api/autoelectric/trial/status", (req, res) => {
+  app2.get("/api/autoelectric/trial/status", async (req, res) => {
     const ipKey = `trial-status:${req.ip || req.socket.remoteAddress || "unknown"}`;
     const rateCheck = checkBucket(trialStatusIpBuckets, ipKey, 90, Date.now());
     if (!rateCheck.allowed) {
@@ -26241,11 +28087,15 @@ function createAutoelectricApiApp() {
       });
     }
     const deviceId = typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
+    const deviceFingerprint = typeof req.headers["x-vecl-device-fingerprint"] === "string" ? req.headers["x-vecl-device-fingerprint"].trim() : "";
     const authHeader = req.headers.authorization;
     const headerBearer = typeof authHeader === "string" && authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : void 0;
     const cookieToken = readCookieValue(req, TRIAL_SESSION_COOKIE_NAME);
     const candidateToken = headerBearer || cookieToken;
-    const deviceTrialEligibility = getDeviceTrialEligibility(deviceId);
+    const deviceTrialEligibility = await getDeviceTrialEligibilityWithCloudSync(
+      deviceId,
+      deviceFingerprint
+    );
     if (!candidateToken || !candidateToken.startsWith("vecl_trial_v1.")) {
       if (cookieToken) {
         clearTrialSessionCookie(req, res);
@@ -26274,7 +28124,7 @@ function createAutoelectricApiApp() {
           trial: null,
           trialToken: null,
           replacedByDeviceLabel: status.replacedByDeviceLabel ?? null,
-          deviceTrialEligibility: status.deviceTrialEligibility,
+          deviceTrialEligibility,
           serverNowMs: status.serverNowMs
         });
       }
@@ -26286,7 +28136,7 @@ function createAutoelectricApiApp() {
         trial: safeAccessState === "UNLICENSED" ? null : status.trial,
         trialToken: null,
         replacedByDeviceLabel: null,
-        deviceTrialEligibility: status.deviceTrialEligibility,
+        deviceTrialEligibility,
         serverNowMs: status.serverNowMs
       });
     }
@@ -26295,7 +28145,8 @@ function createAutoelectricApiApp() {
     }
     return res.json({
       status: "SUCCESS",
-      ...status
+      ...status,
+      deviceTrialEligibility
     });
   });
   app2.post("/api/autoelectric/trial/redeem", smallJsonParser, async (req, res) => {
@@ -26379,7 +28230,7 @@ function createAutoelectricApiApp() {
         },
         DEVICE_LIMIT_REACHED: {
           http: 403,
-          message: "Single-device trial limit reached. Self-service 4-hour trials are locked to their original device. Ask a Super Admin, Admin, or Professor for a switchable account pass."
+          message: "Single-device trial limit reached. Self-service free trials are locked to their original device. Ask a Super Admin, Admin, or Professor for a switchable account pass."
         },
         REDEMPTION_IN_PROGRESS: {
           http: 409,
@@ -26391,14 +28242,15 @@ function createAutoelectricApiApp() {
     }
   });
   app2.post("/api/autoelectric/trial/register", smallJsonParser, async (req, res) => {
-    const { technicianName, bayLabel, deviceId, durationHours } = req.body || {};
-    if (durationHours !== void 0 && durationHours !== null && durationHours !== 4) {
+    const { technicianName, bayLabel, deviceId, deviceFingerprint, durationHours } = req.body || {};
+    if (durationHours !== void 0 && durationHours !== null && Number(durationHours) !== SELF_SERVICE_TRIAL_DURATION_HOURS) {
       return res.status(403).json({
-        error: "Self-service free trial registration is strictly limited to 4 hours. Longer durations require a Super Admin, Admin, or Professor.",
+        error: "Self-service free trial registration is strictly limited to 30 minutes. Longer durations require a Super Admin, Admin, or Professor.",
         code: "DURATION_NOT_PERMITTED"
       });
     }
     const resolvedDeviceId = typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
+    const resolvedFingerprint = typeof deviceFingerprint === "string" && deviceFingerprint.trim() ? deviceFingerprint.trim() : typeof req.headers["x-vecl-device-fingerprint"] === "string" ? req.headers["x-vecl-device-fingerprint"].trim() : "";
     const ipRate = checkSelfServiceRegisterRateLimit(
       `trial-register-ip:${req.ip || req.socket.remoteAddress || "unknown"}`
     );
@@ -26421,11 +28273,24 @@ function createAutoelectricApiApp() {
         });
       }
     }
+    if (resolvedFingerprint) {
+      const fpRate = checkSelfServiceRegisterRateLimit(
+        `trial-register-fp:${resolvedFingerprint.slice(0, 80)}`
+      );
+      if (!fpRate.allowed) {
+        res.setHeader("Retry-After", String(fpRate.retryAfterSec || 60));
+        return res.status(429).json({
+          error: `Too many trial registration attempts for this device. Please wait ${fpRate.retryAfterSec}s before trying again.`,
+          code: "TRIAL_RATE_LIMITED"
+        });
+      }
+    }
     try {
       const result = await registerSelfServiceTrialPin({
         technicianName: typeof technicianName === "string" ? technicianName : "",
         bayLabel: typeof bayLabel === "string" ? bayLabel : void 0,
-        deviceId: resolvedDeviceId
+        deviceId: resolvedDeviceId,
+        deviceFingerprint: resolvedFingerprint
       });
       setTrialSessionCookie(req, res, result.trialToken, result.record.expiresAtMs);
       return res.status(201).json({
@@ -26434,16 +28299,22 @@ function createAutoelectricApiApp() {
         trialToken: result.trialToken,
         plainPin: result.plainPin,
         formattedPin: result.formattedPin,
-        deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId),
+        deviceTrialEligibility: await getDeviceTrialEligibilityWithCloudSync(
+          resolvedDeviceId,
+          resolvedFingerprint
+        ),
         serverNowMs: result.serverNowMs
       });
     } catch (err) {
       const rawCode = err instanceof Error ? err.message : "TRIAL_REGISTRATION_FAILED";
       if (rawCode === "DEVICE_TRIAL_ALREADY_USED") {
         return res.status(403).json({
-          error: "This device has already used its one-time 4-hour free trial. Enter an 8-digit access PIN issued by a Super Admin, Admin, or Professor to continue.",
+          error: "This device has already used its one-time 30-minute free trial. Enter an 8-digit access PIN issued by a Super Admin, Admin, or Professor to continue.",
           code: "DEVICE_TRIAL_ALREADY_USED",
-          deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId)
+          deviceTrialEligibility: await getDeviceTrialEligibilityWithCloudSync(
+            resolvedDeviceId,
+            resolvedFingerprint
+          )
         });
       }
       const map = {
@@ -26912,13 +28783,16 @@ function createAutoelectricApiApp() {
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
     smallJsonParser,
-    (req, res) => {
+    async (req, res) => {
       hydrateAdminTrialRegistryFromRequest(req);
       const { deviceIdHash } = req.body || {};
       if (!deviceIdHash || typeof deviceIdHash !== "string") {
         return res.status(400).json({ error: "Missing deviceIdHash.", code: "INVALID_REQUEST" });
       }
-      const result = resetClaimedFreeTrialDevice(deviceIdHash, resolveAdminActor(req));
+      const result = await resetClaimedFreeTrialDeviceWithCloudSync(
+        deviceIdHash,
+        resolveAdminActor(req)
+      );
       if (!result.removed) {
         return res.status(404).json({
           error: "Marked free-trial device record not found.",

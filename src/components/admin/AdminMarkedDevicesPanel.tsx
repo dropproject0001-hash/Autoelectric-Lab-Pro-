@@ -29,7 +29,7 @@ export const AdminMarkedDevicesPanel: React.FC<AdminMarkedDevicesPanelProps> = (
   return (
     <div className="space-y-3" data-testid="marked-devices-panel">
       <div className="rounded-md border border-[#FFB020]/40 bg-[#181207] px-3 py-2.5 font-mono text-[11px] text-[#FFE0A3]">
-        Devices listed below have already claimed their one-time 4-hour free trial and cannot
+        Devices listed below have already claimed their one-time 30-minute free trial and cannot
         generate another free trial. They may still enter any Staff-issued 8-digit PIN, or you may
         reset a device mark below if an exception is needed.
       </div>
@@ -56,7 +56,7 @@ export const AdminMarkedDevicesPanel: React.FC<AdminMarkedDevicesPanelProps> = (
               <tr>
                 <td colSpan={5} className="px-3 py-5 text-center text-[#91A4BD]">
                   {adminClaimedDevices.length === 0
-                    ? 'No devices have claimed a self-service 4-hour free trial yet.'
+                    ? 'No devices have claimed a self-service 30-minute free trial yet.'
                     : 'No marked devices match the active search filter.'}
                 </td>
               </tr>

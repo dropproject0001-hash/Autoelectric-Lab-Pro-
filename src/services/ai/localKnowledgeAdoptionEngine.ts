@@ -65,6 +65,11 @@ import {
   getAllIngestedVehicleProfiles,
   searchStartMyCarKnowledge,
 } from '../startMyCarKnowledgeService';
+import {
+  getAllPhBracketRecords,
+  getPhOemBracketModelCoverage,
+  searchPhOemBracketRecords,
+} from '../phOemBracketKnowledgeService';
 import { listAdaptiveKnowledgeQueue } from './adaptiveKnowledgeEngine';
 import { formatEvidenceHeader } from './evidenceHierarchy';
 import { expandSemanticAutomotiveTokens } from './localKnowledgeDB';
@@ -77,6 +82,7 @@ export type KnowledgeAdoptionStore =
   | 'FUSE_BOX_INFO'
   | 'START_MY_CAR'
   | 'PH_TROUBLE_SCENARIOS'
+  | 'PH_OEM_BRACKET_CATALOG'
   | 'ARCHIVE_ORG_TOYOTA'
   | 'ADAPTIVE_KNOWLEDGE'
   | 'OEM_AUTOMOTIVE_CATALOG'
@@ -214,7 +220,7 @@ export function extractAutomotiveQueryEntities(query: string): ExtractedAutomoti
     (years.length > 0 && /\b(ecu|ecm|pcm|pinout|wiring|diagram|fuse|relay|oem)\b/i.test(query));
 
   const asksForPinoutOrSpec =
-    /\b(pinout|pin\s*out|wiring|diagram|schematic|connector|cavity|wire\s*color|voltage\s*spec|resistance\s*spec|boot\s*mode|ecu\s*pin|ecm\s*pin|pcm\s*pin|5v\s*ref|vref\s*pin)\b/i.test(
+    /\b(pinout|pin\s*out|wiring|diagram|schematic|connector|cavity|wire\s*color|(?:voltage|resistance)\s*(?:spec|specs|table|value|values|chart)|boot\s*mode|ecu\s*pin|ecm\s*pin|pcm\s*pin|5v\s*ref|vref\s*pin)\b/i.test(
       query
     );
 
@@ -279,6 +285,7 @@ export function adoptMultiStoreLocalKnowledge(params: {
     'FUSE_BOX_INFO',
     'START_MY_CAR',
     'PH_TROUBLE_SCENARIOS',
+    'PH_OEM_BRACKET_CATALOG',
     'ADAPTIVE_KNOWLEDGE',
     'VERIFIED_LOCAL_CACHE',
   ];
@@ -792,6 +799,100 @@ export function adoptMultiStoreLocalKnowledge(params: {
     }
   }
 
+  // 5b. Philippine OEM Vehicle Bracket Catalog (2000-2026 filtered & deduplicated)
+  // Surfaces partial OEM specs with source-count caveats, flags non-transferable market manuals,
+  // and keeps low_rating leads opt-in via includeUnverified.
+  if (tokens.length > 0 || detectedMake || detectedModel) {
+    const bracketHits = searchPhOemBracketRecords({
+      query,
+      make: detectedMake,
+      model: detectedModel,
+      includeUnverified: Boolean(params.includeUnverified),
+      includeNonTransferable: true,
+    }).slice(0, 4);
+
+    const specificTokens = tokens.filter(
+      (t) =>
+        t !== detectedMake &&
+        t !== detectedModel &&
+        t.replace(/-/g, '') !== detectedModel?.replace(/-/g, '')
+    );
+
+    for (const hit of bracketHits) {
+      const { make, model, record, yearsLabel, engineNotes, researchLog } = hit.entry;
+      const specHay = [
+        record.parameter,
+        record.value || '',
+        record.note || '',
+        record.sources.join(' '),
+        record.marketMismatchWarning || '',
+        engineNotes.join(' '),
+        yearsLabel,
+      ]
+        .join(' ')
+        .toLowerCase();
+      const specificMatches = specificTokens.filter((t) => specHay.includes(t));
+
+      // Prevent unrelated bracket entries (including non-transferable market advisories) from firing on unrelated queries
+      if (
+        specificTokens.length > 0 &&
+        specificMatches.length === 0 &&
+        (record.marketTransferable !== false || (!detectedMake && !detectedModel))
+      ) {
+        continue;
+      }
+
+      const isNonTransferable = record.marketTransferable === false;
+      const isOemPartial = record.tier === 'oem' && !isNonTransferable;
+      const evidenceLevel: EvidenceHierarchyLevel = isOemPartial
+        ? 'TECHNICIAN_CONFIRMED'
+        : 'UNVERIFIED_DB';
+
+      const caveatBadge = isNonTransferable
+        ? '[NON-TRANSFERABLE MARKET SPEC]'
+        : isOemPartial
+          ? `[OEM Partial · ${record.source_count}/3 unique sources]`
+          : `[Low-Rating Lead · ${record.source_count}/3 sources]`;
+
+      const summaryBody = isNonTransferable
+        ? `${record.marketMismatchWarning || record.note || record.value || record.parameter}`
+        : `${record.value || record.note || record.parameter}${record.note ? ` — ${record.note}` : ''}${researchLog[0] ? ` | Note: ${researchLog[0]}` : ''}`;
+
+      const itemSafetyNotes: string[] = [];
+      if (record.marketMismatchWarning) {
+        itemSafetyNotes.push(record.marketMismatchWarning);
+      } else if (isOemPartial) {
+        itemSafetyNotes.push(
+          `OEM Partial (${record.source_count}/3 unique sources): verify ECU part number before physical probing.`
+        );
+      }
+
+      candidates.push({
+        id: `adopt-phbracket-${record.canonicalDedupeKey.replace(/[^a-z0-9]+/gi, '-')}`,
+        store: 'PH_OEM_BRACKET_CATALOG',
+        title: `${make} ${model} (${yearsLabel === 'all' ? 'PH Bracket' : yearsLabel}) — ${record.parameter.replace(/_/g, ' ')} ${caveatBadge}`,
+        summary: summaryBody.slice(0, 320),
+        sourceDocument: record.sources.join(' | '),
+        pageOrSection: `PH Bracket / ${make} ${model} / ${record.tier}`,
+        revision: `${record.status} (${record.source_count}/3)`,
+        evidenceLevel,
+        score: isNonTransferable
+          ? 74 + specificMatches.length * 14
+          : isOemPartial
+            ? 66 + specificMatches.length * 16
+            : 44 + specificMatches.length * 10,
+        specsText: isNonTransferable
+          ? record.marketMismatchWarning || 'Non-transferable external market manual'
+          : `${record.value || ''} ${record.sources.join(' ')} ${engineNotes.join(' ')}`.trim(),
+        actionTab:
+          record.parameter.includes('pinout') || record.parameter.includes('terminal')
+            ? 'ECU_PINOUT'
+            : 'REPAIR_GUIDE',
+        safetyGateNotes: itemSafetyNotes.length > 0 ? itemSafetyNotes : undefined,
+      });
+    }
+  }
+
   // 6. Archive.org Toyota Manuals (strictly opt-in via includeUnverified)
   if (params.includeUnverified && (tokens.length > 0 || /\btoyota\b/i.test(lowerQuery))) {
     const archiveHits = searchArchiveOrgToyotaManuals({ query }).slice(0, 3);
@@ -926,7 +1027,9 @@ export function fuseLocalVerifiedKnowledge(params: {
         it.store === 'FUSE_BOX_INFO' ||
         it.store === 'START_MY_CAR' ||
         it.store === 'OEM_PCB_HARDWARE_SPECS' ||
-        it.store === 'ECU_REPAIR_KB')
+        it.store === 'ECU_REPAIR_KB' ||
+        (it.store === 'PH_OEM_BRACKET_CATALOG' &&
+          it.id.includes('ecm-battery-terminal-g46-3')))
   );
 
   const hasVerifiedOemMatch = oemPinoutItems.some((it) => {
@@ -1009,10 +1112,38 @@ export function fuseLocalVerifiedKnowledge(params: {
     missingIdentityFields.push('Connector ID (Pin Count / Keyway)');
   }
 
+  const bracketCoverage = getPhOemBracketModelCoverage(
+    params.make || entities.makes[0],
+    params.model || entities.models[0]
+  );
+  const bracketNotes: string[] = [];
+  if (bracketCoverage) {
+    if (bracketCoverage.isCoverageGapModel) {
+      bracketNotes.push(
+        `PH Bracket Coverage Gap (${bracketCoverage.make} ${bracketCoverage.model}): 0 OEM or aftermarket specs captured yet${
+          bracketCoverage.phTroubleMentions
+            ? ` (${bracketCoverage.phTroubleMentions} diagnostic scenarios exist in PH Trouble Scenarios store)`
+            : ''
+        }; OEM=${bracketCoverage.tierStatus.oem}, Aftermarket=${bracketCoverage.tierStatus.aftermarket}.`
+      );
+    }
+    for (const r of bracketCoverage.records) {
+      if (r.marketTransferable === false && r.marketMismatchWarning) {
+        bracketNotes.push(r.marketMismatchWarning);
+      }
+    }
+    for (const log of bracketCoverage.researchLog) {
+      bracketNotes.push(
+        `PH Bracket Research Note (${bracketCoverage.make} ${bracketCoverage.model}): ${log}`
+      );
+    }
+  }
+
   const safetyGateNotes = Array.from(
     new Set([
       ...safetyGates.map((g) => `${g.title}: ${g.prompt}`),
       ...adoption.items.flatMap((it) => it.safetyGateNotes || []),
+      ...bracketNotes,
       ...restrictedModels.map(
         (r) => `${r.brandLabel} ${r.modelName} [${r.status}]: ${r.restrictionReason}`
       ),
@@ -1215,6 +1346,7 @@ export function runEndToEndCalibrationAudit(): EndToEndCalibrationReport {
   const archiveManuals = getAllArchiveOrgToyotaManuals();
   const oscWaveforms = getAllOscilloscopeWaveforms();
   const pcbComponents = getAllEcuPcbComponents();
+  const phBracketEntries = getAllPhBracketRecords();
 
   const storeAudits: StoreDuplicateAuditEntry[] = [
     auditKeys('Catalog Manufacturers (slug)', catalog.manufacturers.map((m) => m.slug.toLowerCase())),
@@ -1240,6 +1372,10 @@ export function runEndToEndCalibrationAudit(): EndToEndCalibrationReport {
         (r) => `${r.title.toLowerCase().replace(/\s+/g, ' ').trim()}|${r.modelSlug}|${r.yearsLabel}`
       )
     ),
+    auditKeys(
+      'PH OEM Bracket Catalog (canonicalDedupeKey)',
+      phBracketEntries.map((e) => e.record.canonicalDedupeKey.toLowerCase())
+    ),
     auditKeys('ECU PCB Repair KB (id)', REPAIR_KNOWLEDGE_BASE.map((a) => a.id)),
     auditKeys('PH Trouble Scenarios All 4 Batches (id)', PH_TROUBLE_SCENARIOS_ALL.map((s) => s.id)),
   ];
@@ -1254,6 +1390,7 @@ export function runEndToEndCalibrationAudit(): EndToEndCalibrationReport {
     catalog.repairReferences.length +
     fbiProfiles.length +
     smcProfiles.length +
+    phBracketEntries.length +
     REPAIR_KNOWLEDGE_BASE.length +
     PH_TROUBLE_SCENARIOS_ALL.length;
 

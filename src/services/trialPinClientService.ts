@@ -6,20 +6,23 @@
 import {
   getDefaultWorkstationLabel,
   getOrCreateWorkstationDeviceId,
+  getOrCreateWorkstationFingerprint,
 } from './licenseClientService';
 import { firebaseAuth } from '../lib/firebase';
 import {
   fetchRegistryVaultFromFirestore,
+  loadPersistedFreeTrialClaimHint,
   loadPersistedRegistryVaultToken,
   loadPersistedTrialSessionToken,
   savePersistedAdminSessionToken,
+  savePersistedFreeTrialClaimHint,
   savePersistedRegistryVaultToken,
   savePersistedTrialSessionToken,
 } from './trialFirestoreSyncService';
 
 const MAX_ADMIN_VAULT_HEADER_BYTES = 8192;
 
-export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
+export type TrialDurationHours = 0.5 | 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
 export type AccountOrigin = 'SELF_SERVICE' | 'STAFF_ISSUED';
 export type StaffRole = 'SUPER_ADMIN' | 'ADMIN' | 'PROFESSOR';
@@ -51,6 +54,9 @@ export function formatTrialDurationLabel(
   durationHours: number,
   style: 'short' | 'full' = 'short'
 ): string {
+  if (durationHours === 0.5) {
+    return style === 'short' ? '30m' : '30 Minutes';
+  }
   const match = TRIAL_DURATION_PRESETS.find((preset) => preset.hours === durationHours);
   if (match) {
     return style === 'short' ? match.shortLabel : match.fullLabel;
@@ -62,7 +68,7 @@ export function formatStaffRoleLabel(role: AccountIssuerRole | StaffRole | null 
   if (role === 'SUPER_ADMIN') return 'Super Admin';
   if (role === 'ADMIN') return 'Admin';
   if (role === 'PROFESSOR') return 'Professor';
-  if (role === 'SELF_SERVICE') return 'Self-Service 4h';
+  if (role === 'SELF_SERVICE') return 'Self-Service 30m';
   return 'Staff';
 }
 
@@ -220,11 +226,9 @@ export class TrialRegistrationError extends Error {
 
 const LOCAL_FREE_TRIAL_HINT_KEY = 'vecl_free_trial_claimed_v1';
 
-export function readLocalFreeTrialHint(): DeviceTrialEligibility | null {
+function parseFreeTrialHintJson(raw: string | null): DeviceTrialEligibility | null {
+  if (!raw) return null;
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(LOCAL_FREE_TRIAL_HINT_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DeviceTrialEligibility>;
     if (!parsed.hasUsedFreeTrial) return null;
     return {
@@ -238,11 +242,38 @@ export function readLocalFreeTrialHint(): DeviceTrialEligibility | null {
   }
 }
 
-export function syncLocalFreeTrialHint(eligibility: DeviceTrialEligibility | undefined | null): void {
+export function readLocalFreeTrialHint(): DeviceTrialEligibility | null {
   try {
-    if (typeof window === 'undefined' || !window.localStorage || !eligibility) return;
-    if (eligibility.hasUsedFreeTrial) {
-      window.localStorage.setItem(LOCAL_FREE_TRIAL_HINT_KEY, JSON.stringify(eligibility));
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return parseFreeTrialHintJson(window.localStorage.getItem(LOCAL_FREE_TRIAL_HINT_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export async function readDurableFreeTrialHint(): Promise<DeviceTrialEligibility | null> {
+  const local = readLocalFreeTrialHint();
+  if (local) return local;
+  const fromIdb = await loadPersistedFreeTrialClaimHint();
+  const parsed = parseFreeTrialHintJson(fromIdb);
+  if (parsed && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(LOCAL_FREE_TRIAL_HINT_KEY, JSON.stringify(parsed));
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  return parsed;
+}
+
+export function syncLocalFreeTrialHint(eligibility: DeviceTrialEligibility | undefined | null): void {
+  if (!eligibility) return;
+  const serialized = eligibility.hasUsedFreeTrial ? JSON.stringify(eligibility) : null;
+  void savePersistedFreeTrialClaimHint(serialized);
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (serialized) {
+      window.localStorage.setItem(LOCAL_FREE_TRIAL_HINT_KEY, serialized);
     } else {
       window.localStorage.removeItem(LOCAL_FREE_TRIAL_HINT_KEY);
     }
@@ -379,9 +410,13 @@ export async function buildUnifiedApiHeaders(
   extra: Record<string, string> = {},
   forceRefresh = false
 ): Promise<Record<string, string>> {
-  const bearer = await getClientBearerToken(forceRefresh);
+  const [bearer, fingerprint] = await Promise.all([
+    getClientBearerToken(forceRefresh),
+    getOrCreateWorkstationFingerprint(),
+  ]);
   return {
     'X-VECL-Device-Id': getOrCreateWorkstationDeviceId(),
+    ...(fingerprint ? { 'X-VECL-Device-Fingerprint': fingerprint } : {}),
     ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
     ...extra,
   };
@@ -416,16 +451,18 @@ export function inspectAndHandleTrialErrorPayload(
 
 export async function fetchTrialDeviceStatus(): Promise<TrialDeviceStatusResponse> {
   const deviceId = getOrCreateWorkstationDeviceId();
-  if (!inMemoryTrialToken) {
-    const persistedTrialToken = await loadPersistedTrialSessionToken();
-    if (persistedTrialToken) {
-      inMemoryTrialToken = persistedTrialToken;
-    }
+  const [fingerprint, persistedTrialToken] = await Promise.all([
+    getOrCreateWorkstationFingerprint(),
+    inMemoryTrialToken ? Promise.resolve(inMemoryTrialToken) : loadPersistedTrialSessionToken(),
+  ]);
+  if (!inMemoryTrialToken && persistedTrialToken) {
+    inMemoryTrialToken = persistedTrialToken;
   }
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-VECL-Device-Id': deviceId,
+    ...(fingerprint ? { 'X-VECL-Device-Fingerprint': fingerprint } : {}),
     ...(inMemoryTrialToken ? { Authorization: `Bearer ${inMemoryTrialToken}` } : {}),
   };
 
@@ -519,17 +556,20 @@ export async function registerSelfServiceTrialClient(params: {
   serverNowMs: number;
 }> {
   const deviceId = getOrCreateWorkstationDeviceId();
+  const deviceFingerprint = await getOrCreateWorkstationFingerprint();
   const res = await fetch('/api/autoelectric/trial/register', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-VECL-Device-Id': deviceId,
+      ...(deviceFingerprint ? { 'X-VECL-Device-Fingerprint': deviceFingerprint } : {}),
     },
     body: JSON.stringify({
       technicianName: (params.technicianName || '').trim(),
       bayLabel: (params.bayLabel || getDefaultWorkstationLabel()).trim(),
       deviceId,
+      ...(deviceFingerprint ? { deviceFingerprint } : {}),
     }),
   });
 

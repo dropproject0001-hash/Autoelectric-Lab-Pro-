@@ -755,7 +755,7 @@ export function processVoiceCoachTurn(params: {
           : `Wait lang po — walang verified OEM pinout o wiring spec sa database para dito${restrictedNote ? ` (${restrictedNote})` : ''}. Hindi po ako manghuhula ng pin number o boltahe. Pakibigay ang Vehicle Year, Engine Code, at ECU Part Number para maituloy natin.`
       );
       const whyTipEcu = sanitizeToNaturalTaglish(
-        fusion.safetyGateNotes[0] ||
+        fusion.safetyGateNotes.slice(0, 2).join(' | ') ||
           (lang === 'EN'
             ? 'Never power or probe an ECU using sibling-model pinouts. Verify the label printed on the ECU case.'
             : 'Huwag manghula o gumamit ng pinout ng ibang model. I-verify muna ang ECU part number label.')
@@ -813,22 +813,29 @@ export function processVoiceCoachTurn(params: {
       const contextPrefixTL = resolvedTurn.resolvedContextSummary
         ? `${resolvedTurn.resolvedContextSummary}. `
         : '';
+      const isUnverifiedFusionTop = top.evidenceLevel === 'UNVERIFIED_DB';
       const spokenFusion = sanitizeToNaturalTaglish(
-        lang === 'EN'
-          ? `${contextPrefixTL}From verified ${multiStoreList} data (${top.title}): ${top.summary}`
-          : `${contextPrefixTL}Sige po, base sa verified ${multiStoreList} database (${top.title}): ${top.summary}`
+        isUnverifiedFusionTop
+          ? lang === 'EN'
+            ? `${contextPrefixTL}From unverified/partial ${multiStoreList} lead (${top.title}): ${top.summary}`
+            : `${contextPrefixTL}Paalala po, partial o unverified lead ito mula sa ${multiStoreList} (${top.title}): ${top.summary}`
+          : lang === 'EN'
+            ? `${contextPrefixTL}From verified ${multiStoreList} data (${top.title}): ${top.summary}`
+            : `${contextPrefixTL}Sige po, base sa verified ${multiStoreList} database (${top.title}): ${top.summary}`
       );
       const provenance: VoiceKnowledgeProvenance =
         top.evidenceLevel === 'VERIFIED_OEM'
           ? 'VERIFIED_OEM_REFERENCE'
           : top.evidenceLevel === 'SIMULATED_RESULT'
             ? 'UNIVERSAL_BENCH_TRAINER'
-            : 'CURATED_DIAGNOSTIC_DATABASE';
+            : isUnverifiedFusionTop
+              ? 'UNVERIFIED_INFORMATION'
+              : 'CURATED_DIAGNOSTIC_DATABASE';
       const whyFusion = sanitizeToNaturalTaglish(
-        fusion.safetyGateNotes[0] ||
+        fusion.safetyGateNotes.slice(0, 2).join(' | ') ||
           (lang === 'EN'
-            ? `Verified source: ${top.sourceDocument} (${top.pageOrSection}). Always confirm ground continuity before energizing.`
-            : `Verified source: ${top.sourceDocument} (${top.pageOrSection}). I-verify ang ground continuity bago mag-energize.`)
+            ? `Source: ${top.sourceDocument} (${top.pageOrSection}). Always confirm ground continuity before energizing.`
+            : `Source: ${top.sourceDocument} (${top.pageOrSection}). I-verify ang ground continuity bago mag-energize.`)
       );
       const tabFromStore: LabTab | undefined =
         top.actionTab === 'BENCH_LAB' ||

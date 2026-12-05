@@ -6,10 +6,15 @@
 import React, { useId } from 'react';
 import {
   APP_ACADEMY_BANNER_SRC,
+  APP_LOGO_SRC,
   APP_STUDIO_CARDS_SHEET_SRC,
   RAMTI_SUBTITLE_LINES,
   RAMTI_TRADEMARK_WORDMARK,
 } from '../../constants/branding';
+import {
+  computeWireFlowDurationSec,
+  type UiEffectsMode,
+} from '../../utils/uiEffects';
 
 export type RamtiModuleIconName =
   | 'home'
@@ -758,6 +763,8 @@ export interface RamtiStudioVisualCardProps {
   compact?: boolean;
   isActive?: boolean;
   metaBadge?: string;
+  effectsMode?: UiEffectsMode;
+  isBenchPowered?: boolean;
 }
 
 const STUDIO_METADATA: Record<
@@ -808,38 +815,66 @@ const STUDIO_METADATA: Record<
 };
 
 /**
- * Branded RAMTi Studio & Tool Visual Card matching the uploaded Studio & Academy reference cards.
+ * Branded RAMTi Studio & Tool Visual Card with holographic depth, alloy sheen,
+ * and live diagnostic vector motion scaled to the active Effects tier.
  */
 export const RamtiStudioVisualCard: React.FC<RamtiStudioVisualCardProps> = React.memo(
-  ({ studio, onClick, compact = false, isActive = false, metaBadge }) => {
+  ({
+    studio,
+    onClick,
+    compact = false,
+    isActive = false,
+    metaBadge,
+    effectsMode = 'full',
+    isBenchPowered = false,
+  }) => {
     const info = STUDIO_METADATA[studio];
     const bgSrc =
       info.bannerType === 'academy' ? APP_ACADEMY_BANNER_SRC : APP_STUDIO_CARDS_SHEET_SRC;
+    const isFullFx = effectsMode === 'full';
+    const isAnimated = effectsMode !== 'reduced';
 
     return (
       <button
         type="button"
         onClick={onClick}
         data-testid={`ramti-studio-card-${studio}`}
-        className={`group relative w-full overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
+        data-effects-mode={effectsMode}
+        className={`oem-instrument-card group relative w-full overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
           isActive
-            ? 'border-[#19C8F5] bg-[#0E2238]/90 shadow-[0_0_20px_rgba(25,200,245,0.25)]'
-            : 'border-[#203653] bg-[#08101D]/90 hover:border-[#19C8F5]/70 hover:bg-[#0D1A2D]'
+            ? 'border-[#19C8F5] bg-gradient-to-br from-[#0F2740]/95 via-[#09182A]/95 to-[#06101D] shadow-[0_0_22px_rgba(25,200,245,0.28)]'
+            : 'border-[#203653] bg-gradient-to-br from-[#0B1728]/95 via-[#07101D]/96 to-[#050A14] hover:border-[#19C8F5]/75 hover:bg-[#0D1A2D]'
         } ${compact ? 'p-2.5' : 'p-3.5'}`}
       >
-        {/* Subtle Reference Asset Backdrop */}
+        {/* Left Precision Edge Accent Rail */}
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-2 left-0 w-[2.5px] rounded-r-full transition-colors duration-200 ${
+            isActive
+              ? 'bg-[#19C8F5] shadow-[0_0_8px_rgba(25,200,245,0.8)]'
+              : isBenchPowered
+                ? 'bg-[#19C8F5]/55 group-hover:bg-[#19C8F5]'
+                : 'bg-[#2B486E]/70 group-hover:bg-[#19C8F5]/80'
+          }`}
+        />
+
+        {/* Deep Masked Reference Backdrop + Holographic Micro-Grid */}
         <img
           src={bgSrc}
           alt=""
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-15 mix-blend-screen transition-opacity group-hover:opacity-25"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20 mix-blend-screen transition-all duration-300 group-hover:opacity-32 group-hover:scale-[1.03]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_85%_20%,rgba(25,200,245,0.14),transparent_56%)] opacity-80"
         />
 
-        <div className="relative z-10 flex flex-col gap-2">
+        <div className="relative z-10 flex flex-col gap-2 pl-1">
           {/* Top RAMTi Brand Strip */}
-          <div className="flex items-center justify-between gap-2 border-b border-[#203653]/80 pb-1.5">
+          <div className="flex items-center justify-between gap-2 border-b border-[#203653]/85 pb-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
-              <RamtiVectorEmblem size={18} variant="flat-white" />
+              <RamtiVectorEmblem size={18} variant="cyan-circuit" />
               <span className="font-hud text-[11px] font-extrabold tracking-[0.18em] text-[#EAF3FF]">
                 RAMTi
               </span>
@@ -847,15 +882,27 @@ export const RamtiStudioVisualCard: React.FC<RamtiStudioVisualCardProps> = React
                 Ruben AutoMotive · Modern Technology · Innovation
               </span>
             </div>
-            <span className="shrink-0 rounded border border-[#19C8F5]/40 bg-[#050A12]/90 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-[#19C8F5]">
+            <span
+              className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold transition-colors ${
+                isActive
+                  ? 'border-[#19C8F5]/80 bg-[#19C8F5]/18 text-[#EAF3FF]'
+                  : 'border-[#19C8F5]/45 bg-[#050A12]/90 text-[#19C8F5] group-hover:border-[#19C8F5]/80'
+              }`}
+            >
               {metaBadge || info.badge}
             </span>
           </div>
 
           {/* Schematic Vector Artwork Viewport */}
-          <div className="relative flex items-center justify-between gap-3 rounded-lg border border-[#203653]/70 bg-[#040912]/85 px-3 py-2">
+          <div className="relative flex items-center justify-between gap-3 overflow-hidden rounded-lg border border-[#243E61]/85 bg-gradient-to-r from-[#040912]/92 via-[#06101E]/90 to-[#081628]/88 px-3 py-2 shadow-[inset_0_1px_0_rgba(25,200,245,0.08)]">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#19C8F5]/40 bg-[#0A1424] text-[#EAF3FF] group-hover:border-[#19C8F5]">
+              <div
+                className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-all duration-200 ${
+                  isActive
+                    ? 'border-[#19C8F5] bg-[#0B1E36] text-[#EAF3FF] shadow-[0_0_12px_rgba(25,200,245,0.3)]'
+                    : 'border-[#19C8F5]/40 bg-[#0A1424] text-[#EAF3FF] group-hover:border-[#19C8F5]/85 group-hover:shadow-[0_0_10px_rgba(25,200,245,0.22)]'
+                }`}
+              >
                 <RamtiModuleIcon name={studio} size={22} active={isActive} />
               </div>
               <div className="min-w-0">
@@ -868,67 +915,128 @@ export const RamtiStudioVisualCard: React.FC<RamtiStudioVisualCardProps> = React
               </div>
             </div>
 
-            {/* Studio-Specific Mini Flat-Vector Graphic */}
+            {/* Studio-Specific Animated Holographic Mini-Graphic */}
             <svg
-              width="58"
-              height="28"
-              viewBox="0 0 58 28"
+              width="60"
+              height="30"
+              viewBox="0 0 60 30"
               fill="none"
               aria-hidden="true"
-              className="shrink-0 opacity-85 group-hover:opacity-100"
+              className="shrink-0 opacity-90 transition-opacity group-hover:opacity-100"
             >
+              {/* Subtle Calibration Micro-Grid */}
+              <path
+                d="M2 15H58M30 2V28"
+                stroke="#19C8F5"
+                strokeOpacity="0.12"
+                strokeWidth="0.7"
+              />
               {studio === 'academy_lab' && (
                 <>
-                  <path d="M12 6L4 10L12 14L20 10L12 6Z" stroke="#EAF3FF" strokeWidth="1.3" />
-                  <rect x="26" y="6" width="12" height="16" rx="1.5" stroke="#19C8F5" strokeWidth="1.3" />
-                  <path d="M28 12L31 9L34 15L36 12" stroke="#EAF3FF" strokeWidth="1.2" />
-                  <rect x="42" y="7" width="13" height="11" rx="1.5" stroke="#EAF3FF" strokeWidth="1.3" />
+                  <path d="M12 7L4 11L12 15L20 11L12 7Z" stroke="#EAF3FF" strokeWidth="1.3" />
+                  <rect
+                    x="25"
+                    y="6"
+                    width="14"
+                    height="18"
+                    rx="1.8"
+                    stroke="#19C8F5"
+                    strokeWidth="1.3"
+                  />
+                  <path
+                    d="M27 15L30 10L33 19L36 14L38 15"
+                    stroke={isBenchPowered ? '#20D889' : '#EAF3FF'}
+                    strokeWidth="1.3"
+                    strokeLinecap="round"
+                    strokeDasharray={isFullFx ? '10 6' : undefined}
+                    className={isFullFx ? 'studio-card-wave-flow' : undefined}
+                  />
+                  <rect x="43" y="8" width="13" height="12" rx="1.8" stroke="#EAF3FF" strokeWidth="1.3" />
                 </>
               )}
               {studio === 'scenario_lookup' && (
                 <>
-                  <rect x="2" y="4" width="34" height="20" rx="2" stroke="#91A4BD" strokeWidth="1.1" />
-                  <text x="6" y="13" fill="#EAF3FF" fontSize="6" fontFamily="JetBrains Mono, monospace">
+                  <rect x="2" y="4" width="35" height="22" rx="2" stroke="#6E8BAE" strokeWidth="1.1" />
+                  {isFullFx && (
+                    <rect
+                      x="4"
+                      y="9"
+                      width="31"
+                      height="6"
+                      rx="1"
+                      fill="#19C8F5"
+                      fillOpacity="0.18"
+                      className="studio-card-dtc-sweep"
+                    />
+                  )}
+                  <text x="6" y="13.5" fill="#EAF3FF" fontSize="6.2" fontFamily="JetBrains Mono, monospace">
                     P0301
                   </text>
-                  <text x="6" y="20" fill="#19C8F5" fontSize="6" fontFamily="JetBrains Mono, monospace">
+                  <text x="6" y="21.5" fill="#19C8F5" fontSize="6.2" fontFamily="JetBrains Mono, monospace">
                     P0302
                   </text>
-                  <circle cx="44" cy="13" r="6" stroke="#EAF3FF" strokeWidth="1.6" />
-                  <path d="M48.5 17.5L54 23" stroke="#19C8F5" strokeWidth="2" strokeLinecap="round" />
+                  <circle
+                    cx="45.5"
+                    cy="13.5"
+                    r="6"
+                    stroke="#EAF3FF"
+                    strokeWidth="1.6"
+                    className={isAnimated ? 'transition-transform duration-200 group-hover:scale-105' : undefined}
+                  />
+                  <path d="M50 18L55.5 23.5" stroke="#19C8F5" strokeWidth="2" strokeLinecap="round" />
                 </>
               )}
               {studio === 'ai_diagnostic_studio' && (
                 <>
                   <path
-                    d="M3 14C7 4, 11 4, 15 14C19 24, 23 24, 27 14C31 4, 35 4, 39 14"
+                    d="M3 15C7 5, 11 5, 15 15C19 25, 23 25, 27 15C31 5, 35 5, 39 15"
                     stroke="#19C8F5"
-                    strokeWidth="1.5"
+                    strokeWidth="1.1"
+                    strokeOpacity="0.35"
                   />
-                  <path d="M43 20L46 10L49 18L52 8L55 19" stroke="#EAF3FF" strokeWidth="1.2" />
+                  <path
+                    d="M3 15C7 5, 11 5, 15 15C19 25, 23 25, 27 15C31 5, 35 5, 39 15"
+                    stroke={isBenchPowered ? '#20D889' : '#19C8F5'}
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeDasharray={isFullFx ? '18 14' : undefined}
+                    className={isFullFx ? 'studio-card-wave-flow' : undefined}
+                  />
+                  <path
+                    d="M44 21L47 10L50 18L53 8L56 20"
+                    stroke="#EAF3FF"
+                    strokeWidth="1.3"
+                    strokeLinecap="round"
+                  />
                 </>
               )}
               {studio === 'bench_fault_isolation' && (
                 <>
-                  <path d="M4 8H18V20H4V8Z" stroke="#91A4BD" strokeWidth="1.1" />
-                  <path d="M8 14H14M11 11V17" stroke="#19C8F5" strokeWidth="1.3" />
-                  <rect x="23" y="6" width="14" height="16" rx="1.5" stroke="#EAF3FF" strokeWidth="1.4" />
-                  <circle cx="48" cy="14" r="4" stroke="#19C8F5" strokeWidth="1.3" />
+                  <path d="M4 8H19V22H4V8Z" stroke="#91A4BD" strokeWidth="1.1" />
+                  <path d="M8 15H15M11.5 11.5V18.5" stroke="#19C8F5" strokeWidth="1.4" />
+                  <rect x="24" y="6" width="14" height="18" rx="1.8" stroke="#EAF3FF" strokeWidth="1.4" />
+                  <circle cx="49" cy="15" r="4.5" stroke="#19C8F5" strokeWidth="1.4" />
                 </>
               )}
               {studio === 'harness_ecu_pinouts' && (
                 <>
-                  <rect x="4" y="4" width="8" height="20" stroke="#EAF3FF" strokeWidth="1.3" />
-                  <path d="M12 9H36M12 14H36M12 19H36" stroke="#19C8F5" strokeWidth="1.3" />
-                  <rect x="36" y="7" width="18" height="14" rx="2" stroke="#EAF3FF" strokeWidth="1.4" />
+                  <rect x="4" y="4" width="8" height="22" stroke="#EAF3FF" strokeWidth="1.3" />
+                  <path
+                    d="M12 9H36M12 15H36M12 21H36"
+                    stroke="#19C8F5"
+                    strokeWidth="1.4"
+                    strokeDasharray={isFullFx ? '8 8' : undefined}
+                    className={isFullFx ? 'studio-card-wave-flow' : undefined}
+                  />
+                  <rect x="36" y="7" width="19" height="16" rx="2" stroke="#EAF3FF" strokeWidth="1.4" />
                 </>
               )}
               {studio === 'pcb_scanners' && (
                 <>
-                  <rect x="3" y="4" width="38" height="20" rx="2" stroke="#EAF3FF" strokeWidth="1.2" />
-                  <rect x="9" y="9" width="8" height="8" stroke="#19C8F5" strokeWidth="1.2" />
-                  <circle cx="45" cy="14" r="6" fill="#040912" stroke="#EAF3FF" strokeWidth="1.6" />
-                  <path d="M49.5 18.5L55 24" stroke="#19C8F5" strokeWidth="1.8" strokeLinecap="round" />
+                  <rect x="3" y="4" width="38" height="22" rx="2" stroke="#EAF3FF" strokeWidth="1.2" />
+                  <rect x="9" y="10" width="8" height="8" stroke="#19C8F5" strokeWidth="1.2" />
+                  <circle cx="46" cy="15" r="6" fill="#040912" stroke="#EAF3FF" strokeWidth="1.6" />
+                  <path d="M50.5 19.5L56 25" stroke="#19C8F5" strokeWidth="1.8" strokeLinecap="round" />
                 </>
               )}
             </svg>
@@ -938,3 +1046,381 @@ export const RamtiStudioVisualCard: React.FC<RamtiStudioVisualCardProps> = React
     );
   }
 );
+
+export interface RamtiHolographicEcuHeroProps {
+  effectsMode?: UiEffectsMode;
+  isBenchPowered?: boolean;
+  isFaultOrTrip?: boolean;
+  busVoltage?: number;
+  currentMa?: number;
+  bannerImageSrc?: string;
+  bannerFailed?: boolean;
+  onBannerError?: () => void;
+}
+
+/**
+ * Interactive Holographic 3D ECU Crest & Animated PCB Circuit Canopy
+ * Renders the branded RAMTi showcase inside the navigation drawer header,
+ * synchronized strictly with live bench power/fault state and the active UI Effects tier.
+ */
+export const RamtiHolographicEcuHero: React.FC<RamtiHolographicEcuHeroProps> = React.memo(
+  ({
+    effectsMode = 'full',
+    isBenchPowered = false,
+    isFaultOrTrip = false,
+    busVoltage = 0,
+    currentMa = 0,
+    bannerImageSrc = APP_LOGO_SRC,
+    bannerFailed = false,
+    onBannerError,
+  }) => {
+    const rawId = useId();
+    const uid = `ecu-hero-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+    const isFullFx = effectsMode === 'full';
+    const isReduced = effectsMode === 'reduced';
+
+    // Authentic semantic accent colors governed by live bench simulation state
+    const primaryHex = isFaultOrTrip
+      ? '#FFB020'
+      : isBenchPowered
+        ? '#19C8F5'
+        : '#38A3FF';
+    const secondaryHex = isFaultOrTrip
+      ? '#FF4D62'
+      : isBenchPowered
+        ? '#20D889'
+        : '#19C8F5';
+
+    const traceDurationSec = isBenchPowered
+      ? computeWireFlowDurationSec(Math.max(45, currentMa), true, false, effectsMode) ?? 1.4
+      : isFullFx
+        ? 2.6
+        : null;
+
+    const statusBadgeText = isFaultOrTrip
+      ? `PROTECT / DTC · ${busVoltage.toFixed(2)}V`
+      : isBenchPowered
+        ? `ENERGIZED · ${busVoltage.toFixed(2)}V`
+        : 'BENCH STANDBY · 0.00V';
+
+    const statusBadgeClasses = isFaultOrTrip
+      ? 'border-[#FFB020]/65 bg-[#2A1806]/90 text-[#FFE29E] shadow-[0_0_12px_rgba(255,176,32,0.22)]'
+      : isBenchPowered
+        ? 'border-[#20D889]/60 bg-[#06241B]/90 text-[#93F7C8] shadow-[0_0_12px_rgba(32,216,137,0.22)]'
+        : 'border-[#19C8F5]/38 bg-[#071324]/88 text-[#8EDFFF]';
+
+    return (
+      <div
+        data-testid="ramti-holographic-ecu-hero"
+        data-effects-mode={effectsMode}
+        data-bench-powered={isBenchPowered ? 'true' : 'false'}
+        data-bench-fault={isFaultOrTrip ? 'true' : 'false'}
+        className="group relative mt-2.5 overflow-hidden rounded-xl border border-[#244266]/85 bg-[#050B16]/95 px-3 py-3.5 shadow-[inset_0_1px_0_rgba(25,200,245,0.16),0_10px_28px_rgba(2,6,14,0.65)]"
+      >
+        {/* Subtle Masked Brand Crest Texture Layer */}
+        {!bannerFailed && (
+          <img
+            src={bannerImageSrc}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            onError={onBannerError}
+            className={`pointer-events-none absolute inset-0 h-full w-full object-cover object-center mix-blend-screen select-none transition-opacity duration-300 ${
+              isBenchPowered ? 'opacity-35' : 'opacity-22'
+            }`}
+            style={{
+              maskImage: 'radial-gradient(ellipse 78% 72% at 50% 44%, black 28%, transparent 94%)',
+              WebkitMaskImage:
+                'radial-gradient(ellipse 78% 72% at 50% 44%, black 28%, transparent 94%)',
+            }}
+          />
+        )}
+
+        {/* Perspective Calibration Micro-Grid & Volumetric Core Glow */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-55"
+          style={{
+            backgroundImage:
+              'linear-gradient(rgba(25, 200, 245, 0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(25, 200, 245, 0.08) 1px, transparent 1px)',
+            backgroundSize: '20px 20px',
+            maskImage: 'radial-gradient(ellipse 88% 82% at 50% 45%, black 35%, transparent 100%)',
+            WebkitMaskImage:
+              'radial-gradient(ellipse 88% 82% at 50% 45%, black 35%, transparent 100%)',
+          }}
+        />
+
+        {/* Ambient Volumetric Core Spotlight */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-1/2 top-[38%] h-36 w-52 -translate-x-1/2 -translate-y-1/2 rounded-full blur-2xl ${
+            isFullFx ? 'ecu-core-aura' : ''
+          }`}
+          style={{
+            background: isFaultOrTrip
+              ? 'radial-gradient(circle, rgba(255,176,32,0.34) 0%, rgba(255,77,98,0.12) 48%, transparent 74%)'
+              : isBenchPowered
+                ? 'radial-gradient(circle, rgba(25,200,245,0.38) 0%, rgba(32,216,137,0.15) 48%, transparent 74%)'
+                : 'radial-gradient(circle, rgba(25,200,245,0.22) 0%, rgba(22,119,255,0.1) 52%, transparent 76%)',
+          }}
+        />
+
+        {/* Optical Radar Sweep Beam (Full FX Only) */}
+        {isFullFx && (
+          <div
+            aria-hidden="true"
+            className="ecu-holo-sweep-beam pointer-events-none absolute inset-y-0 left-0 w-24"
+            style={{
+              background: isFaultOrTrip
+                ? 'linear-gradient(90deg, transparent, rgba(255,176,32,0.16), rgba(255,226,158,0.22), transparent)'
+                : 'linear-gradient(90deg, transparent, rgba(25,200,245,0.14), rgba(234,243,255,0.2), transparent)',
+            }}
+          />
+        )}
+
+        {/* Full-Width Animated PCB Bus Traces & Isometric ECU Socket Canopy */}
+        <svg
+          viewBox="0 0 300 132"
+          fill="none"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          preserveAspectRatio="xMidYMid slice"
+        >
+          <defs>
+            <linearGradient id={`${uid}-trace-grad`} x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor={primaryHex} stopOpacity="0.15" />
+              <stop offset="50%" stopColor={primaryHex} stopOpacity="0.95" />
+              <stop offset="100%" stopColor={secondaryHex} stopOpacity="0.25" />
+            </linearGradient>
+            <linearGradient id={`${uid}-alloy-bezel`} x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#E6F1FF" stopOpacity="0.58" />
+              <stop offset="45%" stopColor="#19C8F5" stopOpacity="0.4" />
+              <stop offset="100%" stopColor="#203653" stopOpacity="0.7" />
+            </linearGradient>
+          </defs>
+
+          {/* Left PCB Bus Copper Substrate Traces */}
+          <g stroke="#1C3454" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 26 H54 L72 44 H110" />
+            <path d="M12 52 H64 L78 58 H108" />
+            <path d="M18 82 H60 L76 68 H110" />
+            <path d="M26 106 H68 L86 84 H116" />
+          </g>
+
+          {/* Right PCB Bus Copper Substrate Traces */}
+          <g stroke="#1C3454" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M292 26 H246 L228 44 H190" />
+            <path d="M288 52 H236 L222 58 H192" />
+            <path d="M282 82 H240 L224 68 H190" />
+            <path d="M274 106 H232 L214 84 H184" />
+          </g>
+
+          {/* Energized Animated Current Pulses along PCB Traces */}
+          {traceDurationSec !== null && !isReduced && (
+            <g
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={
+                {
+                  '--ecu-trace-duration': `${traceDurationSec}s`,
+                } as React.CSSProperties
+              }
+            >
+              <path
+                d="M8 26 H54 L72 44 H110"
+                stroke={primaryHex}
+                strokeOpacity={isBenchPowered ? 0.92 : 0.48}
+                strokeWidth="1.6"
+                strokeDasharray="10 26"
+                className="ecu-hero-trace-flow"
+              />
+              <path
+                d="M12 52 H64 L78 58 H108"
+                stroke={secondaryHex}
+                strokeOpacity={isBenchPowered ? 0.88 : 0.42}
+                strokeWidth="1.4"
+                strokeDasharray="8 28"
+                className="ecu-hero-trace-flow"
+              />
+              <path
+                d="M18 82 H60 L76 68 H110"
+                stroke={primaryHex}
+                strokeOpacity={isBenchPowered ? 0.85 : 0.36}
+                strokeWidth="1.4"
+                strokeDasharray="12 24"
+                className="ecu-hero-trace-return"
+              />
+              <path
+                d="M292 26 H246 L228 44 H190"
+                stroke={primaryHex}
+                strokeOpacity={isBenchPowered ? 0.92 : 0.48}
+                strokeWidth="1.6"
+                strokeDasharray="10 26"
+                className="ecu-hero-trace-flow"
+              />
+              <path
+                d="M288 52 H236 L222 58 H192"
+                stroke={secondaryHex}
+                strokeOpacity={isBenchPowered ? 0.88 : 0.42}
+                strokeWidth="1.4"
+                strokeDasharray="8 28"
+                className="ecu-hero-trace-flow"
+              />
+              <path
+                d="M282 82 H240 L224 68 H190"
+                stroke={primaryHex}
+                strokeOpacity={isBenchPowered ? 0.85 : 0.36}
+                strokeWidth="1.4"
+                strokeDasharray="12 24"
+                className="ecu-hero-trace-return"
+              />
+            </g>
+          )}
+
+          {/* Peripheral Micro-Via Solder Pads */}
+          {[
+            [8, 26],
+            [12, 52],
+            [18, 82],
+            [26, 106],
+            [292, 26],
+            [288, 52],
+            [282, 82],
+            [274, 106],
+          ].map(([cx, cy]) => (
+            <g key={`${cx}-${cy}`}>
+              <circle cx={cx} cy={cy} r="3" fill="#06101D" stroke={primaryHex} strokeOpacity="0.65" strokeWidth="1" />
+              <circle cx={cx} cy={cy} r="1.2" fill={isBenchPowered ? secondaryHex : primaryHex} fillOpacity="0.85" />
+            </g>
+          ))}
+
+          {/* Isometric 3D Octagonal ECU Package Frame & Holographic Calibration Rings */}
+          <g transform="translate(150 54)">
+            <circle
+              cx="0"
+              cy="0"
+              r="47"
+              stroke={primaryHex}
+              strokeOpacity={isBenchPowered ? 0.42 : 0.24}
+              strokeWidth="1"
+              strokeDasharray="6 4 2 4"
+              className={isFullFx ? 'ecu-holo-ring-cw' : undefined}
+            />
+            <circle
+              cx="0"
+              cy="0"
+              r="40"
+              stroke={secondaryHex}
+              strokeOpacity={isBenchPowered ? 0.45 : 0.22}
+              strokeWidth="0.9"
+              strokeDasharray="14 6 3 6"
+              className={isFullFx ? 'ecu-holo-ring-ccw' : undefined}
+            />
+            {/* 3D Octagonal Semiconductor Package Bezel */}
+            <polygon
+              points="-24,-33 24,-33 34,-23 34,23 24,33 -24,33 -34,23 -34,-23"
+              fill="#071120"
+              fillOpacity="0.82"
+              stroke={`url(#${uid}-alloy-bezel)`}
+              strokeWidth="1.4"
+            />
+            {/* Calibration Corner Reticles */}
+            <path d="M-40 -26 V-36 H-30" stroke={primaryHex} strokeOpacity="0.65" strokeWidth="1.2" />
+            <path d="M40 -26 V-36 H30" stroke={primaryHex} strokeOpacity="0.65" strokeWidth="1.2" />
+            <path d="M-40 26 V36 H-30" stroke={primaryHex} strokeOpacity="0.65" strokeWidth="1.2" />
+            <path d="M40 26 V36 H30" stroke={primaryHex} strokeOpacity="0.65" strokeWidth="1.2" />
+          </g>
+        </svg>
+
+        {/* Corner Bevel Technical Brackets */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1.5 top-1.5 h-2.5 w-2.5 border-l border-t border-[#19C8F5]/55"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-1.5 top-1.5 h-2.5 w-2.5 border-r border-t border-[#19C8F5]/55"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-1.5 left-1.5 h-2.5 w-2.5 border-b border-l border-[#19C8F5]/55"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-1.5 right-1.5 h-2.5 w-2.5 border-b border-r border-[#19C8F5]/55"
+        />
+
+        {/* Foreground Centerpiece: Elevated 3D Prism Crest + Wordmark + Honest Bench State Pill */}
+        <div className="relative z-10 flex flex-col items-center justify-center text-center">
+          {/* Anodized Holographic Crest Prism */}
+          <div
+            className={`relative flex h-[74px] w-[74px] items-center justify-center overflow-hidden rounded-2xl border bg-gradient-to-b from-[#132540]/92 via-[#0A1527]/95 to-[#060C18]/98 transition-all duration-300 ${
+              isFaultOrTrip
+                ? 'border-[#FFB020]/75 shadow-[0_0_24px_rgba(255,176,32,0.34),inset_0_1px_0_rgba(255,226,158,0.28)]'
+                : isBenchPowered
+                  ? 'border-[#19C8F5]/85 shadow-[0_0_26px_rgba(25,200,245,0.38),inset_0_1px_0_rgba(234,243,255,0.32)]'
+                  : 'border-[#2D507B]/85 shadow-[0_0_18px_rgba(25,200,245,0.18),inset_0_1px_0_rgba(234,243,255,0.2)]'
+            }`}
+          >
+            {/* Metallic Specular Sheen Across Prism (Full FX Only) */}
+            {isFullFx && (
+              <div
+                aria-hidden="true"
+                className="ecu-crest-sheen pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-transparent via-white/25 to-transparent"
+              />
+            )}
+
+            {/* Inner Chamfered Rim */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-[3px] rounded-xl border border-[#19C8F5]/22"
+            />
+
+            <RamtiVectorEmblem
+              size={52}
+              variant="cyan-circuit"
+              className="relative z-10 drop-shadow-[0_2px_10px_rgba(25,200,245,0.42)]"
+            />
+          </div>
+
+          {/* Machined RAMTi Wordmark with Circuit Hairlines */}
+          <div className="mt-2.5 flex items-center justify-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="h-[1px] w-7 bg-gradient-to-r from-transparent to-[#19C8F5]/75"
+            />
+            <span className="font-hud text-[17px] font-extrabold uppercase tracking-[0.28em] brand-wordmark-silver leading-none">
+              {RAMTI_TRADEMARK_WORDMARK}
+            </span>
+            <span
+              aria-hidden="true"
+              className="h-[1px] w-7 bg-gradient-to-l from-transparent to-[#19C8F5]/75"
+            />
+          </div>
+
+          {/* Centered Official 3-Line Subtitle */}
+          <div
+            data-testid="ramti-centered-subtitle"
+            className="mt-1.5 flex flex-col items-center justify-center text-center font-body text-[10px] leading-[1.38] tracking-[0.13em] text-[#C8DAFA]"
+          >
+            {RAMTI_SUBTITLE_LINES.map((line) => (
+              <span key={line} className="block font-medium">
+                {line}
+              </span>
+            ))}
+          </div>
+
+          {/* Authentic Live Bench Status Pill (Strictly Simulation-Backed) */}
+          <div
+            data-testid="ramti-hero-bench-status"
+            className={`mt-2.5 inline-flex items-center rounded-md border px-2.5 py-0.5 font-instrument-num text-[10px] font-semibold tracking-[0.12em] uppercase transition-colors ${statusBadgeClasses}`}
+          >
+            {statusBadgeText}
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+

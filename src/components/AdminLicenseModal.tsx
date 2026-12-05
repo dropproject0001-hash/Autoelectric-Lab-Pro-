@@ -644,7 +644,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
       setConfirmResetDeviceHash(null);
       await loadAdminTrialRegistry();
       setSuccessMsg(
-        `Cleared one-time free trial mark for ${maskedDeviceId}. That device may register one 4-hour free trial again.`
+        `Cleared one-time free trial mark for ${maskedDeviceId}. That device may register one 30-minute free trial again.`
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to reset marked device.');
@@ -1123,7 +1123,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
 
                 <div className="rounded-md border border-[#203653] bg-[#060B14] p-3 font-mono text-[11px] space-y-1 text-[#91A4BD]">
                   <div className="font-bold uppercase text-[#EAF3FF]">Access Policy</div>
-                  <p>• Free self-service trials are strictly 4 hours (1 trial per device, locked to original device).</p>
+                  <p>• Free self-service trials are strictly 30 minutes (1 trial per device, locked to original device).</p>
                   <p>• Super Admin, Admin &amp; Professor passes (4h–1y) can switch devices, with 1 active session at a time.</p>
                   <p>• Signing in on a second device automatically logs out the prior workstation.</p>
                 </div>

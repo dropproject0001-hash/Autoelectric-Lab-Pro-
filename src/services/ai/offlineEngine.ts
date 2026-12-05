@@ -627,17 +627,21 @@ export async function runOfflineDiagnosticEngine(params: {
     const restrictedNote = fusion.restrictedModels[0]
       ? `${fusion.restrictedModels[0].brandLabel} ${fusion.restrictedModels[0].modelName} (${fusion.restrictedModels[0].status}): ${fusion.restrictedModels[0].restrictionReason}`
       : undefined;
+    const phCoverageNote = fusion.safetyGateNotes.find(
+      (n) => n.startsWith('PH Bracket') || n.includes('NOT transferable')
+    );
+    const extraNote = restrictedNote || phCoverageNote;
     const subject =
       lang === 'TL'
         ? 'Kailangan ang Eksaktong ECU ID (Zero-Guessing Guard)'
         : 'ECU Identification Required (Zero-Guessing Guard)';
     const gapSummary =
       lang === 'TL'
-        ? `Boss, walang verified OEM wiring o pinout spec para sa tanong na ito sa local database${restrictedNote ? ` (${restrictedNote})` : ''}. Hindi ako manghuhula ng pin numbers, wire colors, o boltahe — pakibigay ang eksaktong Vehicle Make/Model/Year, Engine Code, at ECU Part Number.`
-        : `No verified OEM wiring or pinout specification was matched in the local verified database${restrictedNote ? ` (${restrictedNote})` : ''}. I will not guess pin numbers, wire colors, or voltages — please provide the exact Vehicle Make/Model/Year, Engine Code, and ECU Part Number.`;
+        ? `Boss, walang verified OEM wiring o pinout spec para sa tanong na ito sa local database${extraNote ? ` (${extraNote})` : ''}. Hindi ako manghuhula ng pin numbers, wire colors, o boltahe — pakibigay ang eksaktong Vehicle Make/Model/Year, Engine Code, at ECU Part Number.`
+        : `No verified OEM wiring or pinout specification was matched in the local verified database${extraNote ? ` (${extraNote})` : ''}. I will not guess pin numbers, wire colors, or voltages — please provide the exact Vehicle Make/Model/Year, Engine Code, and ECU Part Number.`;
 
     const safetyWarning =
-      fusion.safetyGateNotes[0] ||
+      fusion.safetyGateNotes.slice(0, 2).join(' | ') ||
       (lang === 'TL'
         ? 'ZERO-FABRICATION SAFETY GATE: Huwag mag-power up o mag-jumper gamit ang hula o ibang model pinout. Kumpirmahin muna ang part number sa casing ng ECU.'
         : 'ZERO-FABRICATION SAFETY GATE: Never power up or jumper an ECU using guessed or sibling-model pinouts. Verify the exact part number printed on the ECU housing first.');
@@ -896,7 +900,7 @@ export async function runOfflineDiagnosticEngine(params: {
     });
 
     const safetyWarning =
-      fusion.safetyGateNotes[0] ||
+      fusion.safetyGateNotes.slice(0, 2).join(' | ') ||
       (lang === 'TL'
         ? 'MAG-INGAT: Huwag mag-apply ng +12V sa 5V sensor pins. I-verify muna ang eksaktong ECU part number at ground continuity bago i-energize ang bench.'
         : 'ELECTRICAL SAFETY: Never apply +12V to 5V sensor pins. Verify the exact ECU part number and ground continuity before energizing the bench.');
@@ -911,8 +915,12 @@ export async function runOfflineDiagnosticEngine(params: {
       .slice(0, 4)
       .map((it) => `[${it.evidenceLevel} · ${it.store}] ${it.sourceDocument} (${it.pageOrSection})`);
 
-    const conversationalSummary =
-      lang === 'TL'
+    const isUnverifiedTop = top.evidenceLevel === 'UNVERIFIED_DB';
+    const conversationalSummary = isUnverifiedTop
+      ? lang === 'TL'
+        ? `Boss, batay sa unverified/partial database lead para sa ${subject} mula sa ${fusion.matchedStores.length} local database store(s): ${validation.sanitizedText}`
+        : `Based on an unverified/partial local database lead for ${subject} across ${fusion.matchedStores.length} local knowledge store(s) (requires OEM confirmation): ${validation.sanitizedText}`
+      : lang === 'TL'
         ? `Boss, batay sa verified data ng ${subject} mula sa ${fusion.matchedStores.length} local database store(s): ${validation.sanitizedText}`
         : `Based on verified reference data for ${subject} fused across ${fusion.matchedStores.length} local knowledge store(s): ${validation.sanitizedText}`;
 
@@ -949,8 +957,10 @@ export async function runOfflineDiagnosticEngine(params: {
       evidenceSource:
         top.evidenceLevel === 'VERIFIED_OEM'
           ? 'VERIFIED_OEM_DOCUMENTATION'
-          : 'LOCAL_TECHNICAL_KNOWLEDGE',
-      evidenceStatus: 'VALID',
+          : isUnverifiedTop
+            ? 'UNVERIFIED_AI_RESPONSE'
+            : 'LOCAL_TECHNICAL_KNOWLEDGE',
+      evidenceStatus: isUnverifiedTop ? 'UNAVAILABLE' : 'VALID',
       benchSnapshotSummary,
       createdAt: now,
       matchedStores: fusion.matchedStores,

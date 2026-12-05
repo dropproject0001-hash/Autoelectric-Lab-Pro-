@@ -92,11 +92,62 @@ function main() {
       '.oem-scope-phosphor',
       '.oem-pcb-scan-beam',
       '.oem-probe-lock-ripple',
+      '.ecu-hero-trace-flow',
+      '.ecu-hero-trace-return',
+      '.ecu-holo-ring-cw',
+      '.ecu-holo-ring-ccw',
+      '.ecu-holo-sweep-beam',
+      '.ecu-crest-sheen',
+      '.ecu-core-aura',
+      '.studio-card-wave-flow',
+      '.studio-card-dtc-sweep',
       "html[data-ui-effects='balanced']",
       "html[data-ui-effects='reduced']",
     ]) {
       assert.ok(css.includes(token), `Missing required CSS token ${token} in src/index.css`);
     }
+  });
+
+  runTest('5. Holographic 3D ECU drawer hero & studio cards wire live bench state and respect Effects modes', () => {
+    const brandSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/icons/RamtiBrandAssets.tsx'),
+      'utf-8'
+    );
+    const navDrawerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/NavigationDrawer.tsx'),
+      'utf-8'
+    );
+    const topNavSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/LabTopNav.tsx'),
+      'utf-8'
+    );
+
+    assert.ok(
+      brandSrc.includes('export const RamtiHolographicEcuHero'),
+      'RamtiBrandAssets.tsx must export RamtiHolographicEcuHero'
+    );
+    assert.ok(
+      brandSrc.includes('ramti-holographic-ecu-hero') &&
+        brandSrc.includes('ramti-hero-bench-status') &&
+        brandSrc.includes('computeWireFlowDurationSec'),
+      'Holographic hero must expose test hooks and scale trace velocity using computeWireFlowDurationSec'
+    );
+    assert.ok(
+      brandSrc.includes('studio-card-wave-flow') && brandSrc.includes('studio-card-dtc-sweep'),
+      'RamtiStudioVisualCard must include animated signal waveform & DTC reticle sweep'
+    );
+    assert.ok(
+      navDrawerSrc.includes('<RamtiHolographicEcuHero') &&
+        navDrawerSrc.includes('effectiveEffectsMode') &&
+        navDrawerSrc.includes('isBenchPowered={isBenchPowered}'),
+      'NavigationDrawer must render RamtiHolographicEcuHero synchronized with effectiveEffectsMode and bench power'
+    );
+    assert.ok(
+      topNavSrc.includes('isBenchPowered={isPowerOn}') &&
+        topNavSrc.includes('busVoltage={busVolts}') &&
+        topNavSrc.includes('hasBenchTripOrFault='),
+      'LabTopNav must pass live MNA bench power/voltage/trip state to NavigationDrawer'
+    );
   });
 
   console.log(`\nUI Effects Engine Test Summary: ${passed} passed, ${failed} failed.`);
