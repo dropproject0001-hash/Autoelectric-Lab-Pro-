@@ -14,11 +14,23 @@ import { DEFAULT_ECU_PINS } from '../../simulation/ecu/BenchCircuitSolver';
 import type {
   BenchTelemetry,
   BilingualLang,
+  LocalDiagnosticContextState,
   VerifiedKnowledgeRecord,
 } from '../../types/aiAssistant';
 import type { EcuPin } from '../../types/ecu';
 import { TABLE16_DLC_INTERFACES } from '../../utils/oemKnowledgeDatabase';
 import { searchTroubleScenariosRanked } from '../../utils/troubleScenarioLookup';
+import {
+  buildContextAwareFollowUpPrompts,
+  commitConversationTurn,
+  createLocalConversationState,
+  resolveFollowUpWithConversationContext,
+} from './localConversationEngine';
+import {
+  extractAutomotiveQueryEntities,
+  fuseLocalVerifiedKnowledge,
+  type KnowledgeAdoptionStore,
+} from './localKnowledgeAdoptionEngine';
 import { CURATED_VERIFIED_BENCH_ENTRIES } from './offlineEngine';
 import {
   getSystemTopicById,
@@ -129,6 +141,10 @@ export interface VoiceSessionMemory {
   measurementHistory?: VoiceMeasurementRecord[];
   lastExecutedCommand?: string | null;
   pendingConfirmation?: PendingConfirmationSummary | null;
+  conversationState?: LocalDiagnosticContextState;
+  activeVehicleLabel?: string | null;
+  activeEcuPartNumber?: string | null;
+  pendingEcuIdQuery?: string | null;
 }
 
 export interface VoiceCoachTurnResult {
@@ -151,6 +167,10 @@ export interface VoiceCoachTurnResult {
   detailsBullets?: string[];
   /** Contextual follow-up suggestion chips */
   followUpChips?: string[];
+  requiresEcuId?: boolean;
+  missingIdentityFields?: string[];
+  matchedStores?: string[];
+  resolvedContextSummary?: string;
 }
 
 export function createInitialVoiceSessionMemory(
@@ -173,6 +193,10 @@ export function createInitialVoiceSessionMemory(
     measurementHistory: [],
     lastExecutedCommand: null,
     pendingConfirmation: null,
+    conversationState: createLocalConversationState('VOICE_COACH'),
+    activeVehicleLabel: null,
+    activeEcuPartNumber: null,
+    pendingEcuIdQuery: null,
   };
 }
 
@@ -435,7 +459,9 @@ export function classifyVoiceIntent(
   if (
     specificPin ||
     ecuProfile ||
-    /\b(obd[- ]?2|obd[- ]?ii|dlc pin)\b/i.test(q)
+    /\b(obd[- ]?2|obd[- ]?ii|dlc pin|pinout|pin\s*out|ecu\s*(?:pin|wiring|spec|specs|profile))\b/i.test(
+      q
+    )
   ) {
     return {
       intent: 'PINOUT_OR_ECU_LOOKUP',
@@ -642,6 +668,14 @@ export function processVoiceCoachTurn(params: {
   } = params;
 
   const { module, step, stepIndex } = getModuleAndStep(memory);
+  const convState =
+    memory.conversationState || createLocalConversationState('VOICE_COACH', telemetry);
+  const resolvedTurn = resolveFollowUpWithConversationContext({
+    rawInput: transcript,
+    state: convState,
+    telemetry,
+  });
+
   const classified = classifyVoiceIntent(transcript, pins);
 
   const stepKey = `${module.id}:${step.id}`;
@@ -657,6 +691,224 @@ export function processVoiceCoachTurn(params: {
   let detailsBullets: string[] | undefined;
   let followUpChips: string[] | undefined;
   let structuredDiagnostic: StructuredDiagnosticSections | undefined;
+
+  const commitVoiceConvState = (opts: {
+    subject: string;
+    provenance: string;
+    confidence: number;
+    dtcCode?: string;
+    requiresEcuId?: boolean;
+    missingFields?: string[];
+  }) =>
+    commitConversationTurn({
+      state: convState,
+      rawInput: transcript,
+      resolvedQuery: resolvedTurn.resolvedQuery || transcript,
+      subject: opts.subject,
+      dtcCode: opts.dtcCode || classified.extractedDtc || undefined,
+      provenance: opts.provenance,
+      confidence: opts.confidence,
+      requiresEcuId: opts.requiresEcuId,
+      missingFields: opts.missingFields,
+      make: resolvedTurn.make,
+      model: resolvedTurn.model,
+      year: resolvedTurn.year,
+      engineCode: resolvedTurn.engineCode,
+      ecuPartNumber: resolvedTurn.ecuPartNumber,
+      hardwareId: resolvedTurn.hardwareId,
+      softwareId: resolvedTurn.softwareId,
+    });
+
+  // Helper: evaluate multi-store verified fusion + zero-guessing ECU ID gate when appropriate
+  const voiceEntities = extractAutomotiveQueryEntities(resolvedTurn.resolvedQuery || transcript);
+  const shouldCheckMultiStoreFusion =
+    resolvedTurn.kind === 'ECU_ID_FULFILLMENT' ||
+    (resolvedTurn.kind === 'ANAPHORIC_FOLLOW_UP' &&
+      memory.lastTopicType !== 'SYSTEM_MODULE' &&
+      memory.lastTopicType !== 'ACADEMY_STEP') ||
+    classified.confidence < VOICE_DB_CONFIDENCE_THRESHOLD ||
+    (voiceEntities.isOemSpecificQuery && voiceEntities.asksForPinoutOrSpec) ||
+    (classified.intent === 'PINOUT_OR_ECU_LOOKUP' &&
+      !classified.matchedPinNumber &&
+      !/\b(obd[- ]?2|obd[- ]?ii|dlc)\b/i.test(transcript));
+
+  if (shouldCheckMultiStoreFusion) {
+    const fusion = fuseLocalVerifiedKnowledge({
+      query: resolvedTurn.resolvedQuery || transcript,
+      make: resolvedTurn.make,
+      model: resolvedTurn.model,
+      ecuPartNumber: resolvedTurn.ecuPartNumber,
+      hardwareId: resolvedTurn.hardwareId,
+      softwareId: resolvedTurn.softwareId,
+      includeUnverified: false,
+      verifiedCacheEntries: cachedKnowledge,
+      maxItems: 5,
+    });
+
+    if (fusion.requiresEcuId) {
+      const restrictedNote = fusion.restrictedModels[0]
+        ? `${fusion.restrictedModels[0].brandLabel} ${fusion.restrictedModels[0].modelName} (${fusion.restrictedModels[0].status}): ${fusion.restrictedModels[0].restrictionReason}`
+        : undefined;
+      const ecuIdSpoken = sanitizeToNaturalTaglish(
+        lang === 'EN'
+          ? `No verified OEM wiring or pinout record was matched${restrictedNote ? ` (${restrictedNote})` : ''}. I will not guess pin numbers or voltages. Please tell me the Vehicle Make, Model, Year, Engine Code, and exact ECU Part Number so I can resume safely.`
+          : `Wait lang po — walang verified OEM pinout o wiring spec sa database para dito${restrictedNote ? ` (${restrictedNote})` : ''}. Hindi po ako manghuhula ng pin number o boltahe. Pakibigay ang Vehicle Year, Engine Code, at ECU Part Number para maituloy natin.`
+      );
+      const whyTipEcu = sanitizeToNaturalTaglish(
+        fusion.safetyGateNotes[0] ||
+          (lang === 'EN'
+            ? 'Never power or probe an ECU using sibling-model pinouts. Verify the label printed on the ECU case.'
+            : 'Huwag manghula o gumamit ng pinout ng ibang model. I-verify muna ang ECU part number label.')
+      );
+      const ecuBullets = fusion.missingIdentityFields.map((f) => `Required: ${f}`);
+      const nextFollowUps = buildContextAwareFollowUpPrompts({
+        lang,
+        subject: 'ECU Identification Required',
+        requiresEcuId: true,
+        activeModel: resolvedTurn.model,
+      });
+
+      return {
+        intent: 'PINOUT_OR_ECU_LOOKUP',
+        confidence: 0.42,
+        spokenText: ecuIdSpoken,
+        displayText: ecuIdSpoken,
+        whyTip: whyTipEcu,
+        nextStepIndex,
+        matchedSource: 'ZERO_GUESSING_ECU_ID_GATE',
+        provenance: 'UNVERIFIED_INFORMATION',
+        usedClarificationFallback: true,
+        requiresEcuId: true,
+        missingIdentityFields: fusion.missingIdentityFields,
+        matchedStores: fusion.matchedStores,
+        resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+        detailsBullets: ecuBullets,
+        followUpChips: nextFollowUps,
+        updatedMemory: {
+          ...memory,
+          activeTab,
+          lang,
+          lastIntent: 'PINOUT_OR_ECU_LOOKUP',
+          pendingEcuIdQuery: transcript,
+          lastFiveResponses: appendHistory(memory.lastFiveResponses, ecuIdSpoken),
+          conversationState: commitVoiceConvState({
+            subject: 'ECU Identification Required',
+            provenance: 'UNVERIFIED_INFORMATION',
+            confidence: 0.42,
+            requiresEcuId: true,
+            missingFields: fusion.missingIdentityFields,
+          }),
+        },
+      };
+    }
+
+    if (
+      fusion.items.length > 0 &&
+      (resolvedTurn.kind === 'ECU_ID_FULFILLMENT' ||
+        classified.confidence < VOICE_DB_CONFIDENCE_THRESHOLD ||
+        resolvedTurn.kind === 'ANAPHORIC_FOLLOW_UP')
+    ) {
+      const top = fusion.items[0];
+      const multiStoreList = fusion.matchedStores.slice(0, 3).join(', ');
+      const contextPrefixTL = resolvedTurn.resolvedContextSummary
+        ? `${resolvedTurn.resolvedContextSummary}. `
+        : '';
+      const spokenFusion = sanitizeToNaturalTaglish(
+        lang === 'EN'
+          ? `${contextPrefixTL}From verified ${multiStoreList} data (${top.title}): ${top.summary}`
+          : `${contextPrefixTL}Sige po, base sa verified ${multiStoreList} database (${top.title}): ${top.summary}`
+      );
+      const provenance: VoiceKnowledgeProvenance =
+        top.evidenceLevel === 'VERIFIED_OEM'
+          ? 'VERIFIED_OEM_REFERENCE'
+          : top.evidenceLevel === 'SIMULATED_RESULT'
+            ? 'UNIVERSAL_BENCH_TRAINER'
+            : 'CURATED_DIAGNOSTIC_DATABASE';
+      const whyFusion = sanitizeToNaturalTaglish(
+        fusion.safetyGateNotes[0] ||
+          (lang === 'EN'
+            ? `Verified source: ${top.sourceDocument} (${top.pageOrSection}). Always confirm ground continuity before energizing.`
+            : `Verified source: ${top.sourceDocument} (${top.pageOrSection}). I-verify ang ground continuity bago mag-energize.`)
+      );
+      const tabFromStore: LabTab | undefined =
+        top.actionTab === 'BENCH_LAB' ||
+        top.actionTab === 'WIRING_DIAGRAM' ||
+        top.actionTab === 'ECU_PINOUT' ||
+        top.actionTab === 'OSCILLOSCOPE' ||
+        top.actionTab === 'PCB_SCANNER' ||
+        top.actionTab === 'REPAIR_GUIDE'
+          ? top.actionTab
+          : undefined;
+      const storeAction: VoiceActionTarget | null = tabFromStore
+        ? {
+            type: 'TAB',
+            tab: tabFromStore,
+            label:
+              lang === 'EN'
+                ? `Open ${tabFromStore.replace(/_/g, ' ')}`
+                : `Buksan ang ${tabFromStore.replace(/_/g, ' ')}`,
+          }
+        : null;
+
+      return {
+        intent: classified.intent,
+        confidence: fusion.topConfidence,
+        spokenText: spokenFusion,
+        displayText: spokenFusion,
+        whyTip: whyFusion,
+        nextStepIndex,
+        matchedSource: `MULTI_STORE_FUSION:${top.store}:${top.id}`,
+        provenance,
+        structuredDiagnostic: buildStructuredDiagnostic({
+          finding: `${top.title}: ${top.summary}`,
+          check: top.specsText || top.summary,
+          expectedResult: `${top.pageOrSection} (${top.evidenceLevel})`,
+          safety: whyFusion,
+          nextStep: 'Confirm power/ground continuity with DMM before applying bench power.',
+          provenance,
+        }),
+        usedClarificationFallback: false,
+        requiresEcuId: false,
+        matchedStores: fusion.matchedStores,
+        resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+        suggestedAction: storeAction,
+        detailsBullets: fusion.items
+          .slice(0, 4)
+          .map((it) => `[${it.store}] ${it.title} — ${it.summary.slice(0, 120)}`),
+        followUpChips: buildContextAwareFollowUpPrompts({
+          lang,
+          subject: top.title,
+          dtcCode: fusion.entities.dtcCodes[0],
+          matchedStores: fusion.matchedStores,
+          activeModel: resolvedTurn.model || fusion.entities.models[0],
+        }),
+        updatedMemory: {
+          ...memory,
+          activeTab,
+          lang,
+          lastIntent: classified.intent,
+          lastTopicId: top.id,
+          lastTopicType: 'ECU_PROFILE',
+          pendingEcuIdQuery: null,
+          activeVehicleLabel:
+            [resolvedTurn.make || fusion.entities.makes[0], resolvedTurn.model || fusion.entities.models[0]]
+              .filter(Boolean)
+              .join(' ') || memory.activeVehicleLabel,
+          activeEcuPartNumber:
+            resolvedTurn.ecuPartNumber ||
+            fusion.entities.ecuPartNumbers[0] ||
+            memory.activeEcuPartNumber,
+          lastFiveResponses: appendHistory(memory.lastFiveResponses, spokenFusion),
+          conversationState: commitVoiceConvState({
+            subject: top.title,
+            provenance,
+            confidence: fusion.topConfidence,
+            dtcCode: fusion.entities.dtcCodes[0],
+          }),
+        },
+      };
+    }
+  }
 
   // Check IndexedDB Verified Knowledge cache before falling into low-confidence clarification
   if (classified.confidence < VOICE_DB_CONFIDENCE_THRESHOLD && cachedKnowledge.length > 0) {
@@ -702,6 +954,11 @@ export function processVoiceCoachTurn(params: {
           lastIntent: 'DTC_OR_COMPONENT_LOOKUP',
           lastTopicType: 'DTC',
           lastFiveResponses: appendHistory(memory.lastFiveResponses, reply),
+          conversationState: commitVoiceConvState({
+            subject: cachedHit.subject,
+            provenance,
+            confidence: Math.max(0.82, cachedHit.confidence),
+          }),
         },
       };
     }
@@ -745,6 +1002,11 @@ export function processVoiceCoachTurn(params: {
         lang,
         lastIntent: classified.intent,
         lastFiveResponses: appendHistory(memory.lastFiveResponses, clarification),
+        conversationState: commitVoiceConvState({
+          subject: 'Clarification Gate',
+          provenance: 'UNVERIFIED_INFORMATION',
+          confidence: classified.confidence,
+        }),
       },
     };
   }
@@ -1584,6 +1846,13 @@ export function processVoiceCoachTurn(params: {
     });
   }
 
+  const updatedConvState = commitVoiceConvState({
+    subject: nextTopicId || matchedSource,
+    provenance,
+    confidence: classified.confidence,
+    dtcCode: classified.extractedDtc || undefined,
+  });
+
   return {
     intent: classified.intent,
     confidence: classified.confidence,
@@ -1599,6 +1868,7 @@ export function processVoiceCoachTurn(params: {
     suggestedAction,
     detailsBullets,
     followUpChips,
+    resolvedContextSummary: resolvedTurn.resolvedContextSummary,
     updatedMemory: {
       ...memory,
       activeTab,
@@ -1613,6 +1883,7 @@ export function processVoiceCoachTurn(params: {
       measurementHistory: nextMeasurements,
       confusionCountPerStep: nextConfusionMap,
       lastFiveResponses: appendHistory(memory.lastFiveResponses, sanitized),
+      conversationState: updatedConvState,
     },
   };
 }

@@ -213,7 +213,13 @@ export const LiveGaugeConsole: React.FC<LiveGaugeConsoleProps> = ({
       : 'STANDBY';
 
   return (
-    <div className="relative hud-panel rounded-xl border-[#203653] p-3 text-[#eaf3ff] flex flex-col gap-2.5 shrink-0 overflow-hidden">
+    <div
+      className={`relative hud-panel oem-instrument-card rounded-xl border-[#203653] p-3 text-[#eaf3ff] flex flex-col gap-2.5 shrink-0 overflow-hidden ${
+        telemetry.statusCode === 'CKP_NO_SIGNAL' || telemetry.statusCode === 'SAFETY_LOCKED'
+          ? 'oem-fault-alert-pulse border-[#ff4d62]/65'
+          : ''
+      }`}
+    >
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#19c8f5]/45 to-transparent"

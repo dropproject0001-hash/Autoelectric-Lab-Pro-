@@ -171,6 +171,76 @@ export interface KnowledgeApprovalHistoryEntry {
   note: string;
 }
 
+export type EvidenceGapReason =
+  | 'UNCLEAR_QUERY'
+  | 'MISSING_OEM_DATA'
+  | 'RESTRICTED_MODEL';
+
+export interface FusedSourceSummary {
+  id: string;
+  store: string;
+  title: string;
+  sourceDocument: string;
+  pageOrSection: string;
+  evidenceLevel: string;
+  actionTab?: string;
+  targetPinId?: string;
+}
+
+export interface LocalConversationTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  rawInput: string;
+  resolvedQuery: string;
+  timestamp: number;
+  subject?: string;
+  dtcCode?: string;
+  pinLabel?: string;
+  provenance?: string;
+  confidence?: number;
+  requiresEcuId?: boolean;
+}
+
+export interface LocalDiagnosticContextState {
+  sessionId: string;
+  channel: 'DIAGNOSTIC_ASSISTANT' | 'VOICE_COACH';
+  activeVehicle: {
+    make?: string;
+    model?: string;
+    year?: string;
+    engineCode?: string;
+  };
+  activeEcu: {
+    ecuPartNumber?: string;
+    hardwareId?: string;
+    softwareId?: string;
+    connectorCode?: string;
+    profileLabel?: string;
+  };
+  activeTopic: {
+    subject?: string;
+    dtcCode?: string;
+    pinNumber?: number;
+    pinLabel?: string;
+    componentName?: string;
+    scenarioId?: string;
+  };
+  pendingResolution: {
+    waitingFor: 'ECU_ID' | 'MEASUREMENT' | 'VERIFICATION_OUTCOME' | null;
+    pausedQuery?: string;
+    missingFields?: string[];
+    askedAt?: number;
+  };
+  turns: LocalConversationTurn[];
+  measurementHistory: Array<{
+    label: string;
+    value: number;
+    unit: string;
+    withinSpec?: boolean;
+    timestamp: number;
+  }>;
+}
+
 export interface AiDiagnosticResult {
   id: string;
   lang: BilingualLang;
@@ -200,6 +270,15 @@ export interface AiDiagnosticResult {
   cacheHitCount?: number;
   benchSnapshotSummary: string;
   createdAt: number;
+  /** Multi-store fusion & multi-turn intelligence metadata */
+  requiresEcuId?: boolean;
+  missingIdentityFields?: string[];
+  evidenceGapReason?: EvidenceGapReason;
+  matchedStores?: string[];
+  fusedSources?: FusedSourceSummary[];
+  suggestedFollowUps?: string[];
+  resolvedContextSummary?: string;
+  updatedConversationState?: LocalDiagnosticContextState;
 }
 
 export interface VerifiedKnowledgeRecord {

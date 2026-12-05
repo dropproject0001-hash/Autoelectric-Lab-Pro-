@@ -8,10 +8,19 @@ import type {
   BenchTelemetry,
   BilingualLang,
   DiagnosticStepCard,
+  LocalDiagnosticContextState,
   VerifiedKnowledgeRecord,
 } from '../../types/aiAssistant';
 import { OfflineDiagnosticChatbot } from '../offlineChatbotEngine';
+import {
+  buildContextAwareFollowUpPrompts,
+  commitConversationTurn,
+  createLocalConversationState,
+  resolveFollowUpWithConversationContext,
+} from './localConversationEngine';
+import { fuseLocalVerifiedKnowledge } from './localKnowledgeAdoptionEngine';
 import { getAllVerifiedKnowledgeEntries } from './localKnowledgeDB';
+import { validateResponseNumbersAgainstEvidence } from './numericValidator';
 
 export const OFFLINE_CONFIDENCE_THRESHOLD = 0.7;
 
@@ -529,14 +538,33 @@ export async function runOfflineDiagnosticEngine(params: {
   query: string;
   lang: BilingualLang;
   telemetry?: BenchTelemetry;
+  conversationState?: LocalDiagnosticContextState;
+  includeUnverifiedDb?: boolean;
 }): Promise<AiDiagnosticResult> {
-  const { query, lang, telemetry } = params;
-  const extractedTokens = stripBilingualStopwords(query);
+  const { query, lang, telemetry, includeUnverifiedDb = false } = params;
+  const activeState =
+    params.conversationState || createLocalConversationState('DIAGNOSTIC_ASSISTANT', telemetry);
+  const resolvedTurn = resolveFollowUpWithConversationContext({
+    rawInput: query,
+    state: params.conversationState,
+    telemetry,
+  });
+
+  const effectiveQuery = (resolvedTurn.resolvedQuery || query).trim();
+  const extractedTokens = stripBilingualStopwords(effectiveQuery);
   const benchSnapshotSummary = formatBenchSnapshotSummary(telemetry, lang);
   const now = Date.now();
 
   const buildClarificationGateResult = (confidence: number): AiDiagnosticResult => {
     const clarificationText = SCORE_GATE_CLARIFICATION_MESSAGES[lang];
+    const updatedState = commitConversationTurn({
+      state: activeState,
+      rawInput: query,
+      resolvedQuery: effectiveQuery,
+      subject: lang === 'TL' ? 'Kailangan ng Karagdagang Detalye' : 'Clarification Required',
+      provenance: 'CLARIFICATION_GATE',
+      confidence,
+    });
     return {
       id: `offline-gate-${now}`,
       lang,
@@ -545,6 +573,7 @@ export async function runOfflineDiagnosticEngine(params: {
       sourceProvenance: 'CLARIFICATION_GATE',
       confidence,
       blockedByScoreGate: true,
+      evidenceGapReason: 'UNCLEAR_QUERY',
       subject: lang === 'TL' ? 'Kailangan ng Karagdagang Detalye' : 'Clarification Required',
       conversationalSummary: clarificationText,
       cards: buildThreeRepairStepCards({
@@ -566,6 +595,12 @@ export async function runOfflineDiagnosticEngine(params: {
       cachedLocally: false,
       benchSnapshotSummary,
       createdAt: now,
+      suggestedFollowUps: buildContextAwareFollowUpPrompts({
+        lang,
+        subject: 'Clarification Gate',
+      }),
+      resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+      updatedConversationState: updatedState,
     };
   };
 
@@ -573,15 +608,170 @@ export async function runOfflineDiagnosticEngine(params: {
     return buildClarificationGateResult(0);
   }
 
-  // 1. Check AutoLabPro_VerifiedKnowledge IndexedDB cache first
+  // 1. Check AutoLabPro_VerifiedKnowledge IndexedDB cache + fuse ALL verified local stores
   const cachedEntries = await getAllVerifiedKnowledgeEntries();
+  const fusion = fuseLocalVerifiedKnowledge({
+    query: effectiveQuery,
+    make: resolvedTurn.make,
+    model: resolvedTurn.model,
+    ecuPartNumber: resolvedTurn.ecuPartNumber,
+    hardwareId: resolvedTurn.hardwareId,
+    softwareId: resolvedTurn.softwareId,
+    includeUnverified: includeUnverifiedDb,
+    verifiedCacheEntries: cachedEntries,
+    maxItems: 6,
+  });
+
+  // Strict Refuse-to-Guess & Ask-for-ECU-ID gate whenever restricted or missing OEM specs block safe advice
+  if (fusion.requiresEcuId) {
+    const restrictedNote = fusion.restrictedModels[0]
+      ? `${fusion.restrictedModels[0].brandLabel} ${fusion.restrictedModels[0].modelName} (${fusion.restrictedModels[0].status}): ${fusion.restrictedModels[0].restrictionReason}`
+      : undefined;
+    const subject =
+      lang === 'TL'
+        ? 'Kailangan ang Eksaktong ECU ID (Zero-Guessing Guard)'
+        : 'ECU Identification Required (Zero-Guessing Guard)';
+    const gapSummary =
+      lang === 'TL'
+        ? `Boss, walang verified OEM wiring o pinout spec para sa tanong na ito sa local database${restrictedNote ? ` (${restrictedNote})` : ''}. Hindi ako manghuhula ng pin numbers, wire colors, o boltahe — pakibigay ang eksaktong Vehicle Make/Model/Year, Engine Code, at ECU Part Number.`
+        : `No verified OEM wiring or pinout specification was matched in the local verified database${restrictedNote ? ` (${restrictedNote})` : ''}. I will not guess pin numbers, wire colors, or voltages — please provide the exact Vehicle Make/Model/Year, Engine Code, and ECU Part Number.`;
+
+    const safetyWarning =
+      fusion.safetyGateNotes[0] ||
+      (lang === 'TL'
+        ? 'ZERO-FABRICATION SAFETY GATE: Huwag mag-power up o mag-jumper gamit ang hula o ibang model pinout. Kumpirmahin muna ang part number sa casing ng ECU.'
+        : 'ZERO-FABRICATION SAFETY GATE: Never power up or jumper an ECU using guessed or sibling-model pinouts. Verify the exact part number printed on the ECU housing first.');
+
+    const verificationAction =
+      lang === 'TL'
+        ? `Pakilagay ang mga nawawalang detalye (${fusion.missingIdentityFields.join(', ')}) sa ECU Identification Card o sa reply mo para ituloy ang na-pause na tanong.`
+        : `Enter the missing fields (${fusion.missingIdentityFields.join(', ')}) in the ECU Identification Card or your next reply to automatically resume your question.`;
+
+    const suggestedFollowUps = buildContextAwareFollowUpPrompts({
+      lang,
+      subject,
+      requiresEcuId: true,
+      matchedStores: fusion.matchedStores,
+      activeModel: resolvedTurn.model,
+    });
+
+    const updatedState = commitConversationTurn({
+      state: activeState,
+      rawInput: query,
+      resolvedQuery: effectiveQuery,
+      subject,
+      dtcCode: fusion.entities.dtcCodes[0],
+      provenance: 'CLARIFICATION_GATE',
+      confidence: 0.42,
+      requiresEcuId: true,
+      missingFields: fusion.missingIdentityFields,
+      make: resolvedTurn.make,
+      model: resolvedTurn.model,
+      year: resolvedTurn.year,
+      engineCode: resolvedTurn.engineCode,
+      ecuPartNumber: resolvedTurn.ecuPartNumber,
+      hardwareId: resolvedTurn.hardwareId,
+      softwareId: resolvedTurn.softwareId,
+    });
+
+    return {
+      id: `offline-ecu-id-gate-${now}`,
+      lang,
+      tierUsed: 'OFFLINE_AI',
+      tierLabel: 'Offline AI (Zero-Guessing Gate)',
+      sourceProvenance: 'CLARIFICATION_GATE',
+      confidence: 0.42,
+      blockedByScoreGate: true,
+      requiresEcuId: true,
+      missingIdentityFields: fusion.missingIdentityFields,
+      evidenceGapReason: fusion.evidenceGapReason || 'MISSING_OEM_DATA',
+      subject,
+      conversationalSummary: gapSummary,
+      cards: buildThreeRepairStepCards({
+        lang,
+        subject,
+        safetyWarning,
+        rootCause: gapSummary,
+        verificationAction,
+        verificationBullets: fusion.missingIdentityFields,
+        telemetry,
+      }),
+      extractedTokens,
+      attemptTrail: [],
+      cachedLocally: false,
+      evidenceSource: 'UNVERIFIED_AI_RESPONSE',
+      evidenceStatus: 'UNAVAILABLE',
+      benchSnapshotSummary,
+      createdAt: now,
+      matchedStores: fusion.matchedStores,
+      fusedSources: fusion.fusedSources,
+      suggestedFollowUps,
+      resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+      updatedConversationState: updatedState,
+    };
+  }
+
+  // Measurement interpretation note when user submits a live reading against an active diagnostic topic
+  const measurementNote = resolvedTurn.measuredReading
+    ? lang === 'TL'
+      ? `Naitala ang bagong reading na ${resolvedTurn.measuredReading.value}${resolvedTurn.measuredReading.unit} para sa ${activeState.activeTopic.dtcCode || activeState.activeTopic.pinLabel || activeState.activeTopic.componentName || 'active test point'}.`
+      : `Recorded submitted reading of ${resolvedTurn.measuredReading.value}${resolvedTurn.measuredReading.unit} against ${activeState.activeTopic.dtcCode || activeState.activeTopic.pinLabel || activeState.activeTopic.componentName || 'active test point'}.`
+    : '';
+
+  const buildUpdatedState = (opts: {
+    subject: string;
+    provenance: string;
+    confidence: number;
+    dtcCode?: string;
+  }) =>
+    commitConversationTurn({
+      state: activeState,
+      rawInput: query,
+      resolvedQuery: effectiveQuery,
+      subject: opts.subject,
+      dtcCode: opts.dtcCode || fusion.entities.dtcCodes[0],
+      provenance: opts.provenance,
+      confidence: opts.confidence,
+      make: resolvedTurn.make || fusion.entities.makes[0],
+      model: resolvedTurn.model || fusion.entities.models[0],
+      year: resolvedTurn.year || fusion.entities.years[0],
+      engineCode: resolvedTurn.engineCode || fusion.entities.engineCodes[0],
+      ecuPartNumber: resolvedTurn.ecuPartNumber || fusion.entities.ecuPartNumbers[0],
+      hardwareId: resolvedTurn.hardwareId,
+      softwareId: resolvedTurn.softwareId,
+      measurement: resolvedTurn.measuredReading
+        ? {
+            label:
+              activeState.activeTopic.pinLabel ||
+              activeState.activeTopic.componentName ||
+              opts.subject,
+            value: resolvedTurn.measuredReading.value,
+            unit: resolvedTurn.measuredReading.unit,
+          }
+        : undefined,
+    });
+
+  // 1b. Check IndexedDB Verified Knowledge Cache first (skip cache preference on explicit multi-turn measurement evaluation if curated matches)
   const cachedMatch = matchCachedRecord(extractedTokens, cachedEntries);
-  if (cachedMatch && cachedMatch.score >= OFFLINE_CONFIDENCE_THRESHOLD) {
+  if (
+    cachedMatch &&
+    cachedMatch.score >= OFFLINE_CONFIDENCE_THRESHOLD &&
+    resolvedTurn.kind !== 'MEASUREMENT_EVALUATION'
+  ) {
     const rec = cachedMatch.record;
+    const confidence = Number(cachedMatch.score.toFixed(2));
     const conversationalSummary =
       lang === 'TL'
         ? `Boss, batay sa verified data ng ${rec.subject} (naka-save sa AutoLabPro_VerifiedKnowledge), ito ang ligtas na pagsusuri: ${rec.rootCauseSummary}`
         : `Based on verified reference data for ${rec.subject} (cached in AutoLabPro_VerifiedKnowledge), here is the safe bench analysis: ${rec.rootCauseSummary}`;
+
+    const suggestedFollowUps = buildContextAwareFollowUpPrompts({
+      lang,
+      subject: rec.subject,
+      dtcCode: fusion.entities.dtcCodes[0],
+      matchedStores: fusion.matchedStores,
+      activeModel: resolvedTurn.model || fusion.entities.models[0],
+    });
 
     return {
       id: `offline-cache-${now}`,
@@ -589,7 +779,7 @@ export async function runOfflineDiagnosticEngine(params: {
       tierUsed: 'OFFLINE_AI',
       tierLabel: 'Offline AI (Verified Cache)',
       sourceProvenance: 'LOCAL_VERIFIED_CACHE',
-      confidence: Number(cachedMatch.score.toFixed(2)),
+      confidence,
       blockedByScoreGate: false,
       subject: rec.subject,
       conversationalSummary,
@@ -604,8 +794,22 @@ export async function runOfflineDiagnosticEngine(params: {
       extractedTokens,
       attemptTrail: [],
       cachedLocally: true,
+      servedFromLocalKnowledgeDb: true,
+      localKnowledgeRecordId: rec.id,
+      knowledgeClassification: rec.classification,
+      evidenceSource: rec.evidenceSource || 'LOCAL_TECHNICAL_KNOWLEDGE',
+      evidenceStatus: rec.evidenceStatus || 'VALID',
       benchSnapshotSummary,
       createdAt: now,
+      matchedStores: fusion.matchedStores,
+      fusedSources: fusion.fusedSources,
+      suggestedFollowUps,
+      resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+      updatedConversationState: buildUpdatedState({
+        subject: rec.subject,
+        provenance: 'LOCAL_VERIFIED_CACHE',
+        confidence,
+      }),
     };
   }
 
@@ -614,14 +818,28 @@ export async function runOfflineDiagnosticEngine(params: {
   if (curatedMatch && curatedMatch.score >= OFFLINE_CONFIDENCE_THRESHOLD) {
     const e = curatedMatch.entry;
     const safetyWarning = lang === 'TL' ? e.safetyWarningTL : e.safetyWarningEN;
-    const rootCause = lang === 'TL' ? e.rootCauseTL : e.rootCauseEN;
+    const baseRootCause = lang === 'TL' ? e.rootCauseTL : e.rootCauseEN;
+    const fusedAddon =
+      fusion.items.length > 0
+        ? ` [${fusion.items[0].store}: ${fusion.items[0].title}]`
+        : '';
+    const rootCause = [measurementNote, baseRootCause].filter(Boolean).join(' ') + fusedAddon;
     const verificationAction = lang === 'TL' ? e.verificationStepTL : e.verificationStepEN;
     const verificationBullets = lang === 'TL' ? e.verificationBulletsTL : e.verificationBulletsEN;
+    const confidence = Number(curatedMatch.score.toFixed(2));
 
     const conversationalSummary =
       lang === 'TL'
         ? `Boss, batay sa verified data ng ${e.subject}, huwag magmadali — unahin natin ang safety check bago mag-probe. ${rootCause}`
         : `Based on verified reference data for ${e.subject}, follow the electrical safety gate first before probing. ${rootCause}`;
+
+    const suggestedFollowUps = buildContextAwareFollowUpPrompts({
+      lang,
+      subject: e.subject,
+      dtcCode: e.dtcCodes?.[0] || fusion.entities.dtcCodes[0],
+      matchedStores: fusion.matchedStores,
+      activeModel: resolvedTurn.model || fusion.entities.models[0],
+    });
 
     return {
       id: `offline-curated-${now}`,
@@ -629,7 +847,7 @@ export async function runOfflineDiagnosticEngine(params: {
       tierUsed: 'OFFLINE_AI',
       tierLabel: 'Offline AI',
       sourceProvenance: 'OFFLINE_VERIFIED_ENGINE',
-      confidence: Number(curatedMatch.score.toFixed(2)),
+      confidence,
       blockedByScoreGate: false,
       subject: e.subject,
       conversationalSummary,
@@ -645,19 +863,115 @@ export async function runOfflineDiagnosticEngine(params: {
       extractedTokens,
       attemptTrail: [],
       cachedLocally: false,
+      evidenceSource: 'UNIVERSAL_TRAINER_REFERENCE',
+      evidenceStatus: 'VALID',
       benchSnapshotSummary,
       createdAt: now,
+      matchedStores: fusion.matchedStores,
+      fusedSources: fusion.fusedSources,
+      suggestedFollowUps,
+      resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+      updatedConversationState: buildUpdatedState({
+        subject: e.subject,
+        provenance: 'OFFLINE_VERIFIED_ENGINE',
+        confidence,
+        dtcCode: e.dtcCodes?.[0],
+      }),
     };
   }
 
-  // 3. Query the 2,080+ verified PH scenarios & OEM playbooks via MiniSearch with strict 0.70 score gate
+  // 3. Full Multi-Store Verified Fusion Synthesis (OEM Catalog, ECU Profiles, Waveforms, PCB, FuseBox, StartMyCar, PH Scenarios, Repair KB)
+  if (fusion.items.length > 0 && fusion.topConfidence >= OFFLINE_CONFIDENCE_THRESHOLD) {
+    const top = fusion.items[0];
+    const subject = top.title;
+    const rawSynthesis = fusion.items
+      .slice(0, 3)
+      .map((it) => `[${it.store}] ${it.title}: ${it.summary}`)
+      .join(' | ');
+
+    const validation = validateResponseNumbersAgainstEvidence({
+      candidateText: rawSynthesis,
+      evidenceTexts: [...fusion.evidenceCorpusTexts, benchSnapshotSummary, effectiveQuery],
+      mode: 'FLAG',
+    });
+
+    const safetyWarning =
+      fusion.safetyGateNotes[0] ||
+      (lang === 'TL'
+        ? 'MAG-INGAT: Huwag mag-apply ng +12V sa 5V sensor pins. I-verify muna ang eksaktong ECU part number at ground continuity bago i-energize ang bench.'
+        : 'ELECTRICAL SAFETY: Never apply +12V to 5V sensor pins. Verify the exact ECU part number and ground continuity before energizing the bench.');
+
+    const rootCauseText = [measurementNote, validation.sanitizedText].filter(Boolean).join(' ');
+    const verificationAction =
+      top.specsText ||
+      (lang === 'TL'
+        ? `I-verify ang source (${top.sourceDocument}) at suriin ang KL30/KL15 power at KL31 ground gamit ang DMM.`
+        : `Verify against ${top.sourceDocument} and check KL30/KL15 power and KL31 ground paths with your DMM.`);
+    const verificationBullets = fusion.items
+      .slice(0, 4)
+      .map((it) => `[${it.evidenceLevel} · ${it.store}] ${it.sourceDocument} (${it.pageOrSection})`);
+
+    const conversationalSummary =
+      lang === 'TL'
+        ? `Boss, batay sa verified data ng ${subject} mula sa ${fusion.matchedStores.length} local database store(s): ${validation.sanitizedText}`
+        : `Based on verified reference data for ${subject} fused across ${fusion.matchedStores.length} local knowledge store(s): ${validation.sanitizedText}`;
+
+    const suggestedFollowUps = buildContextAwareFollowUpPrompts({
+      lang,
+      subject,
+      dtcCode: fusion.entities.dtcCodes[0],
+      matchedStores: fusion.matchedStores,
+      activeModel: resolvedTurn.model || fusion.entities.models[0],
+    });
+
+    return {
+      id: `offline-fusion-${now}`,
+      lang,
+      tierUsed: 'OFFLINE_AI',
+      tierLabel: `Offline AI (${fusion.matchedStores.length}-Store Fusion)`,
+      sourceProvenance: 'OFFLINE_VERIFIED_ENGINE',
+      confidence: fusion.topConfidence,
+      blockedByScoreGate: false,
+      subject,
+      conversationalSummary,
+      cards: buildThreeRepairStepCards({
+        lang,
+        subject,
+        safetyWarning,
+        rootCause: rootCauseText,
+        verificationAction,
+        verificationBullets,
+        telemetry,
+      }),
+      extractedTokens,
+      attemptTrail: [],
+      cachedLocally: false,
+      evidenceSource:
+        top.evidenceLevel === 'VERIFIED_OEM'
+          ? 'VERIFIED_OEM_DOCUMENTATION'
+          : 'LOCAL_TECHNICAL_KNOWLEDGE',
+      evidenceStatus: 'VALID',
+      benchSnapshotSummary,
+      createdAt: now,
+      matchedStores: fusion.matchedStores,
+      fusedSources: fusion.fusedSources,
+      suggestedFollowUps,
+      resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+      updatedConversationState: buildUpdatedState({
+        subject,
+        provenance: 'OFFLINE_VERIFIED_ENGINE',
+        confidence: fusion.topConfidence,
+      }),
+    };
+  }
+
+  // 4. Fallback to 2,080+ verified PH scenarios & OEM playbooks via MiniSearch with strict 0.70 score gate
   const offlineIdx = getSharedOfflineIndex();
   const cleanSearchQuery = extractedTokens.join(' ');
   const reply = offlineIdx.ask(cleanSearchQuery);
   const topCitation = reply.citations[0];
 
   if (topCitation) {
-    // Verify genuine lexical match against extracted technical tokens (prevents fuzzy gibberish hallucination)
     const citationHaystack = `${topCitation.title} ${topCitation.subtitle} ${topCitation.snippet}`.toLowerCase();
     const matchedQueryTokens = extractedTokens.filter((t) => citationHaystack.includes(t));
     const tokenRatio = matchedQueryTokens.length / extractedTokens.length;
@@ -671,7 +985,7 @@ export async function runOfflineDiagnosticEngine(params: {
         lang === 'TL'
           ? 'MAG-INGAT: Huwag mag-apply ng +12V sa 5V sensor pins at i-verify muna ang eksaktong ECU part number at connector pinout bago mag-jumper sa aktwal na sasakyan.'
           : 'ELECTRICAL SAFETY: Never apply +12V to 5V sensor pins and confirm the exact ECU part number and connector orientation before applying bench power.';
-      const rootCause = topCitation.snippet;
+      const rootCause = [measurementNote, topCitation.snippet].filter(Boolean).join(' ');
       const verificationAction =
         lang === 'TL'
           ? `I-verify muna ang power (KL30/KL15), ground (KL31), at ang nabanggit na circuit para sa ${subject} gamit ang DMM bago magpalit ng piyesa.`
@@ -681,6 +995,14 @@ export async function runOfflineDiagnosticEngine(params: {
         lang === 'TL'
           ? `Boss, batay sa verified data ng ${subject}, ito ang reference na tugma sa tanong mo: ${rootCause}`
           : `Based on verified reference data for ${subject}, here is the matched diagnostic guidance: ${rootCause}`;
+
+      const suggestedFollowUps = buildContextAwareFollowUpPrompts({
+        lang,
+        subject,
+        dtcCode: fusion.entities.dtcCodes[0],
+        matchedStores: fusion.matchedStores,
+        activeModel: resolvedTurn.model || fusion.entities.models[0],
+      });
 
       return {
         id: `offline-index-${now}`,
@@ -703,8 +1025,19 @@ export async function runOfflineDiagnosticEngine(params: {
         extractedTokens,
         attemptTrail: [],
         cachedLocally: false,
+        evidenceSource: 'LOCAL_TECHNICAL_KNOWLEDGE',
+        evidenceStatus: 'VALID',
         benchSnapshotSummary,
         createdAt: now,
+        matchedStores: fusion.matchedStores,
+        fusedSources: fusion.fusedSources,
+        suggestedFollowUps,
+        resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+        updatedConversationState: buildUpdatedState({
+          subject,
+          provenance: 'OFFLINE_VERIFIED_ENGINE',
+          confidence: normalizedConfidence,
+        }),
       };
     }
   }

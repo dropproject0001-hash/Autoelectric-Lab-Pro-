@@ -58,6 +58,7 @@ import {
 import { RotaryEncoderDial } from './HardwareControls';
 import { LabDrawerIcon } from './icons/LabDrawerIcons';
 import { evaluateTopologySearch } from '../simulation/telemetry/harnessDiagnostics';
+import { computeWireFlowDurationSec, useUiEffectsMode } from '../utils/uiEffects';
 import type { RpmEmulatorState } from '../utils/vehicleEcuRegistry';
 import type { GaugeTransportMode } from '../simulation/telemetry/telemetryTypes';
 import { HarnessDiagnosticsDeck } from './harness/HarnessDiagnosticsDeck';
@@ -288,6 +289,7 @@ export const WiringCanvas: React.FC<WiringCanvasProps> = ({
   const [isTopologyExpanded, setIsTopologyExpanded] = useState(false);
 
   // Full CAD Studio state (auto-docked on wide desktop, closed drawers on tablet/mobile)
+  const { effectsMode } = useUiEffectsMode();
   const [isFullscreenStudio, setIsFullscreenStudio] = useState(false);
   const studioActive = isFullView || isFullscreenStudio;
   const [isLayerRailOpen, setIsLayerRailOpen] = useState(
@@ -1979,21 +1981,31 @@ export const WiringCanvas: React.FC<WiringCanvasProps> = ({
                               />
                             )}
 
-                            {/* Controlled directional current flow stream */}
-                            {showCurrentFlow && isEnergized && (
-                              <path
-                                d={pathD}
-                                fill="none"
-                                stroke={isLight ? '#0f172a' : '#ffffff'}
-                                strokeWidth="1.4"
-                                strokeDasharray="4,22"
-                                className="animate-electron-flow pointer-events-none motion-reduce:animate-none"
-                                style={{
-                                  animationDuration: `${Math.max(0.35, 0.9 / Math.max(0.25, simulationSpeed))}s`,
-                                }}
-                                opacity={isLight ? 0.55 : 0.85}
-                              />
-                            )}
+                            {/* Controlled directional current flow stream (velocity scales with live MNA current) */}
+                            {(() => {
+                              const baseDur = computeWireFlowDurationSec(
+                                currentMa,
+                                isEnergized,
+                                wire.isCut,
+                                effectsMode
+                              );
+                              if (!showCurrentFlow || baseDur === null) return null;
+                              const adjDur = Math.max(0.24, baseDur / Math.max(0.25, simulationSpeed));
+                              return (
+                                <path
+                                  d={pathD}
+                                  fill="none"
+                                  stroke={isLight ? '#0f172a' : '#ffffff'}
+                                  strokeWidth="1.4"
+                                  strokeDasharray="4,22"
+                                  className="animate-electron-flow pointer-events-none motion-reduce:animate-none"
+                                  style={{
+                                    animationDuration: `${adjDur.toFixed(2)}s`,
+                                  }}
+                                  opacity={isLight ? 0.55 : 0.88}
+                                />
+                              );
+                            })()}
 
                             {/* Machined Terminal Crimp Lugs */}
                             <circle
@@ -2116,6 +2128,38 @@ export const WiringCanvas: React.FC<WiringCanvasProps> = ({
                           </g>
                         );
                       })}
+
+                      {/* Concentric Probe-Lock Confirmation Ripples at Active DMM Terminals */}
+                      {effectsMode !== 'reduced' && (
+                        <g className="pointer-events-none">
+                          {multimeter.redProbe.attachedToPinId &&
+                            pinCoordsMap[multimeter.redProbe.attachedToPinId] && (
+                              <circle
+                                key={`red-lock-${multimeter.redProbe.attachedToPinId}`}
+                                cx={pinCoordsMap[multimeter.redProbe.attachedToPinId].x}
+                                cy={pinCoordsMap[multimeter.redProbe.attachedToPinId].y}
+                                r="7"
+                                fill="none"
+                                stroke="#f43f5e"
+                                strokeWidth="1.8"
+                                className="oem-probe-lock-ripple"
+                              />
+                            )}
+                          {multimeter.blackProbe.attachedToPinId &&
+                            pinCoordsMap[multimeter.blackProbe.attachedToPinId] && (
+                              <circle
+                                key={`black-lock-${multimeter.blackProbe.attachedToPinId}`}
+                                cx={pinCoordsMap[multimeter.blackProbe.attachedToPinId].x}
+                                cy={pinCoordsMap[multimeter.blackProbe.attachedToPinId].y}
+                                r="7"
+                                fill="none"
+                                stroke="#19c8f5"
+                                strokeWidth="1.8"
+                                className="oem-probe-lock-ripple"
+                              />
+                            )}
+                        </g>
+                      )}
 
                       {/* Bottom-Right OEM Engineering Title Block */}
                       {showGridZones && (

@@ -18,6 +18,7 @@ import {
   type VoiceCoachTurnResult,
   type VoiceSessionMemory,
 } from '../services/ai/localVoiceBrain';
+import { resolveFollowUpWithConversationContext } from '../services/ai/localConversationEngine';
 import {
   VOICE_CACHE_MIN_CONFIDENCE,
   clearVoiceInteractionCache,
@@ -563,7 +564,14 @@ export function useHandsFreeVoice(params: {
       }
 
       const classified = classifyVoiceIntent(cleaned, pinsRef.current);
-      const isLiveBypass = isLiveTelemetryQuery(cleaned, classified.intent);
+      const followUpCheck = resolveFollowUpWithConversationContext({
+        rawInput: cleaned,
+        state: memoryRef.current.conversationState,
+        telemetry: telemetryRef.current,
+      });
+      const isMultiTurnDependent = followUpCheck.kind !== 'NEW_TOPIC';
+      const isLiveBypass =
+        isMultiTurnDependent || isLiveTelemetryQuery(cleaned, classified.intent);
 
       // Fast-path: serve cached general diagnostic / guide interactions from hydrated IndexedDB cache.
       // In GEMINI_SDK_FIRST mode while online, reuse cached VERIFIED_ONLINE_AI (Gemini SDK) hits
@@ -900,6 +908,22 @@ export function useHandsFreeVoice(params: {
     );
   }, []);
 
+  const resetConversationContext = useCallback(() => {
+    abortActiveAiRequest();
+    const freshMemory = createInitialVoiceSessionMemory(
+      memoryRef.current.activeModuleId,
+      activeTabRef.current,
+      langRef.current
+    );
+    memoryRef.current = freshMemory;
+    setMemory(freshMemory);
+    setLastTurn(null);
+    setLastTranscript('');
+    setLastTurnCacheMeta(null);
+    setLastRotationNotice(null);
+    lastLiveTurnSourceRef.current = null;
+  }, [abortActiveAiRequest]);
+
   const startListeningLoop = useCallback(() => {
     if (!isHandsFreeRef.current || isSpeakingRef.current) return;
     stopRecognitionStrict();
@@ -1153,6 +1177,7 @@ export function useHandsFreeVoice(params: {
     executeAction,
     replayHistoryEntry,
     clearHistory,
+    resetConversationContext,
     triggerQuickCommand: (phrase: string) => handleUserCommand(phrase, true),
   };
 }

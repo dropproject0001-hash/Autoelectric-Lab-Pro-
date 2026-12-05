@@ -16,6 +16,7 @@ import {
   Menu,
   RefreshCw,
   ScanLine,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   Wrench,
@@ -40,6 +41,7 @@ import {
   subscribeUiSoundPreference,
   toggleUiSoundEnabled,
 } from '../utils/audioFeedback';
+import { getUiEffectsModeMeta, useUiEffectsMode } from '../utils/uiEffects';
 
 export type LabTab =
   | 'BENCH_LAB'
@@ -173,6 +175,8 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
   const [isNavDrawerOpen, setIsNavDrawerOpen] = useState(false);
   const [isCredentialsModalOpen, setIsCredentialsModalOpen] = useState(false);
   const [uiSfxEnabled, setUiSfxEnabledState] = useState<boolean>(() => isUiSoundEnabled());
+  const { effectsMode, cycleEffectsMode } = useUiEffectsMode();
+  const effectsMeta = getUiEffectsModeMeta(effectsMode);
   const {
     user: googleUser,
     syncStatus,
@@ -383,6 +387,27 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
             } ${FOCUS_STYLES}`}
           >
             {uiSfxEnabled ? <Volume2 className="h-3.5 w-3.5" aria-hidden="true" /> : <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            data-testid="ui-effects-toggle-btn"
+            onClick={() => {
+              playCockpitTabDetent();
+              cycleEffectsMode();
+            }}
+            aria-label={`Visual effects mode: ${effectsMeta.label}. Click to cycle Full, Balanced, or Reduced`}
+            title={`${effectsMeta.label} — ${effectsMeta.description} (Click to switch)`}
+            className={`hw-btn inline-flex h-9 sm:h-10 lg:h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 sm:px-2.5 font-mono text-[10px] font-bold tracking-wide transition cursor-pointer whitespace-nowrap ${
+              effectsMode === 'full'
+                ? 'border-[#19C8F5]/55 text-[#19C8F5] hover:border-[#19C8F5]'
+                : effectsMode === 'balanced'
+                  ? 'border-[#20D889]/50 text-[#20D889] hover:border-[#20D889]'
+                  : 'border-[#203653] text-[#91A4BD] hover:text-[#EAF3FF]'
+            } ${FOCUS_STYLES}`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">{effectsMeta.shortLabel}</span>
           </button>
 
           <button

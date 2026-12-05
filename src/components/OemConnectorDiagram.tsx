@@ -1235,7 +1235,7 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                 }}
                 onMouseEnter={() => setHoveredCavity({ cavity: cav, pin })}
                 onMouseLeave={() => setHoveredCavity(null)}
-                className={isMapped ? 'cursor-pointer' : 'cursor-default'}
+                className={isMapped ? 'cursor-pointer oem-cavity-interactive' : 'cursor-default'}
               >
                 <rect
                   x={cav.x}

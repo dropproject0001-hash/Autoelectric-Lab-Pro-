@@ -6,45 +6,68 @@
 /**
  * Local Knowledge Adoption & End-to-End Calibration Engine
  *
- * Bridges all 7 offline knowledge stores into a single deduplicated,
- * token-budgeted grounding context for the Local WebGPU LLM and Voice Support
- * interaction, while strictly enforcing:
- *   - Zero data duplication across stores
- *   - High-precision entity matching (never hallucinates or matches fabricated specs)
- *   - 6-tier Evidence Hierarchy & copyright-safe attribution
+ * Unifies all verified offline knowledge stores into a single deduplicated,
+ * safety-gated, token-budgeted grounding context for:
+ *   - Offline Diagnostic Engine & AI Router
+ *   - Local WebGPU LLM
+ *   - Hands-Free Voice Coach
+ *
+ * Strictly enforces:
+ *   - Full multi-store verified fusion with strict 6-tier Evidence Hierarchy
+ *   - Zero fabrication & RESTRICTED_MODEL_DATABASE protection
+ *   - Archive.org & unverified drafts excluded by default unless opted in
  *   - Bilingual (EN / TL) spoken-ready formatting for Hands-Free Voice Coach
  */
 
+import { ECU_BRAND_PROFILES } from '../../components/ecuPinoutData';
 import { REPAIR_KNOWLEDGE_BASE } from '../../data/ecuRepairKnowledgeBaseData';
 import {
   PH_TROUBLE_SCENARIOS_ALL,
   searchPhScenarios,
 } from '../../data/phTroubleScenarios520';
-import type { BilingualLang } from '../../types/aiAssistant';
+import type {
+  BilingualLang,
+  EvidenceGapReason,
+  FusedSourceSummary,
+  VerifiedKnowledgeRecord,
+} from '../../types/aiAssistant';
 import type { EvidenceHierarchyLevel } from '../../types/automotiveKnowledge';
+import {
+  BENCH_TEST_SCENARIOS,
+  OEM_PCB_HARDWARE_SPECS,
+  TABLE16_DLC_INTERFACES,
+  VERIFIED_VOICE_ECU_GUIDES,
+  matchRestrictedModelsForQuery,
+  matchSafetyGatesForQuery,
+  type RestrictedModelEntry,
+} from '../../utils/oemKnowledgeDatabase';
 import {
   getAllArchiveOrgToyotaManuals,
   searchArchiveOrgToyotaManuals,
 } from '../archiveOrgToyotaKnowledgeService';
-import { loadAutomotiveKnowledgeCatalog } from '../automotiveKnowledgeService';
+import {
+  loadAutomotiveKnowledgeCatalog,
+  searchAutomotiveKnowledge,
+} from '../automotiveKnowledgeService';
+import {
+  getAllEcuPcbComponents,
+  identifyPcbComponentFromVisualScan,
+} from '../ecuPcbComponentKnowledgeService';
 import {
   getAllFuseBoxInfoProfiles,
   searchFuseBoxInfoKnowledge,
 } from '../fuseBoxInfoKnowledgeService';
 import {
-  getAllIngestedVehicleProfiles,
-  searchStartMyCarKnowledge,
-} from '../startMyCarKnowledgeService';
-import {
   getAllOscilloscopeWaveforms,
   searchOscilloscopeWaveforms,
 } from '../oscilloscopeWaveformKnowledgeService';
 import {
-  getAllEcuPcbComponents,
-  identifyPcbComponentFromVisualScan,
-} from '../ecuPcbComponentKnowledgeService';
+  getAllIngestedVehicleProfiles,
+  searchStartMyCarKnowledge,
+} from '../startMyCarKnowledgeService';
 import { listAdaptiveKnowledgeQueue } from './adaptiveKnowledgeEngine';
 import { formatEvidenceHeader } from './evidenceHierarchy';
+import { expandSemanticAutomotiveTokens } from './localKnowledgeDB';
 import { getLocalAiRuntimeStatus } from './localWebLlmService';
 
 export type KnowledgeAdoptionStore =
@@ -55,7 +78,21 @@ export type KnowledgeAdoptionStore =
   | 'START_MY_CAR'
   | 'PH_TROUBLE_SCENARIOS'
   | 'ARCHIVE_ORG_TOYOTA'
-  | 'ADAPTIVE_KNOWLEDGE';
+  | 'ADAPTIVE_KNOWLEDGE'
+  | 'OEM_AUTOMOTIVE_CATALOG'
+  | 'VERIFIED_ECU_PROFILES'
+  | 'VERIFIED_LOCAL_CACHE'
+  | 'OEM_PCB_HARDWARE_SPECS'
+  | 'BENCH_TEST_SCENARIOS'
+  | 'TABLE16_DLC';
+
+export type KnowledgeActionTab =
+  | 'BENCH_LAB'
+  | 'WIRING_DIAGRAM'
+  | 'ECU_PINOUT'
+  | 'OSCILLOSCOPE'
+  | 'PCB_SCANNER'
+  | 'REPAIR_GUIDE';
 
 export interface AdoptedKnowledgeItem {
   id: string;
@@ -68,6 +105,9 @@ export interface AdoptedKnowledgeItem {
   evidenceLevel: EvidenceHierarchyLevel;
   score: number;
   specsText: string;
+  actionTab?: KnowledgeActionTab;
+  targetPinId?: string;
+  safetyGateNotes?: string[];
 }
 
 export interface LocalKnowledgeAdoptionResult {
@@ -77,14 +117,56 @@ export interface LocalKnowledgeAdoptionResult {
   localLlmContextBlock: string;
 }
 
+export interface ExtractedAutomotiveEntities {
+  makes: string[];
+  models: string[];
+  years: string[];
+  engineCodes: string[];
+  ecuPartNumbers: string[];
+  dtcCodes: string[];
+  pinRefs: string[];
+  isOemSpecificQuery: boolean;
+  asksForPinoutOrSpec: boolean;
+  isUniversalBenchQuery: boolean;
+}
+
+export interface FusedLocalKnowledgeResult extends LocalKnowledgeAdoptionResult {
+  entities: ExtractedAutomotiveEntities;
+  restrictedModels: RestrictedModelEntry[];
+  safetyGateNotes: string[];
+  hasVerifiedOemMatch: boolean;
+  requiresEcuId: boolean;
+  evidenceGapReason?: EvidenceGapReason;
+  missingIdentityFields: string[];
+  fusedSources: FusedSourceSummary[];
+  matchedStores: KnowledgeAdoptionStore[];
+  evidenceCorpusTexts: string[];
+  topConfidence: number;
+}
+
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'what', 'how', 'why', 'when', 'where', 'this', 'that',
   'ecu', 'ecm', 'pcm', 'pin', 'pinout', 'voltage', 'volts', 'resistance', 'ohms', 'frequency',
   'hz', 'spec', 'specs', 'specification', 'specifications', 'test', 'check', 'diagnose',
   'repair', 'manual', 'diagram', 'wiring', 'bench', 'circuit', 'sensor', 'system', 'module',
   'analyze', 'current', 'fault', 'unknown', 'trainer', 'is', 'on', 'in', 'of', 'to', 'a', 'an',
-  'ang', 'ng', 'sa', 'ano', 'paano', 'bakit', 'yung', 'naman', 'para', 'may', 'mga',
+  'ang', 'ng', 'sa', 'ano', 'paano', 'bakit', 'yung', 'naman', 'para', 'may', 'mga', 'po',
+  'please', 'help', 'something', 'weird', 'boss', 'sir', 'hello', 'hey', 'hi', 'random', 'hmm',
+  'problem', 'issue', 'problema', 'tulungan', 'tulong', 'pakicheck', 'paki', 'kumusta', 'kamusta',
+  'about', 'explain', 'show', 'give', 'need', 'want', 'just', 'very', 'really', 'testing', 'blah', 'asdf',
 ]);
+
+const KNOWN_MAKES_REGEX =
+  /\b(toyota|ford|mitsubishi|nissan|isuzu|suzuki|honda|hyundai|kia|mazda|subaru|chevrolet|chery|geely|mg|byd|gac|foton|volkswagen|bmw|mercedes|audi|lexus|daihatsu)\b/gi;
+
+const KNOWN_MODELS_REGEX =
+  /\b(corolla|camry|hilux|fortuner|innova|hiace|vios|yaris|wigo|agya|avanza|rush|altis|raize|rav4|celica|ranger|everest|ecosport|fiesta|territory|f-?150|montero|strada|l300|adventure|mirage|xpander|lancer|navara|terra|almera|sentra|urvan|nv350|sylphy|juke|x-?trail|d-?max|mu-?x|traviz|n-?series|civic|city|cr-?v|br-?v|hr-?v|brio|ertiga|swift|dzire|celerio|jimny|s-?presso|xl7|apv|accent|starex|staria|tucson|reina|elantra|tiggo|coolray|cyberster|rx5)\b/gi;
+
+const ENGINE_CODE_REGEX =
+  /\b(1gd-?ftv|2gd-?ftv|1kd-?ftv|2kd-?ftv|1tr-?fe|1nz-?fe|2nz-?fe|1nr-?fe|2nr-?fe|1nr-?ve|2nr-?ve|1kr-?fe|1kr-?ve|1kr-?vet|wa-?ve|1zr-?fe|2zr-?fe|4d56|4n14|4n15|4m41|4jj1|4jj3|4jk1|rz4e|yd25ddti|zd30|mr16ddt|k15b|k14b|f6a|r18a2|l15b|d4cb|d4fd)\b/gi;
+
+const ECU_PART_NUMBER_REGEX =
+  /\b(\d{5}-[a-z0-9]{4,6}|275\d{3}-\d{4}|175\d{3}-\d{3,4}|211941-\d+|112700-\d+|sid\d{3}|edc1[567][a-z0-9-]*|med17[a-z0-9.-]*|me17[a-z0-9.-]*|mec\d{2,3}[a-z0-9-]*|den[so]{2}-?[0-9-]{4,}|8966[01]-[a-z0-9]{4,}|4d\d{2}|g[0-9]{2}[a-z0-9-]*)\b/gi;
 
 function extractSignificantTokens(query: string): string[] {
   return query
@@ -99,28 +181,106 @@ function extractDtcCodes(query: string): string[] {
 }
 
 /**
+ * Extracts structured automotive entities (makes, models, years, engine codes,
+ * ECU part numbers, DTC codes, pin references, and OEM-vs-Universal intent).
+ */
+export function extractAutomotiveQueryEntities(query: string): ExtractedAutomotiveEntities {
+  const makes = [...new Set((query.match(KNOWN_MAKES_REGEX) || []).map((m) => m.toLowerCase()))];
+  const models = [...new Set((query.match(KNOWN_MODELS_REGEX) || []).map((m) => m.toLowerCase()))];
+  const years = [...new Set((query.match(/\b(19[89]\d|20[0-2]\d)\b/g) || []))];
+  const engineCodes = [...new Set((query.match(ENGINE_CODE_REGEX) || []).map((e) => e.toUpperCase()))];
+  const ecuPartNumbers = [
+    ...new Set((query.match(ECU_PART_NUMBER_REGEX) || []).map((p) => p.toUpperCase())),
+  ];
+  const dtcCodes = extractDtcCodes(query);
+  const pinMatches = Array.from(query.matchAll(/\bpin\s*#?\s*([a-z]?\d{1,3}(?:-\d{1,2})?)\b/gi)).map(
+    (m) => m[1].toUpperCase()
+  );
+  const pinRefs = [...new Set(pinMatches)];
+
+  const isUniversalBenchQuery =
+    /\b(universal\s*trainer|bench\s*lab|benchlab|simulat(?:e|ed|ion)|kl30|kl15|kl31|trainer\s*pin|pin\s*(?:1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16)\b)\b/i.test(
+      query
+    ) &&
+    makes.length === 0 &&
+    models.length === 0 &&
+    ecuPartNumbers.length === 0;
+
+  const isOemSpecificQuery =
+    makes.length > 0 ||
+    models.length > 0 ||
+    engineCodes.length > 0 ||
+    ecuPartNumbers.length > 0 ||
+    (years.length > 0 && /\b(ecu|ecm|pcm|pinout|wiring|diagram|fuse|relay|oem)\b/i.test(query));
+
+  const asksForPinoutOrSpec =
+    /\b(pinout|pin\s*out|wiring|diagram|schematic|connector|cavity|wire\s*color|voltage\s*spec|resistance\s*spec|boot\s*mode|ecu\s*pin|ecm\s*pin|pcm\s*pin|5v\s*ref|vref\s*pin)\b/i.test(
+      query
+    );
+
+  return {
+    makes,
+    models,
+    years,
+    engineCodes,
+    ecuPartNumbers,
+    dtcCodes,
+    pinRefs,
+    isOemSpecificQuery,
+    asksForPinoutOrSpec,
+    isUniversalBenchQuery,
+  };
+}
+
+function normalizeStoreEvidenceRank(level: EvidenceHierarchyLevel): number {
+  switch (level) {
+    case 'VERIFIED_OEM':
+      return 6;
+    case 'TECHNICIAN_CONFIRMED':
+      return 5;
+    case 'USER_MEASUREMENT':
+      return 4;
+    case 'SIMULATED_RESULT':
+      return 3;
+    case 'UNVERIFIED_DB':
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+/**
  * Retrieves and cross-deduplicates high-precision local knowledge from all
- * supplementary offline stores so the Local WebGPU LLM and Voice Coach can
- * answer Fuse/Relay, ECU PCB Repair, PH 2,080 Trouble Scenarios, Adaptive
- * Technician-Confirmed, and Archive.org Toyota Manual queries 100% offline.
+ * verified offline stores so the Offline Diagnostic Engine, Local WebGPU LLM,
+ * and Voice Coach share one coherent, strictly safety-gated ground truth.
  */
 export function adoptMultiStoreLocalKnowledge(params: {
   query: string;
   make?: string;
   model?: string;
+  ecuPartNumber?: string;
+  hardwareId?: string;
+  softwareId?: string;
   includeUnverified?: boolean;
+  verifiedCacheEntries?: VerifiedKnowledgeRecord[];
   maxItems?: number;
 }): LocalKnowledgeAdoptionResult {
   const query = params.query.trim();
-  const maxItems = params.maxItems ?? 5;
+  const maxItems = params.maxItems ?? 6;
   const storesQueried: KnowledgeAdoptionStore[] = [
+    'OEM_AUTOMOTIVE_CATALOG',
+    'VERIFIED_ECU_PROFILES',
     'ECU_REPAIR_KB',
     'OSCILLOSCOPE_OEM_WAVEFORMS',
     'ECU_PCB_COMPONENTS',
+    'OEM_PCB_HARDWARE_SPECS',
+    'BENCH_TEST_SCENARIOS',
+    'TABLE16_DLC',
     'FUSE_BOX_INFO',
     'START_MY_CAR',
     'PH_TROUBLE_SCENARIOS',
     'ADAPTIVE_KNOWLEDGE',
+    'VERIFIED_LOCAL_CACHE',
   ];
   if (params.includeUnverified) {
     storesQueried.push('ARCHIVE_ORG_TOYOTA');
@@ -130,10 +290,239 @@ export function adoptMultiStoreLocalKnowledge(params: {
     return { items: [], deduplicatedCount: 0, storesQueried, localLlmContextBlock: '' };
   }
 
-  const tokens = extractSignificantTokens(query);
+  const rawTokens = extractSignificantTokens(query);
+  const semanticExpanded = expandSemanticAutomotiveTokens(rawTokens, query).filter(
+    (t) => t.length >= 3 && !STOP_WORDS.has(t)
+  );
+  const tokens = rawTokens.length > 0 ? rawTokens : semanticExpanded;
   const dtcCodes = extractDtcCodes(query);
+  const entities = extractAutomotiveQueryEntities(query);
   const lowerQuery = query.toLowerCase();
   const candidates: AdoptedKnowledgeItem[] = [];
+
+  const detectedMake =
+    params.make?.trim().toLowerCase() || entities.makes[0] || undefined;
+  const rawModel =
+    params.model?.trim().toLowerCase() || entities.models[0] || undefined;
+  const detectedModel =
+    rawModel === 'f150'
+      ? 'f-150'
+      : rawModel === 'crv'
+        ? 'cr-v'
+        : rawModel === 'dmax'
+          ? 'd-max'
+          : rawModel === 'mux'
+            ? 'mu-x'
+            : rawModel;
+
+  const detectedPart =
+    params.ecuPartNumber?.trim() || entities.ecuPartNumbers[0] || undefined;
+
+  // 0a. Unified OEM Automotive Knowledge Catalog (strict verifiedOnly when includeUnverified is false)
+  try {
+    const catalogHits = searchAutomotiveKnowledge({
+      query,
+      make: detectedMake,
+      model: detectedModel,
+      ecuPartNumber: detectedPart,
+      hardwareId: params.hardwareId,
+      softwareId: params.softwareId,
+      verifiedOnly: !params.includeUnverified,
+      includeUnverified: Boolean(params.includeUnverified),
+    })
+      .filter((hit) => params.includeUnverified || !hit.reference.id.startsWith('ref-archiveorg-'))
+      .slice(0, 4);
+
+    for (const hit of catalogHits) {
+      const ref = hit.reference;
+      const isExactPart = hit.matchTier === 'EXACT_ECU_PART_NUMBER' || hit.matchTier === 'EXACT_HARDWARE_SOFTWARE_ID';
+      const evidenceLevel: EvidenceHierarchyLevel = ref.verified
+        ? ref.source.verificationStatus === 'verified_source'
+          ? 'VERIFIED_OEM'
+          : 'TECHNICIAN_CONFIRMED'
+        : 'UNVERIFIED_DB';
+
+      const hay = `${ref.make} ${ref.model} ${ref.title} ${ref.summary} ${ref.ecuIdentity?.partNumber || ''} ${ref.tags.join(' ')}`.toLowerCase();
+      const tokenHits = tokens.filter((t) => hay.includes(t));
+      if (!isExactPart && tokenHits.length === 0 && !detectedMake && !detectedModel) continue;
+
+      const disclosure = hit.incompleteIdentificationDisclosure
+        ? ` Note: ${hit.incompleteIdentificationDisclosure}`
+        : '';
+
+      candidates.push({
+        id: `adopt-cat-${ref.id}`,
+        store: 'OEM_AUTOMOTIVE_CATALOG',
+        title: `${ref.make} ${ref.model} (${ref.years}) — ${ref.title}`,
+        summary: `${ref.summary.slice(0, 240)}${disclosure}`,
+        sourceDocument: ref.source.sourceName || 'AutoElectric Lab Pro OEM Catalog',
+        pageOrSection: `${ref.ecuIdentity?.partNumber || ref.systemCategoryId} (${ref.source.originalUrl})`,
+        revision: ref.ecuIdentity?.hardwareId || ref.years || 'OEM',
+        evidenceLevel,
+        score: Math.min(115, 50 + hit.relevanceScore + (isExactPart ? 25 : 0)),
+        specsText: `${ref.ecuIdentity?.partNumber || ''} ${ref.make} ${ref.model} ${ref.summary}`,
+        actionTab: ref.systemCategoryId === 'engine_management_ecu' ? 'ECU_PINOUT' : 'WIRING_DIAGRAM',
+      });
+    }
+  } catch {
+    // Non-fatal if catalog not available in isolated unit test
+  }
+
+  // 0b. Verified OEM Voice ECU Guides & Pinout Profiles (`VERIFIED_ECU_PROFILES`)
+  for (const guide of VERIFIED_VOICE_ECU_GUIDES) {
+    const hay = `${guide.brandLabel} ${guide.ecuName} ${guide.models.join(' ')} ${guide.keyBenchPins} ${guide.dlcProtocol}`.toLowerCase();
+    const tokenHits = tokens.filter((t) => hay.includes(t));
+    const modelHit = entities.models.some((m) => hay.includes(m));
+    const engineHit = entities.engineCodes.some((e) => hay.includes(e.toLowerCase()));
+    if (engineHit || (modelHit && tokenHits.length >= 1) || tokenHits.length >= Math.min(3, Math.max(2, tokens.length))) {
+      candidates.push({
+        id: `adopt-ecuguide-${guide.id}`,
+        store: 'VERIFIED_ECU_PROFILES',
+        title: `${guide.brandLabel} ${guide.ecuName} [${guide.status}]`,
+        summary: `${guide.keyBenchPins} ${guide.ocrVerifyGate ? ` | ${guide.ocrVerifyGate}` : ''}`,
+        sourceDocument: guide.tableRef,
+        pageOrSection: `${guide.brandLabel} Verified Bench Guide`,
+        revision: guide.status,
+        evidenceLevel: guide.status === 'VERIFIED' ? 'VERIFIED_OEM' : 'TECHNICIAN_CONFIRMED',
+        score: (engineHit ? 94 : 68) + tokenHits.length * 14,
+        specsText: `${guide.keyBenchPins} ${guide.bootOrPowerRule} ${guide.dlcProtocol}`,
+        actionTab: 'ECU_PINOUT',
+        safetyGateNotes: guide.ocrVerifyGate ? [guide.ocrVerifyGate] : undefined,
+      });
+    }
+  }
+
+  for (const profile of ECU_BRAND_PROFILES) {
+    const profileHay = `${profile.brandName} ${profile.modelName} ${profile.popularVehiclesInPH} ${profile.description}`.toLowerCase();
+    const profileTokenHits = tokens.filter((t) => profileHay.includes(t));
+    const modelHit = entities.models.some((m) => profileHay.includes(m));
+    const engineHit = entities.engineCodes.some((e) => profileHay.includes(e.toLowerCase()));
+
+    if (engineHit || modelHit || profileTokenHits.length >= 2 || entities.isUniversalBenchQuery && profile.id.includes('universal')) {
+      const matchingPins = profile.pinouts
+        .filter((p) => {
+          const pinHay = `${p.label} ${p.signalName} ${p.electricalSpec} ${p.pinCode || ''} pin${p.pinNumber}`.toLowerCase();
+          return (
+            semanticExpanded.some((t) => pinHay.includes(t)) ||
+            entities.pinRefs.some((r) => p.pinCode?.toUpperCase() === r || String(p.pinNumber) === r)
+          );
+        })
+        .slice(0, 3);
+
+      const pinSummary =
+        matchingPins.length > 0
+          ? matchingPins
+              .map(
+                (p) =>
+                  `Pin ${p.pinCode || p.pinNumber} (${p.label} / ${p.signalName}): ${p.nominalVoltage}V nominal, ${p.electricalSpec}`
+              )
+              .join(' | ')
+          : profile.essentialChecklist
+              .slice(0, 3)
+              .map((c) => `${c.pin}: ${c.role}`)
+              .join(' | ');
+
+      const provenanceStatus = profile.benchHardwareProfile?.provenanceStatus;
+      const evidenceLevel: EvidenceHierarchyLevel =
+        profile.id.includes('universal') || provenanceStatus === 'SIMULATION_ONLY'
+          ? 'SIMULATED_RESULT'
+          : provenanceStatus === 'OEM_VERIFIED' || provenanceStatus === 'OFFICIAL_MANUFACTURER'
+            ? 'VERIFIED_OEM'
+            : 'TECHNICIAN_CONFIRMED';
+
+      candidates.push({
+        id: `adopt-ecuprof-${profile.id}`,
+        store: 'VERIFIED_ECU_PROFILES',
+        title: `${profile.brandName} — ${profile.modelName}`,
+        summary: `${pinSummary}${profile.benchHardwareProfile?.benchTrapNote ? ` | Caution: ${profile.benchHardwareProfile.benchTrapNote}` : ''}`,
+        sourceDocument: `AutoElectric Lab Pro ECU Pinout Registry (${profile.id})`,
+        pageOrSection: `${profile.cavityInfo}`,
+        revision: profile.benchHardwareProfile?.ecuFamily || 'Verified Profile',
+        evidenceLevel,
+        score: (engineHit ? 92 : modelHit ? 78 : 54) + matchingPins.length * 10 + profileTokenHits.length * 6,
+        specsText: pinSummary,
+        actionTab: 'ECU_PINOUT',
+        targetPinId: matchingPins[0]?.associatedSimPinId,
+      });
+    }
+  }
+
+  // 0c. Table 16 DLC & OBD-II Pinouts (`TABLE16_DLC`)
+  if (/\b(dlc|obd|obd2|obd-ii|j1962|k-line|can|consult|mut-?ii|sdl|tdcl)\b/i.test(lowerQuery)) {
+    for (const dlc of TABLE16_DLC_INTERFACES) {
+      const hay = `${dlc.brandLabel} ${dlc.connectorTypes} ${dlc.obd2Pins} ${dlc.legacyDlcPins} ${dlc.protocolNotes}`.toLowerCase();
+      const makeMatch = detectedMake ? dlc.brandKey === detectedMake : false;
+      const tokenHits = tokens.filter((t) => hay.includes(t));
+      if (makeMatch || tokenHits.length >= 2) {
+        candidates.push({
+          id: `adopt-dlc-${dlc.id}`,
+          store: 'TABLE16_DLC',
+          title: `${dlc.brandLabel} DLC Interface — ${dlc.connectorTypes}`,
+          summary: `${dlc.obd2Pins} | Legacy: ${dlc.legacyDlcPins}`,
+          sourceDocument: 'AutoElectric Lab Pro Table 16 DLC Reference',
+          pageOrSection: dlc.connectorTypes,
+          revision: 'Table-16',
+          evidenceLevel: 'VERIFIED_OEM',
+          score: (makeMatch ? 88 : 58) + tokenHits.length * 10,
+          specsText: `${dlc.obd2Pins} ${dlc.protocolNotes}`,
+          actionTab: 'WIRING_DIAGRAM',
+        });
+      }
+    }
+  }
+
+  // 0d. Verified Bench Test Scenarios (`BENCH_TEST_SCENARIOS`)
+  if (dtcCodes.length > 0 || /\b(bench|simulat|fault|scenario|limp|scv|rail|igf|vsa)\b/i.test(lowerQuery)) {
+    for (const sc of BENCH_TEST_SCENARIOS) {
+      const hay = `${sc.brandLabel} ${sc.targetModuleAndModels} ${sc.dtcCode} ${sc.faultDescription} ${sc.benchSimulationSetup} ${sc.expectedEcuBehavior}`.toLowerCase();
+      const dtcMatch = dtcCodes.some((d) => sc.dtcCode.toUpperCase().includes(d));
+      const tokenHits = tokens.filter((t) => hay.includes(t));
+      if (dtcMatch || tokenHits.length >= Math.min(3, tokens.length)) {
+        candidates.push({
+          id: `adopt-benchsc-${sc.id}`,
+          store: 'BENCH_TEST_SCENARIOS',
+          title: `${sc.brandLabel} Bench Scenario #${sc.scenarioNumber} [${sc.dtcCode}] — ${sc.targetModuleAndModels}`,
+          summary: `${sc.faultDescription}. Setup: ${sc.benchSimulationSetup} Expected: ${sc.expectedEcuBehavior}`,
+          sourceDocument: `AutoElectric Lab Pro OEM Bench Scenarios (${sc.id})`,
+          pageOrSection: `${sc.market} / ${sc.dtcCode}`,
+          revision: `Scenario-${sc.scenarioNumber}`,
+          evidenceLevel: 'TECHNICIAN_CONFIRMED',
+          score: (dtcMatch ? 91 : 54) + tokenHits.length * 12,
+          specsText: `${sc.dtcCode} ${sc.benchSimulationSetup} ${sc.expectedEcuBehavior}`,
+          actionTab: 'BENCH_LAB',
+          targetPinId: sc.recommendedPinId,
+        });
+      }
+    }
+  }
+
+  // 0e. OEM PCB Hardware Platform Specs (`OEM_PCB_HARDWARE_SPECS`)
+  const looksLikePcbQuery =
+    /\b(?:pcb|board|mcu|eeprom|capacitor|tvs|shunt|igbt|mosfet|tja\d+|tle\d+|tc17\d+|76f\d+|93c\d+|95\d+|ic|lsi|crystal|h[\s-]*bridge|transceiver|regulator|diode|solder|desolder|rework|marking)\b/i.test(
+      lowerQuery
+    );
+  if (looksLikePcbQuery) {
+    for (const spec of OEM_PCB_HARDWARE_SPECS) {
+      const hay = `${spec.brandKey} ${spec.platformName} ${spec.engineOrTransmission} ${spec.boardPartNumbers.join(' ')} ${spec.mcuArchitecture} ${spec.memoryAndEeprom} ${spec.powerAndDriverLsi} ${spec.canOrInterface} ${spec.passiveAndProtection}`.toLowerCase();
+      const tokenHits = tokens.filter((t) => hay.includes(t));
+      const partHit = entities.ecuPartNumbers.some((p) => hay.includes(p.toLowerCase()));
+      if (partHit || tokenHits.length >= Math.min(2, tokens.length)) {
+        candidates.push({
+          id: `adopt-oempcb-${spec.id}`,
+          store: 'OEM_PCB_HARDWARE_SPECS',
+          title: `${spec.platformName} ECU Board (${spec.boardPartNumbers.join(' / ')})`,
+          summary: `MCU: ${spec.mcuArchitecture} | Memory: ${spec.memoryAndEeprom} | Power/Driver: ${spec.powerAndDriverLsi} | Check: ${spec.benchCheckNotes.slice(0, 180)}`,
+          sourceDocument: `AutoElectric Lab Pro OEM PCB Architecture (${spec.id})`,
+          pageOrSection: spec.boardPartNumbers[0] || spec.platformName,
+          revision: 'v1.0',
+          evidenceLevel: 'VERIFIED_OEM',
+          score: (partHit ? 96 : 64) + tokenHits.length * 14,
+          specsText: `${spec.mcuArchitecture} ${spec.memoryAndEeprom} ${spec.powerAndDriverLsi} ${spec.passiveAndProtection}`,
+          actionTab: 'PCB_SCANNER',
+        });
+      }
+    }
+  }
 
   // 1. ECU PCB Repair Knowledge Base (14 deep bench-level repair guides)
   for (const art of REPAIR_KNOWLEDGE_BASE) {
@@ -146,6 +535,7 @@ export function adoptMultiStoreLocalKnowledge(params: {
       art.hardwareNote || '',
       ...art.symptoms,
       ...art.rootCauses.map((r) => `${r.cause} ${r.description}`),
+      ...art.repairSteps.map((s) => `${s.action} ${s.specification}`),
     ]
       .join(' ')
       .toLowerCase();
@@ -158,17 +548,19 @@ export function adoptMultiStoreLocalKnowledge(params: {
         .slice(0, 2)
         .map((s) => `Step ${s.stepNum}: ${s.action} (${s.specification})`)
         .join(' | ');
+      const noteText = art.hardwareNote ? ` | ${art.hardwareNote.slice(0, 220)}` : '';
       candidates.push({
         id: `adopt-ecukb-${art.id}`,
         store: 'ECU_REPAIR_KB',
         title: `${art.title} [${art.dtcCode}]`,
-        summary: `${topCause ? `${topCause.cause}: ${topCause.description.slice(0, 220)}` : art.symptoms[0] || ''}`,
+        summary: `${topCause ? `${topCause.cause}: ${topCause.description.slice(0, 180)}` : art.symptoms[0] || ''}${noteText}`,
         sourceDocument: `AutoElectric Lab Pro ECU Repair KB (${art.id})`,
         pageOrSection: `${art.category} / ${art.dtcCode}`,
         revision: 'v1.1',
         evidenceLevel: 'TECHNICIAN_CONFIRMED',
-        score: (dtcMatch ? 95 : 0) + tokenHits.length * 18,
-        specsText: topSteps,
+        score: (dtcMatch ? 95 : 50) + tokenHits.length * 18,
+        specsText: `${topSteps} ${art.hardwareNote || ''}`.trim(),
+        actionTab: 'REPAIR_GUIDE',
       });
     }
   }
@@ -206,16 +598,13 @@ export function adoptMultiStoreLocalKnowledge(params: {
           ...rec.knownGood.extractedFrequencyOrTimingSpecs,
           ...rec.faultyComparison.associatedDtcs.slice(0, 6),
         ].join(' '),
+        actionTab: 'OSCILLOSCOPE',
       });
     }
   }
 
-  // 1c. OEM ECU PCB Component & Guided Repair Catalog (IGBTs, Drivers, CAN/K-Line, LDO/SBC, EEPROMs, MCUs, Passives)
-  const isPcbComponentQuery =
-    /\b(?:pcb|igbt|mosfet|tja1050|tja1051|tle6240|tle4275|tle7209|tle8888|l9132|l9637|mc33186|mc33810|mcp2551|uln2003|isl9v5036|stgb10nb|ngb8201|lm2940|95160|95080|93c56|tc1797|tc1766|r5f72531|smbj18a|tvs|shunt|crystal|eeprom|h[\s-]*bridge|transceiver|regulator|capacitor|diode|solder|desolder|rework|marking)\b/i.test(
-      lowerQuery
-    );
-  if (isPcbComponentQuery && tokens.length > 0) {
+  // 1c. OEM ECU PCB Component & Guided Repair Catalog
+  if (looksLikePcbQuery && tokens.length > 0) {
     const pcbHits = identifyPcbComponentFromVisualScan({
       markingText: query,
       notes: query,
@@ -233,6 +622,7 @@ export function adoptMultiStoreLocalKnowledge(params: {
         evidenceLevel: comp.provenance.evidenceType,
         score: Math.round(hit.matchConfidence * 98),
         specsText: `${comp.partNumber} ${comp.electricalBenchSpecs.supplyVoltage} ${comp.electricalBenchSpecs.diodeOrResistanceCheck}`,
+        actionTab: 'PCB_SCANNER',
       });
     }
   }
@@ -265,29 +655,57 @@ export function adoptMultiStoreLocalKnowledge(params: {
               : 'UNVERIFIED_DB',
         score: 70 + tokenHits.length * 16,
         specsText: rec.content,
+        actionTab: 'REPAIR_GUIDE',
       });
     }
   }
 
-  // 3. FuseBoxInfo OEM Cavity Maps (extract make/model & circuit keyword from natural-language voice queries)
-  const isFuseOrPowerQuery = /\b(?:fuse|relay|cavity|amp|box|power|ecu|obd|fuel\s*pump|ignition|starter|efi)\b/i.test(
+  // 2b. Verified Local Knowledge IndexedDB / Cache Entries (optional fused store)
+  if (params.verifiedCacheEntries && params.verifiedCacheEntries.length > 0) {
+    const approvedCache = params.verifiedCacheEntries.filter((rec) => {
+      if (rec.reviewStatus === 'REJECTED' || rec.classification === 'REJECTED_INFORMATION') {
+        return false;
+      }
+      if (!params.includeUnverified && rec.classification === 'UNVERIFIED_AI_RESPONSE') {
+        return false;
+      }
+      return rec.reviewStatus === 'APPROVED' || Boolean(params.includeUnverified);
+    });
+
+    for (const rec of approvedCache) {
+      const hay = `${rec.subject} ${rec.tokens.join(' ')} ${rec.rootCauseSummary} ${rec.ecuApplicability?.modelName || ''}`.toLowerCase();
+      const tokenHits = semanticExpanded.filter((t) => hay.includes(t));
+      const dtcMatch = dtcCodes.some((d) => hay.includes(d.toLowerCase()));
+      if (dtcMatch || tokenHits.length >= Math.min(2, semanticExpanded.length)) {
+        candidates.push({
+          id: `adopt-cache-${rec.id}`,
+          store: 'VERIFIED_LOCAL_CACHE',
+          title: rec.subject,
+          summary: `${rec.rootCauseSummary.slice(0, 210)} | Verify: ${rec.verificationStep.slice(0, 120)}`,
+          sourceDocument: rec.references?.[0] || 'AutoLabPro Verified Local Knowledge DB',
+          pageOrSection: rec.technicalCategory || 'GENERAL_BENCH',
+          revision: `v${rec.version ?? 1}`,
+          evidenceLevel:
+            rec.classification === 'VERIFIED_TECHNICAL_KNOWLEDGE'
+              ? 'VERIFIED_OEM'
+              : rec.classification === 'UNIVERSAL_TRAINER_KNOWLEDGE'
+                ? 'SIMULATED_RESULT'
+                : 'TECHNICIAN_CONFIRMED',
+          score: (dtcMatch ? 90 : 58) + tokenHits.length * 12,
+          specsText: `${rec.rootCauseSummary} ${rec.verificationStep}`,
+          actionTab: 'BENCH_LAB',
+        });
+      }
+    }
+  }
+
+  // 3. FuseBoxInfo OEM Cavity Maps
+  const isFuseOrPowerQuery = /\b(?:fuse|relay|cavity|amp|box|power|ecu|obd|fuel\s*pump|ignition|starter|efi|headlight|horn|tail|brake|hazard|turn)\b/i.test(
     lowerQuery
   );
   if (isFuseOrPowerQuery && tokens.length > 0) {
-    const KNOWN_MAKES = ['toyota', 'ford', 'nissan', 'honda', 'isuzu', 'suzuki'];
-    const KNOWN_MODELS = [
-      'corolla', 'camry', 'hilux', 'rav4', 'ranger', 'f-150', 'f150',
-      'sentra', 'navara', 'civic', 'cr-v', 'crv', 'd-max', 'dmax', 'swift', 'jimny',
-    ];
-    const detectedMake =
-      params.make?.toLowerCase() || KNOWN_MAKES.find((m) => lowerQuery.includes(m));
-    const rawModel =
-      params.model?.toLowerCase() || KNOWN_MODELS.find((m) => lowerQuery.includes(m));
-    const detectedModel =
-      rawModel === 'f150' ? 'f-150' : rawModel === 'crv' ? 'cr-v' : rawModel === 'dmax' ? 'd-max' : rawModel;
-
     const circuitKeywordMatch = lowerQuery.match(
-      /\b(efi|ecu|ecm|pcm|obd|dlc|fuel\s*pump|fuel|ign|ignition|starter|ig2|ig1|etcs|injector|fan|abs|horn|headlight|main)\b/i
+      /\b(efi|ecu|ecm|pcm|obd|dlc|fuel\s*pump|fuel|ign|ignition|starter|ig2|ig1|etcs|injector|fan|abs|horn|headlight|main|tail|stop|brake|hazard|turn)\b/i
     );
     const circuitQuery = circuitKeywordMatch ? circuitKeywordMatch[1] : tokens[0];
 
@@ -314,10 +732,11 @@ export function adoptMultiStoreLocalKnowledge(params: {
         evidenceLevel: prof.provenance.tier === 'VERIFIED' ? 'VERIFIED_OEM' : 'UNVERIFIED_DB',
         score: 55 + hit.score + entityMatches.length * 10,
         specsText: `Cavity ${cav.cavityId} ${cav.ampRatingString} ${cav.circuitName} ${cav.description}`,
+        actionTab: 'WIRING_DIAGRAM',
       });
     }
 
-    // 4. StartMyCar Power Distribution (complementary profiles)
+    // 4. StartMyCar Power Distribution
     const smcHits = searchStartMyCarKnowledge({
       query: circuitQuery,
       makeSlug: detectedMake,
@@ -343,16 +762,20 @@ export function adoptMultiStoreLocalKnowledge(params: {
         evidenceLevel: prof.provenance.tier === 'VERIFIED' ? 'VERIFIED_OEM' : 'UNVERIFIED_DB',
         score: 48 + hit.score + entityMatches.length * 8,
         specsText: `Fuse ${topCircuit.item.id} ${ampLabel} ${topCircuit.item.description}`,
+        actionTab: 'WIRING_DIAGRAM',
       });
     }
   }
 
-  // 5. PH 2,080 Diagnostic Trouble Scenarios (exact DTC or multi-token match)
+  // 5. PH 2,080 Diagnostic Trouble Scenarios
   if (dtcCodes.length > 0 || tokens.length >= 2) {
     const phQuery = dtcCodes.length > 0 ? dtcCodes[0] : tokens.slice(0, 3).join(' ');
     const phHits = searchPhScenarios(phQuery, 'ALL', 'ALL').slice(0, 3);
     for (const sc of phHits) {
+      const hay = `${sc.id} ${sc.dtcCode} ${sc.title} ${sc.symptoms} ${sc.phContext} ${sc.diagnosticSteps}`.toLowerCase();
       const isExactDtc = dtcCodes.some((d) => sc.dtcCode.toUpperCase().includes(d));
+      const tokenHits = tokens.filter((t) => hay.includes(t));
+      if (!isExactDtc && tokenHits.length === 0) continue;
       candidates.push({
         id: `adopt-ph-${sc.id}`,
         store: 'PH_TROUBLE_SCENARIOS',
@@ -362,8 +785,9 @@ export function adoptMultiStoreLocalKnowledge(params: {
         pageOrSection: `${sc.id} / ${sc.dtcCode}`,
         revision: 'PH-2080',
         evidenceLevel: 'TECHNICIAN_CONFIRMED',
-        score: (isExactDtc ? 88 : 52) + tokens.length * 6,
+        score: (isExactDtc ? 88 : 52) + tokenHits.length * 10,
         specsText: `${sc.dtcCode} ${sc.diagnosticSteps}`,
+        actionTab: 'REPAIR_GUIDE',
       });
     }
   }
@@ -388,14 +812,24 @@ export function adoptMultiStoreLocalKnowledge(params: {
         evidenceLevel: 'UNVERIFIED_DB',
         score: 40 + hit.score + entityMatches.length * 10,
         specsText: `${rec.chassisCodes.join(' ')} ${rec.engineCodes.join(' ')}`,
+        actionTab: 'REPAIR_GUIDE',
       });
     }
   }
 
-  // Cross-store deduplication by normalized canonical key (title + sourceDocument)
+  // Cross-store deduplication by normalized canonical key, prioritizing highest EvidenceHierarchy rank then score
   const deduped = new Map<string, AdoptedKnowledgeItem>();
   let deduplicatedCount = 0;
-  for (const item of candidates.sort((a, b) => b.score - a.score)) {
+  const sortedCandidates = candidates.sort((a, b) => {
+    const scoreDiff = b.score - a.score;
+    if (Math.abs(scoreDiff) > 8) return scoreDiff;
+    const rankDiff =
+      normalizeStoreEvidenceRank(b.evidenceLevel) -
+      normalizeStoreEvidenceRank(a.evidenceLevel);
+    return rankDiff !== 0 ? rankDiff : scoreDiff;
+  });
+
+  for (const item of sortedCandidates) {
     const canonicalKey = `${item.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}|${item.sourceDocument.toLowerCase()}`;
     if (deduped.has(canonicalKey)) {
       deduplicatedCount += 1;
@@ -404,9 +838,29 @@ export function adoptMultiStoreLocalKnowledge(params: {
     deduped.set(canonicalKey, item);
   }
 
-  const finalItems = [...deduped.values()].slice(0, maxItems);
+  // Store-diverse selection: guarantee top-scoring item from each matched store first,
+  // then fill remaining slots by descending score up to maxItems.
+  const allDeduped = [...deduped.values()];
+  const finalItems: AdoptedKnowledgeItem[] = [];
+  const pickedIds = new Set<string>();
+  const pickedStores = new Set<KnowledgeAdoptionStore>();
 
-  // Build crisp, token-budgeted grounding block tailored for small local WebGPU LLMs
+  for (const item of allDeduped) {
+    if (finalItems.length >= maxItems) break;
+    if (!pickedStores.has(item.store)) {
+      pickedStores.add(item.store);
+      pickedIds.add(item.id);
+      finalItems.push(item);
+    }
+  }
+  for (const item of allDeduped) {
+    if (finalItems.length >= maxItems) break;
+    if (!pickedIds.has(item.id)) {
+      pickedIds.add(item.id);
+      finalItems.push(item);
+    }
+  }
+
   const localLlmContextBlock = finalItems
     .map(
       (it, idx) =>
@@ -421,6 +875,200 @@ export function adoptMultiStoreLocalKnowledge(params: {
     deduplicatedCount,
     storesQueried,
     localLlmContextBlock,
+  };
+}
+
+/**
+ * Full multi-store verified fusion + strict anti-fabrication safety gate.
+ * Enforces "Refuse to guess and ask for ECU ID" whenever OEM wiring/pinouts/specs
+ * are requested for restricted models (`PART_METADATA_ONLY` / `MECHANICAL_NO_ECU`)
+ * or unverified vehicle/ECU combinations with no verified match.
+ */
+export function fuseLocalVerifiedKnowledge(params: {
+  query: string;
+  make?: string;
+  model?: string;
+  ecuPartNumber?: string;
+  hardwareId?: string;
+  softwareId?: string;
+  includeUnverified?: boolean;
+  verifiedCacheEntries?: VerifiedKnowledgeRecord[];
+  maxItems?: number;
+}): FusedLocalKnowledgeResult {
+  const query = params.query.trim();
+  const entities = extractAutomotiveQueryEntities(query);
+  const restrictedModels = matchRestrictedModelsForQuery(
+    [query, params.make, params.model].filter(Boolean).join(' ')
+  );
+  const safetyGates = matchSafetyGatesForQuery(
+    [query, params.make, params.model, params.ecuPartNumber].filter(Boolean).join(' ')
+  );
+
+  const adoption = adoptMultiStoreLocalKnowledge({
+    query,
+    make: params.make || entities.makes[0],
+    model: params.model || entities.models[0],
+    ecuPartNumber: params.ecuPartNumber || entities.ecuPartNumbers[0],
+    hardwareId: params.hardwareId,
+    softwareId: params.softwareId,
+    includeUnverified: Boolean(params.includeUnverified),
+    verifiedCacheEntries: params.verifiedCacheEntries,
+    maxItems: params.maxItems ?? 6,
+  });
+
+  const oemPinoutItems = adoption.items.filter(
+    (it) =>
+      (it.evidenceLevel === 'VERIFIED_OEM' ||
+        it.evidenceLevel === 'TECHNICIAN_CONFIRMED') &&
+      (it.store === 'OEM_AUTOMOTIVE_CATALOG' ||
+        it.store === 'VERIFIED_ECU_PROFILES' ||
+        it.store === 'TABLE16_DLC' ||
+        it.store === 'FUSE_BOX_INFO' ||
+        it.store === 'START_MY_CAR' ||
+        it.store === 'OEM_PCB_HARDWARE_SPECS' ||
+        it.store === 'ECU_REPAIR_KB')
+  );
+
+  const hasVerifiedOemMatch = oemPinoutItems.some((it) => {
+    const text = `${it.title} ${it.summary} ${it.specsText} ${it.revision}`.toLowerCase();
+    if (
+      entities.engineCodes.length > 0 &&
+      !params.ecuPartNumber &&
+      entities.ecuPartNumbers.length === 0
+    ) {
+      const matchesEngine = entities.engineCodes.some((e) => {
+        const clean = e.toLowerCase();
+        return text.includes(clean) || text.includes(clean.replace(/-/g, ''));
+      });
+      if (!matchesEngine) return false;
+    }
+    if (entities.ecuPartNumbers.length > 0) {
+      const matchesPart = entities.ecuPartNumbers.some((p) =>
+        text.includes(p.toLowerCase())
+      );
+      if (!matchesPart) return false;
+    }
+    if (entities.asksForPinoutOrSpec && entities.pinRefs.length > 0) {
+      const matchesPin = entities.pinRefs.some((pinRef) => {
+        const escaped = pinRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`\\bpin\\s*#?\\s*${escaped}\\b|\\b${escaped}\\b`, 'i').test(text);
+      });
+      if (!matchesPin) return false;
+    }
+    return true;
+  });
+
+  // Also block when user asks for an unidentified vehicle's ECU/wiring pinout without supplying vehicle or part ID
+  const unidentifiedVehiclePinoutRequest =
+    /\b(?:vehicle|car|truck|pickup|van|suv|unknown\s+vehicle|sasakyan|kotse)\b/i.test(query) &&
+    entities.asksForPinoutOrSpec &&
+    !entities.isUniversalBenchQuery &&
+    entities.makes.length === 0 &&
+    entities.models.length === 0 &&
+    entities.ecuPartNumbers.length === 0 &&
+    !params.make &&
+    !params.model &&
+    !params.ecuPartNumber;
+
+  // Determine whether an ECU identification request must block guessing
+  const restrictedAsksForPins =
+    restrictedModels.length > 0 &&
+    (entities.asksForPinoutOrSpec ||
+      /\b(pin|volt|ohm|wire|test|bench|power|ecu|ecm|pcm|ground)\b/i.test(query));
+
+  const missingOemPinsForSpecificVehicle =
+    unidentifiedVehiclePinoutRequest ||
+    (entities.isOemSpecificQuery &&
+      entities.asksForPinoutOrSpec &&
+      !hasVerifiedOemMatch &&
+      !entities.isUniversalBenchQuery);
+
+  const requiresEcuId = restrictedAsksForPins || missingOemPinsForSpecificVehicle;
+
+  const evidenceGapReason: EvidenceGapReason | undefined = restrictedAsksForPins
+    ? 'RESTRICTED_MODEL'
+    : missingOemPinsForSpecificVehicle
+      ? 'MISSING_OEM_DATA'
+      : undefined;
+
+  const missingIdentityFields: string[] = [];
+  if (requiresEcuId) {
+    if (!params.make && entities.makes.length === 0) {
+      missingIdentityFields.push('Vehicle Make / Model / Year');
+    } else if (!params.model && entities.models.length === 0) {
+      missingIdentityFields.push('Exact Model & Year');
+    } else {
+      missingIdentityFields.push('Vehicle Model Year & Engine Code');
+    }
+    if (!params.ecuPartNumber && entities.ecuPartNumbers.length === 0) {
+      missingIdentityFields.push('ECU Part Number (OEM Label)');
+    }
+    if (!params.hardwareId && !params.softwareId) {
+      missingIdentityFields.push('Hardware / Software ID');
+    }
+    missingIdentityFields.push('Connector ID (Pin Count / Keyway)');
+  }
+
+  const safetyGateNotes = Array.from(
+    new Set([
+      ...safetyGates.map((g) => `${g.title}: ${g.prompt}`),
+      ...adoption.items.flatMap((it) => it.safetyGateNotes || []),
+      ...restrictedModels.map(
+        (r) => `${r.brandLabel} ${r.modelName} [${r.status}]: ${r.restrictionReason}`
+      ),
+    ])
+  );
+
+  const fusedSources: FusedSourceSummary[] = adoption.items.map((it) => ({
+    id: it.id,
+    store: it.store,
+    title: it.title,
+    sourceDocument: it.sourceDocument,
+    pageOrSection: it.pageOrSection,
+    evidenceLevel: it.evidenceLevel,
+    actionTab: it.actionTab,
+    targetPinId: it.targetPinId,
+  }));
+
+  const matchedStores = Array.from(new Set(adoption.items.map((it) => it.store)));
+  const evidenceCorpusTexts = adoption.items.flatMap((it) => [
+    it.title,
+    it.summary,
+    it.specsText,
+    it.sourceDocument,
+  ]);
+
+  const sigTokens = extractSignificantTokens(query);
+  const combinedEvidenceLower = evidenceCorpusTexts.join(' ').toLowerCase();
+  const matchedSigCount = sigTokens.filter((t) => combinedEvidenceLower.includes(t)).length;
+  const sigCoverage =
+    sigTokens.length > 0 ? matchedSigCount / sigTokens.length : entities.dtcCodes.length > 0 ? 1 : 0;
+
+  const topScore = adoption.items[0]?.score ?? 0;
+  const topConfidence = requiresEcuId
+    ? 0.42
+    : adoption.items.length === 0
+      ? 0.55
+      : matchedSigCount === 0 && entities.dtcCodes.length === 0 && entities.ecuPartNumbers.length === 0
+        ? 0.48
+        : Math.min(
+            0.97,
+            Number((0.56 + sigCoverage * 0.22 + Math.min(0.19, topScore / 500)).toFixed(2))
+          );
+
+  return {
+    ...adoption,
+    entities,
+    restrictedModels,
+    safetyGateNotes,
+    hasVerifiedOemMatch,
+    requiresEcuId,
+    evidenceGapReason,
+    missingIdentityFields,
+    fusedSources,
+    matchedStores,
+    evidenceCorpusTexts,
+    topConfidence,
   };
 }
 
@@ -489,8 +1137,8 @@ export function formatOrchestratorResponseForVoice(params: {
   if (hasEvidenceGap) {
     spokenText =
       lang === 'TL'
-        ? `${simPrefix}Walang eksaktong verified OEM record sa database para dito. Hindi ako manghuhula ng pinout o boltahe—pakisuri ang eksaktong ECU part number at OEM manual.`
-        : `${simPrefix}No verified OEM record was found in the local database for this query. I will not guess pinouts or voltages—please confirm the exact ECU part number and OEM manual.`;
+        ? `${simPrefix}Walang eksaktong verified OEM record sa database para dito. Hindi ako manghuhula ng pinout o boltahe—pakibigay ang eksaktong Vehicle Year, Engine Code, at ECU Part Number.`
+        : `${simPrefix}No verified OEM record was found in the local database for this query. I will not guess pinouts or voltages—please provide the exact Vehicle Year, Engine Code, and ECU Part Number.`;
   } else {
     const conciseCore = primaryPlain.slice(0, 260);
     spokenText =
@@ -509,8 +1157,8 @@ export function formatOrchestratorResponseForVoice(params: {
 
   const followUpChips =
     lang === 'TL'
-      ? ['Ano reading ngayon?', 'Ipakita ang pinout', 'Buksan ang knowledge base', 'Focus sa power at relays']
-      : ['What is the bench status?', 'Show pinout table', 'Open knowledge base', 'Focus power & relays'];
+      ? ['Ano reading ngayon?', 'Ano next check?', 'Ipakita ang pinout', 'Submit ECU ID']
+      : ['What is the bench status?', 'What should I check next?', 'Show pinout table', 'Submit ECU ID'];
 
   return {
     spokenText: spokenText.slice(0, 360),
@@ -558,7 +1206,7 @@ function auditKeys(storeName: string, keys: string[]): StoreDuplicateAuditEntry 
 
 /**
  * Programmatic End-to-End Calibration Audit verifying zero data duplication
- * across all 7 offline knowledge stores and verifying logical connectivity.
+ * across all offline knowledge stores and verifying logical connectivity.
  */
 export function runEndToEndCalibrationAudit(): EndToEndCalibrationReport {
   const catalog = loadAutomotiveKnowledgeCatalog();

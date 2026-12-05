@@ -1444,7 +1444,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   // ============================================================================
 
   return (
-    <div className="relative flex-1 flex flex-col hud-panel rounded-[3px] overflow-hidden text-slate-100 font-body select-none">
+    <div className="relative flex-1 flex flex-col hud-panel oem-instrument-card rounded-[3px] overflow-hidden text-slate-100 font-body select-none">
       <RackCornerScrews />
       <PcbToolbar
         sampleBoards={SAMPLE_BOARDS}
@@ -1985,6 +1985,16 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                   : ''
               }`}
             >
+              {/* Active Optical Inspection Reticle Sweep Beam (Full Effects Mode) */}
+              {isAnalyzing && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+                >
+                  <div className="oem-pcb-scan-beam h-10 w-full bg-gradient-to-b from-transparent via-[#19c8f5]/28 to-transparent border-y border-[#19c8f5]/55" />
+                </div>
+              )}
+
               {/* Scan Photo / High-Detail PCB Macro Texture (1:1 coordinate fidelity) or High-Detail FR4 Board Vector */}
               {uploadedImageUrl && showPhotoTexture ? (
                 <img

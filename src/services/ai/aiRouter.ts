@@ -11,6 +11,7 @@ import type {
   AiTierMetadata,
   BenchTelemetry,
   BilingualLang,
+  LocalDiagnosticContextState,
 } from '../../types/aiAssistant';
 import {
   sendGeminiChat,
@@ -18,6 +19,13 @@ import {
   type GeminiChatRole,
   type StructuredAiHttpError,
 } from '../geminiIntelligenceService';
+import {
+  buildContextAwareFollowUpPrompts,
+  commitConversationTurn,
+  createLocalConversationState,
+  resolveFollowUpWithConversationContext,
+} from './localConversationEngine';
+import { fuseLocalVerifiedKnowledge } from './localKnowledgeAdoptionEngine';
 import {
   saveVerifiedKnowledgeEntry,
   searchLocalFirstKnowledge,
@@ -550,6 +558,8 @@ export async function queryAiDiagnosticRouter(params: {
   timeoutMs?: number;
   forceOffline?: boolean;
   bypassInteractionCache?: boolean;
+  conversationState?: LocalDiagnosticContextState;
+  includeUnverifiedDb?: boolean;
 }): Promise<AiDiagnosticResult> {
   const {
     query,
@@ -558,21 +568,68 @@ export async function queryAiDiagnosticRouter(params: {
     timeoutMs = DEFAULT_TIER_TIMEOUT_MS,
     forceOffline = false,
     bypassInteractionCache = false,
+    conversationState,
+    includeUnverifiedDb = false,
   } = params;
 
   const trimmedQuery = query.trim();
+  const baseState =
+    conversationState || createLocalConversationState('DIAGNOSTIC_ASSISTANT', telemetry);
+  const resolvedTurn = resolveFollowUpWithConversationContext({
+    rawInput: trimmedQuery,
+    state: conversationState,
+    telemetry,
+  });
+  const effectiveQuery = resolvedTurn.resolvedQuery || trimmedQuery;
   const benchContextText = formatBenchSnapshotSummary(telemetry, lang);
-  const extractedTokens = stripBilingualStopwords(trimmedQuery);
+  const extractedTokens = stripBilingualStopwords(effectiveQuery);
   const attemptTrail: AiTierAttemptLog[] = [];
 
-  const liveTelemetryQuery = isLiveTelemetryQuery(trimmedQuery);
-
+  const liveTelemetryQuery = isLiveTelemetryQuery(effectiveQuery);
+  const isContextContinuation = resolvedTurn.kind !== 'NEW_TOPIC';
   const isOfflineMode = forceOffline || !isBrowserOnline();
 
+  // Strictly enforce Refuse-to-Guess & Ask-for-ECU-ID BEFORE hitting online models or cache
+  const preFusion =
+    extractedTokens.length > 0
+      ? fuseLocalVerifiedKnowledge({
+          query: effectiveQuery,
+          make: resolvedTurn.make,
+          model: resolvedTurn.model,
+          ecuPartNumber: resolvedTurn.ecuPartNumber,
+          hardwareId: resolvedTurn.hardwareId,
+          softwareId: resolvedTurn.softwareId,
+          includeUnverified: includeUnverifiedDb,
+          maxItems: 6,
+        })
+      : null;
+
+  if (preFusion?.requiresEcuId) {
+    const gatedResult = await runOfflineDiagnosticEngine({
+      query: trimmedQuery,
+      lang,
+      telemetry,
+      conversationState,
+      includeUnverifiedDb,
+    });
+    emitStatus({
+      activeTier: 'OFFLINE_AI',
+      phase: 'OFFLINE',
+      lastUpdatedAt: Date.now(),
+      isOfflineFallback: true,
+      attemptTrail: [{ tier: 'OFFLINE_AI', outcome: 'SUCCESS', reason: 'ECU ID gate triggered' }],
+    });
+    return {
+      ...gatedResult,
+      attemptTrail: [{ tier: 'OFFLINE_AI', outcome: 'SUCCESS', reason: 'ECU ID gate triggered' }],
+    };
+  }
+
   // Check IndexedDB Voice/Diagnostic Interaction Cache & Local-First Knowledge DB BEFORE invoking online APIs
-  // (works both online AND offline; strictly bypasses live bench telemetry questions so real-time voltages are never stale)
+  // (works both online AND offline; strictly bypasses live bench telemetry & multi-turn continuations)
   if (
     !bypassInteractionCache &&
+    !isContextContinuation &&
     extractedTokens.length > 0 &&
     !liveTelemetryQuery
   ) {
@@ -743,9 +800,11 @@ export async function queryAiDiagnosticRouter(params: {
       try {
         const res = await transport({
           tier,
-          query: trimmedQuery,
+          query: effectiveQuery,
           lang,
-          benchContextText,
+          benchContextText: resolvedTurn.resolvedContextSummary
+            ? `${benchContextText} | Context: ${resolvedTurn.resolvedContextSummary}`
+            : benchContextText,
           timeoutMs,
         });
 
@@ -846,6 +905,23 @@ export async function queryAiDiagnosticRouter(params: {
             ? `Boss, batay sa verified online analysis (${effectiveTier.label}${rerouteNoteTL}): ${parsed.rootCause}`
             : `Based on verified online analysis (${effectiveTier.label}${rerouteNoteEN}): ${parsed.rootCause}`;
 
+        const updatedConversationState = commitConversationTurn({
+          state: baseState,
+          rawInput: trimmedQuery,
+          resolvedQuery: effectiveQuery,
+          subject,
+          dtcCode: preFusion?.entities.dtcCodes[0],
+          provenance: 'VERIFIED_ONLINE_AI',
+          confidence: Number(confidence.toFixed(2)),
+          make: resolvedTurn.make || preFusion?.entities.makes[0],
+          model: resolvedTurn.model || preFusion?.entities.models[0],
+          year: resolvedTurn.year || preFusion?.entities.years[0],
+          engineCode: resolvedTurn.engineCode || preFusion?.entities.engineCodes[0],
+          ecuPartNumber: resolvedTurn.ecuPartNumber || preFusion?.entities.ecuPartNumbers[0],
+          hardwareId: resolvedTurn.hardwareId,
+          softwareId: resolvedTurn.softwareId,
+        });
+
         const resultPayload: AiDiagnosticResult = {
           id: `online-${effectiveTier.id.toLowerCase()}-${successNow}`,
           lang,
@@ -873,6 +949,17 @@ export async function queryAiDiagnosticRouter(params: {
           evidenceStatus: cacheOutcome.record?.evidenceStatus || 'VALID',
           benchSnapshotSummary: benchContextText,
           createdAt: successNow,
+          matchedStores: preFusion?.matchedStores,
+          fusedSources: preFusion?.fusedSources,
+          suggestedFollowUps: buildContextAwareFollowUpPrompts({
+            lang,
+            subject,
+            dtcCode: preFusion?.entities.dtcCodes[0],
+            matchedStores: preFusion?.matchedStores,
+            activeModel: resolvedTurn.model || preFusion?.entities.models[0],
+          }),
+          resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+          updatedConversationState,
         };
 
         if (!liveTelemetryQuery && cacheOutcome.saved) {
@@ -979,6 +1066,8 @@ export async function queryAiDiagnosticRouter(params: {
     query: trimmedQuery,
     lang,
     telemetry,
+    conversationState,
+    includeUnverifiedDb,
   });
 
   const nowAfterOffline = Date.now();

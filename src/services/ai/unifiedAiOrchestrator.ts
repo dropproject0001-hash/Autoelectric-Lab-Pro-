@@ -166,7 +166,11 @@ function buildDatabaseOnlyAnswer(params: {
       if (simContext.injectedFaults?.length) {
         simParts.push(`Injected Faults: ${simContext.injectedFaults.join(', ')}`);
       }
+      if (simContext.activeDtcs?.length) {
+        simParts.push(`Simulated DTCs: ${simContext.activeDtcs.join(', ')}`);
+      }
       if (simContext.dmmReadingSummary) simParts.push(`DMM: ${simContext.dmmReadingSummary}`);
+      if (simContext.psuSummary) simParts.push(`PSU: ${simContext.psuSummary}`);
       if (simParts.length > 0) {
         lines.push(`[SIMULATED BENCH CONTEXT — ${formatEvidenceHeader('SIMULATED_RESULT')}] ${simParts.join(' | ')}`);
       }

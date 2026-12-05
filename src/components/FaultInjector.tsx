@@ -102,7 +102,11 @@ export const FaultInjector: React.FC<FaultInjectorProps> = React.memo(({
   };
 
   return (
-    <div className="relative hud-panel rounded-xl p-3 flex flex-col gap-3 text-[#eaf3ff] shrink-0 overflow-hidden">
+    <div
+      className={`relative hud-panel oem-instrument-card rounded-xl p-3 flex flex-col gap-3 text-[#eaf3ff] shrink-0 overflow-hidden ${
+        faults.length > 0 ? 'oem-fault-alert-pulse border-[#ff4d62]/65' : ''
+      }`}
+    >
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#19c8f5]/40 to-transparent"

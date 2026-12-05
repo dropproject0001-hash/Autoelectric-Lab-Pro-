@@ -3,7 +3,7 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Power, Zap, AlertCircle, ShieldAlert, ClipboardList, Unlock, ShieldCheck } from 'lucide-react';
 import { PowerSupplyState } from '../types/ecu';
 import { recordRenderCycle } from '../utils/perfMonitor';
@@ -46,6 +46,15 @@ export const BenchPowerSupply: React.FC<BenchPowerSupplyProps> = React.memo(({
   useEffect(() => {
     recordRenderCycle('BenchPowerSupply');
   });
+
+  const [energizeSweepKey, setEnergizeSweepKey] = useState(0);
+  const prevPowerRef = useRef(powerSupply.isOutputEnabled);
+  useEffect(() => {
+    if (powerSupply.isOutputEnabled && !prevPowerRef.current) {
+      setEnergizeSweepKey((k) => k + 1);
+    }
+    prevPowerRef.current = powerSupply.isOutputEnabled;
+  }, [powerSupply.isOutputEnabled]);
 
   const gateStatus = useMemo(
     () =>
@@ -100,11 +109,26 @@ export const BenchPowerSupply: React.FC<BenchPowerSupplyProps> = React.memo(({
   const powerWatts = powerSupply.isOutputEnabled ? effectiveVolts * actualCurrentAmps : 0;
 
   return (
-    <div className="relative hud-panel text-[#eaf3ff] rounded-xl p-3 flex flex-col gap-3 shrink-0 overflow-hidden">
+    <div
+      className={`relative hud-panel oem-instrument-card text-[#eaf3ff] rounded-xl p-3 flex flex-col gap-3 shrink-0 overflow-hidden ${
+        isTripped && powerSupply.isOutputEnabled
+          ? 'oem-fault-alert-pulse border-[#ff4d62]/75'
+          : powerSupply.voltageSetting > 15.5 && powerSupply.isOutputEnabled
+            ? 'oem-warn-alert-pulse border-[#ffb020]/65'
+            : ''
+      }`}
+    >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#19c8f5]/40 to-transparent"
-      />
+        className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-[#19c8f5]/45 to-transparent overflow-hidden"
+      >
+        {energizeSweepKey > 0 && powerSupply.isOutputEnabled && (
+          <div
+            key={energizeSweepKey}
+            className="h-full w-1/2 bg-gradient-to-r from-transparent via-[#20d889] to-transparent oem-rail-energize-sweep"
+          />
+        )}
+      </div>
       <RackCornerScrews />
 
       {/* Rack Module Header */}

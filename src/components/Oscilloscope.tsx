@@ -1282,7 +1282,11 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     (activeSignal === 'O2_LAMBDA' && o2PinFault !== 'NONE');
 
   return (
-    <div className="relative dso-alloy-chassis rounded-xl px-3.5 pt-4 pb-3 text-[#E6EDF3] flex flex-col gap-3 shrink-0 overflow-hidden">
+    <div
+      className={`relative dso-alloy-chassis oem-instrument-card rounded-xl px-3.5 pt-4 pb-3 text-[#E6EDF3] flex flex-col gap-3 shrink-0 overflow-hidden ${
+        hasActiveScopeFault && isPowerOn ? 'oem-fault-alert-pulse' : ''
+      }`}
+    >
       {/* Thin Flat Brushed-Aluminum Top Frame Rail */}
       <div className="dso-alloy-top-rail" aria-hidden="true" />
       <RackCornerScrews />
@@ -1357,7 +1361,11 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
             : 'cursor-crosshair'
         }`}
       >
-        <canvas ref={canvasRef} data-scope-canvas="true" className="w-full h-full block" />
+        <canvas
+          ref={canvasRef}
+          data-scope-canvas="true"
+          className={`w-full h-full block ${phosphorEnabled && isPowerOn ? 'oem-scope-phosphor' : ''}`}
+        />
 
         {/* Hover Crosshair & Transient Probe Line */}
         {hoverTimeRatio !== null && !dragSelection && (

@@ -79,8 +79,27 @@ export const DigitalMultimeter: React.FC<DigitalMultimeterProps> = React.memo(({
   const [beepEnabled, setBeepEnabled] = useState<boolean>(true);
   const [heldReading, setHeldReading] = useState<DigitalMultimeterProps['reading'] | null>(null);
   const [holdGlowActive, setHoldGlowActive] = useState<boolean>(false);
+  const [lcdConfirmKey, setLcdConfirmKey] = useState<number>(0);
   const holdGlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const modeButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const prevProbeSignatureRef = useRef<string>(
+    `${multimeter.mode}|${multimeter.redProbe.attachedToPinId}|${multimeter.blackProbe.attachedToPinId}`
+  );
+
+  useEffect(() => {
+    const sig = `${multimeter.mode}|${multimeter.redProbe.attachedToPinId}|${multimeter.blackProbe.attachedToPinId}`;
+    if (sig !== prevProbeSignatureRef.current) {
+      prevProbeSignatureRef.current = sig;
+      if (multimeter.isPowered) {
+        setLcdConfirmKey((k) => k + 1);
+      }
+    }
+  }, [
+    multimeter.mode,
+    multimeter.redProbe.attachedToPinId,
+    multimeter.blackProbe.attachedToPinId,
+    multimeter.isPowered,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -210,7 +229,11 @@ export const DigitalMultimeter: React.FC<DigitalMultimeterProps> = React.memo(({
   const activeModeInfo = MODE_EXPLANATIONS[hoveredMode || multimeter.mode];
 
   return (
-    <div className="relative hud-panel-amber rounded-xl p-3 flex flex-col gap-2.5 text-[#eaf3ff] shrink-0 overflow-hidden">
+    <div
+      className={`relative hud-panel-amber oem-instrument-card rounded-xl p-3 flex flex-col gap-2.5 text-[#eaf3ff] shrink-0 overflow-hidden ${
+        displayedReading.isWarning && multimeter.isPowered ? 'oem-warn-alert-pulse' : ''
+      }`}
+    >
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#ffb020]/45 to-transparent"
@@ -295,7 +318,10 @@ export const DigitalMultimeter: React.FC<DigitalMultimeterProps> = React.memo(({
       </div>
 
       {/* Recessed Industrial LCD Screen */}
-      <div className="hw-lcd-well p-1.5 rounded-xl">
+      <div
+        key={lcdConfirmKey > 0 ? `lcd-${lcdConfirmKey}` : 'lcd-init'}
+        className={`hw-lcd-well p-1.5 rounded-xl ${lcdConfirmKey > 0 ? 'oem-lcd-confirm-flash' : ''}`}
+      >
         <div
           className={`bg-[#8d9d7b] border-2 rounded-lg p-2.5 text-slate-950 flex flex-col justify-between min-h-[86px] relative transition-colors duration-150 ${
             multimeter.holdValue ? 'border-[#ffb020]' : 'border-[#0a1220]'

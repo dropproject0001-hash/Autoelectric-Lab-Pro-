@@ -2138,7 +2138,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
       {content}
     </LazyModule>
   );
-  const fullPaneClass = "flex-1 min-h-0 min-w-0 flex overflow-hidden w-full animate-cockpit-module";
+  const fullPaneClass = "flex-1 min-h-0 min-w-0 flex overflow-hidden w-full oem-view-reveal";
   const isEmbeddedPinScope =
     activeTab === "OSCILLOSCOPE" &&
     (oscilloscopeViewMode === "RECHARTS_PIN" ||
@@ -2506,7 +2506,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
                     key={pane}
                     id={paneId(pane)}
                     aria-label="Bench harness and 3D EMS viewport"
-                    className={`min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-hidden animate-cockpit-module ${mobileBenchPane === pane ? "flex" : "hidden xl:flex"}`}
+                    className={`min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-hidden oem-view-reveal oem-stagger-1 ${mobileBenchPane === pane ? "flex" : "hidden xl:flex"}`}
                   >
                     {moveControls(pane)}
                     {/* Compact BENCH_LAB Center Workspace Mode Bar (2D Harness | Split 2D+3D | 3D EMS) */}
@@ -2768,10 +2768,11 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
         )}
         {activeTab === "OSCILLOSCOPE" && (
           <section
+            key="view-oscilloscope"
             aria-label="Oscilloscope and harness split view"
-            className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-y-auto sm:gap-3 lg:overflow-hidden"
+            className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-y-auto sm:gap-3 lg:overflow-hidden oem-view-reveal"
           >
-            <div className="hud-panel flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[10px] font-mono sm:text-xs">
+            <div className="hud-panel oem-instrument-card flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[10px] font-mono sm:text-xs">
               <span className="hidden font-bold uppercase tracking-wider text-slate-400 sm:inline">
                 Oscilloscope display mode
               </span>
@@ -2808,7 +2809,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
                 )}
               </div>
             </div>
-            <div className="min-w-0 shrink-0">
+            <div className="min-w-0 shrink-0 oem-view-reveal oem-stagger-1">
               {module(
                 "Oscilloscope",
                 oscilloscopeViewMode === "CRT" ? (
@@ -2858,7 +2859,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
             </div>
             <section
               aria-label="Harness wiring canvas"
-              className={`flex min-w-0 flex-1 flex-col overflow-hidden ${isShortContainer ? "min-h-[220px] sm:min-h-[260px]" : "min-h-[340px] sm:min-h-[360px]"}`}
+              className={`flex min-w-0 flex-1 flex-col overflow-hidden oem-view-reveal oem-stagger-2 ${isShortContainer ? "min-h-[220px] sm:min-h-[260px]" : "min-h-[340px] sm:min-h-[360px]"}`}
             >
               <WiringCanvas
                 {...canvasProps}

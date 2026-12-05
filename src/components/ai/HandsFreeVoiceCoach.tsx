@@ -20,6 +20,7 @@ import {
   Play,
   RotateCcw,
   Send,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Volume2,
@@ -124,6 +125,8 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
   const [dockMode, setDockMode] = useState<'SYSTEM' | 'ACADEMY'>('SYSTEM');
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [manualText, setManualText] = useState('');
+  const [ecuVehicleInput, setEcuVehicleInput] = useState('');
+  const [ecuPartInput, setEcuPartInput] = useState('');
 
   const {
     isHandsFreeActive,
@@ -146,6 +149,7 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
     executeAction,
     replayHistoryEntry,
     clearHistory,
+    resetConversationContext,
     triggerQuickCommand,
   } = useHandsFreeVoice({
     activeModuleId: activeModuleId || selectedModuleId,
@@ -202,10 +206,34 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
     setManualText('');
   };
 
+  const handleSubmitEcuId = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parts = [ecuVehicleInput.trim(), ecuPartInput.trim()].filter(Boolean);
+    if (parts.length === 0) return;
+    setEcuVehicleInput('');
+    setEcuPartInput('');
+    triggerQuickCommand(parts.join(' '));
+  };
+
   const handleCloseDock = () => {
     stopHandsFree();
     onClose();
   };
+
+  const convState = memory.conversationState;
+  const trackedVehicleLabel =
+    memory.activeVehicleLabel ||
+    [
+      convState?.activeVehicle.make,
+      convState?.activeVehicle.model,
+      convState?.activeVehicle.year,
+      convState?.activeVehicle.engineCode,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  const trackedEcuPart = memory.activeEcuPartNumber || convState?.activeEcu.ecuPartNumber;
+  const trackedDtc = convState?.activeTopic.dtcCode;
+  const trackedTurnPairs = Math.floor((convState?.turns.length ?? 0) / 2);
 
   // Compact Non-Blocking Floating Bar (keeps BenchLab, Pinouts, 3D Twin fully visible & interactive)
   if (!isExpanded && !embedded) {
@@ -466,6 +494,64 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
         </div>
       </div>
 
+      {/* Active Tracked Voice Context Strip */}
+      <div
+        data-testid="voice-tracked-context-strip"
+        className="px-3.5 py-1.5 border-b border-slate-800/70 bg-[#070E1B] flex items-center justify-between gap-2 shrink-0"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 font-mono text-[10px] text-slate-400 tabular-nums truncate">
+          <span className="text-cyan-300 font-semibold shrink-0">
+            {lang === 'EN' ? 'Active:' : 'Aktibo:'}
+          </span>
+          <span className="truncate text-slate-200">
+            {trackedVehicleLabel || (lang === 'EN' ? 'Universal Bench' : 'Universal Bench')}
+          </span>
+          {trackedEcuPart && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-300 shrink-0">ECU {trackedEcuPart}</span>
+            </>
+          )}
+          {trackedDtc && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-300 shrink-0">{trackedDtc}</span>
+            </>
+          )}
+          {trackedTurnPairs > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-400 shrink-0">T{trackedTurnPairs}</span>
+            </>
+          )}
+          {lastTurn?.requiresEcuId && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-300 font-semibold shrink-0">
+                {lang === 'EN' ? 'ECU ID Needed' : 'Kulang ECU ID'}
+              </span>
+            </>
+          )}
+        </div>
+
+        {(trackedTurnPairs > 0 || Boolean(lastTurn)) && (
+          <button
+            type="button"
+            data-testid="voice-reset-context-btn"
+            onClick={() => {
+              setEcuVehicleInput('');
+              setEcuPartInput('');
+              resetConversationContext();
+            }}
+            className="px-2 py-0.5 rounded border border-slate-700/90 bg-slate-900/90 hover:border-cyan-500/50 hover:text-cyan-200 font-mono text-[10px] text-slate-300 inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            title={lang === 'EN' ? 'Start a fresh diagnostic topic' : 'Simulan ang bagong topic'}
+          >
+            <RotateCcw className="w-2.5 h-2.5" />
+            <span>{lang === 'EN' ? 'New Topic' : 'Bagong Topic'}</span>
+          </button>
+        )}
+      </div>
+
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
         {errorNotice && (
@@ -521,6 +607,65 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
             </p>
           </div>
 
+          {lastTurn?.resolvedContextSummary && (
+            <div
+              data-testid="voice-resolved-context-summary"
+              className="font-mono text-[10px] text-cyan-300/95 border-t border-slate-800/80 pt-1.5"
+            >
+              {lastTurn.resolvedContextSummary}
+            </div>
+          )}
+
+          {lastTurn?.requiresEcuId && (
+            <form
+              onSubmit={handleSubmitEcuId}
+              data-testid="voice-ecu-id-prompt"
+              className="rounded border border-amber-500/55 bg-amber-950/25 p-2.5 space-y-2"
+            >
+              <div className="flex items-start gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-mono text-[10.5px] font-semibold text-amber-200">
+                    {lang === 'EN'
+                      ? 'ECU Identification Required (No Guessing)'
+                      : 'Kailangan ng ECU ID (Walang Hula)'}
+                  </div>
+                  {lastTurn.missingIdentityFields && lastTurn.missingIdentityFields.length > 0 && (
+                    <div className="font-mono text-[9.5px] text-amber-300/90">
+                      {lastTurn.missingIdentityFields.join(' · ')}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  value={ecuVehicleInput}
+                  onChange={(e) => setEcuVehicleInput(e.target.value)}
+                  placeholder={lang === 'EN' ? 'Make/Model/Year (e.g. Hilux 2018 1GD)' : 'Sasakyan/Taon (hal. Hilux 2018 1GD)'}
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={ecuPartInput}
+                  onChange={(e) => setEcuPartInput(e.target.value)}
+                  placeholder={lang === 'EN' ? 'ECU Part# (e.g. 89661-0KD80)' : 'ECU Part# (hal. 89661-0KD80)'}
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={!ecuVehicleInput.trim() && !ecuPartInput.trim()}
+                  data-testid="voice-submit-ecu-id-btn"
+                  className="px-2.5 py-1 rounded border border-amber-400/60 bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-45 font-mono text-[10.5px] font-semibold text-amber-100 cursor-pointer whitespace-nowrap"
+                >
+                  {lang === 'EN' ? 'Submit & Resume' : 'I-submit at Ituloy'}
+                </button>
+              </div>
+            </form>
+          )}
+
           {lastTurn?.detailsBullets && lastTurn.detailsBullets.length > 0 && (
             <ul className="pt-2 border-t border-slate-800/90 space-y-1 text-xs text-slate-300 list-disc pl-4">
               {lastTurn.detailsBullets.map((item, idx) => (
@@ -534,7 +679,7 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
           {/* Provenance Badge + Optional One-Tap Action Button for Referenced Module */}
           {(lastTurn?.matchedSource || lastTurn?.suggestedAction) && (
             <div className="pt-1.5 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <span
                   data-testid="voice-matched-source-badge"
                   className={`font-mono text-[10px] truncate ${
@@ -546,6 +691,14 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
                 >
                   {lastTurn.matchedSource}
                 </span>
+                {lastTurn.matchedStores && lastTurn.matchedStores.length > 0 && (
+                  <span
+                    data-testid="voice-matched-stores-line"
+                    className="font-mono text-[9.5px] text-cyan-300/85 truncate"
+                  >
+                    · {lastTurn.matchedStores.join(' · ')}
+                  </span>
+                )}
                 {lastRotationNotice && (
                   <span
                     data-testid="voice-rotation-notice"

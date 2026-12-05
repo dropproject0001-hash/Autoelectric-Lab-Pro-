@@ -124,6 +124,7 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
   const isLive = statusCode === 'LIVE_SIMULATED';
   const isFaulted = statusCode === 'CKP_NO_SIGNAL' || statusCode === 'SAFETY_LOCKED';
   const isPaused = statusCode === 'PAUSED';
+  const isInRedline = isLive && redlineStart !== undefined && clampedValue >= redlineStart;
 
   const statusColorClass = isLive
     ? 'text-[#20d889]'
@@ -143,9 +144,19 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
 
   const arcColor = isFaulted
     ? '#ff4d62'
+    : isInRedline
+    ? '#ffb020'
     : isLive
     ? '#19c8f5'
     : '#1677ff';
+
+  const outerBezelStroke = isFaulted
+    ? '#ff4d62'
+    : isInRedline
+    ? '#ffb020'
+    : isLive
+    ? '#2b5480'
+    : '#203653';
 
   return (
     <div
@@ -154,7 +165,13 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={Math.round(clampedValue)}
-      className="diag-gauge-well relative flex flex-col items-center justify-between rounded-xl p-2 select-none min-w-0"
+      className={`diag-gauge-well oem-instrument-card relative flex flex-col items-center justify-between rounded-xl p-2 select-none min-w-0 overflow-hidden ${
+        isFaulted
+          ? 'oem-fault-alert-pulse border-[#ff4d62]/70'
+          : isInRedline
+            ? 'oem-warn-alert-pulse border-[#ffb020]/65'
+            : ''
+      }`}
     >
       <svg
         viewBox="0 0 180 176"
@@ -167,8 +184,9 @@ export const CircularInstrumentGauge: React.FC<CircularInstrumentGaugeProps> = (
           cy="88"
           r="80"
           fill="#0a1324"
-          stroke="#203653"
+          stroke={outerBezelStroke}
           strokeWidth="2.5"
+          style={{ transition: 'stroke 180ms ease' }}
         />
         <circle
           cx="90"

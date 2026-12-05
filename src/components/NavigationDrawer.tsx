@@ -37,6 +37,7 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   Volume2,
@@ -60,6 +61,12 @@ import {
   RamtiVectorEmblem,
   type RamtiModuleIconName,
 } from './icons/RamtiBrandAssets';
+import {
+  getUiEffectsModeMeta,
+  useUiEffectsMode,
+  type UiEffectsMode,
+} from '../utils/uiEffects';
+import { playCockpitTabDetent } from '../utils/audioFeedback';
 
 export interface DrawerNavTabItem {
   id: LabTab;
@@ -269,6 +276,8 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const shouldReduceMotion = useReducedMotion();
+  const { effectsMode, setEffectsMode } = useUiEffectsMode();
+  const effectsMeta = getUiEffectsModeMeta(effectsMode);
   const [bannerFailed, setBannerFailed] = useState(false);
   const [emblemFailed, setEmblemFailed] = useState(false);
   const [copiedAuthDomain, setCopiedAuthDomain] = useState(false);
@@ -1129,6 +1138,65 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                       );
                     })}
                   </div>
+                </motion.div>
+
+                {/* Visual Effects & Motion Tier Selector */}
+                <motion.div
+                  variants={drawerItemVariants}
+                  className="mb-2 hw-lcd-well rounded-lg px-3 py-2.5 will-change-transform"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-3 text-[12.5px] font-semibold text-[#EAF3FF]">
+                      <SlidersHorizontal
+                        size={20}
+                        strokeWidth={1.75}
+                        className="h-5 w-5 text-[#19C8F5] shrink-0"
+                        aria-hidden="true"
+                      />
+                      Visual Effects
+                    </span>
+                    <span className="font-mono text-[10.5px] font-bold text-[#19C8F5]">
+                      {effectsMeta.shortLabel}
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Visual effects intensity"
+                    className="grid grid-cols-3 gap-1"
+                  >
+                    {(
+                      [
+                        { id: 'full', label: 'Full' },
+                        { id: 'balanced', label: 'Balanced' },
+                        { id: 'reduced', label: 'Reduced' },
+                      ] as readonly { id: UiEffectsMode; label: string }[]
+                    ).map((opt) => {
+                      const isSelected = effectsMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            playCockpitTabDetent();
+                            setEffectsMode(opt.id);
+                          }}
+                          className={[
+                            'min-h-[34px] rounded-md border px-2 py-1 font-mono text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                            FOCUS_RING,
+                            isSelected
+                              ? 'diag-tab-active border-[#19C8F5]/85 text-white'
+                              : 'border-[#203653] bg-[#0A1220] text-[#91A4BD] hover:border-[#19C8F5]/55 hover:text-[#EAF3FF]',
+                          ].join(' ')}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1.5 text-[10.5px] leading-snug text-[#91A4BD]">
+                    {effectsMeta.description}
+                  </p>
                 </motion.div>
 
                 {/* Language & License / Account Controls */}

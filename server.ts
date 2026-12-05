@@ -162,33 +162,55 @@ async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`Received ${signal}; shutting down Autoelectric Lab server...`);
-    const forceExitTimer = setTimeout(() => process.exit(0), 1500);
+    const forceExitTimer = setTimeout(() => process.exit(0), 500);
     forceExitTimer.unref();
 
-    liveVoiceWs.closeAll();
+    try {
+      liveVoiceWs.closeAll();
+    } catch {
+      // Ignore WebSocket shutdown errors
+    }
     httpServer.closeIdleConnections?.();
+    httpServer.closeAllConnections?.();
     httpServer.close(() => {
       Promise.race([
         Promise.resolve(viteInstance?.close()).catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 1000)),
+        new Promise((resolve) => setTimeout(resolve, 300)),
       ]).finally(() => process.exit(0));
     });
-    httpServer.closeAllConnections?.();
   };
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGHUP', () => shutdown('SIGHUP'));
 
-  httpServer.on('error', (err: NodeJS.ErrnoException) => {
-    console.error(`Server failed to bind http://${host}:${port}:`, err.message);
-    process.exit(1);
-  });
+  const maxBindAttempts = 10;
+  let bindAttempt = 0;
 
-  httpServer.listen(port, host, () => {
+  const attemptListen = () => {
+    bindAttempt += 1;
+    httpServer.listen(port, host);
+  };
+
+  httpServer.on('listening', () => {
     console.log(
       `Autoelectric Lab server listening on http://${host}:${port} [${isProduction ? 'PROD' : 'DEV'}]`
     );
   });
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && bindAttempt < maxBindAttempts && !shuttingDown) {
+      console.warn(
+        `Port ${port} is temporarily in use (attempt ${bindAttempt}/${maxBindAttempts}); retrying in 300ms...`
+      );
+      setTimeout(attemptListen, 300);
+      return;
+    }
+    console.error(`Server failed to bind http://${host}:${port}:`, err.message);
+    process.exit(1);
+  });
+
+  attemptListen();
 }
 
 startServer().catch((err) => {

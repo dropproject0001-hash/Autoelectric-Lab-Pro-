@@ -835,3 +835,293 @@ body {
     transform: none;
   }
 }
+
+/* ============================================================================
+   PRECISION OEM INSTRUMENT VISUAL EFFECTS & MOTION GOVERNANCE
+   Modes: data-ui-effects="full" | "balanced" | "reduced" on <html>
+   Compositor-only properties (transform, opacity, filter, stroke-dashoffset).
+   ============================================================================ */
+
+/* Smooth 180ms View Entrance & Staggered Sub-Panel Cascade */
+@keyframes oemViewSettle {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.oem-view-reveal {
+  animation: oemViewSettle 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.oem-stagger-0 { animation-delay: 0ms; }
+.oem-stagger-1 { animation-delay: 35ms; }
+.oem-stagger-2 { animation-delay: 70ms; }
+.oem-stagger-3 { animation-delay: 105ms; }
+.oem-stagger-4 { animation-delay: 140ms; }
+
+/* Tactile Brushed-Alloy Hover Illumination & Specular Rim Sheen */
+.oem-instrument-card {
+  position: relative;
+  transition:
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.oem-instrument-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 18%,
+    rgba(25, 200, 245, 0.08) 46%,
+    rgba(234, 243, 255, 0.09) 50%,
+    rgba(25, 200, 245, 0.05) 54%,
+    transparent 82%
+  );
+  transform: translateX(-40%);
+  transition:
+    opacity 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 460ms cubic-bezier(0.16, 1, 0.3, 1);
+  z-index: 1;
+}
+
+.oem-instrument-card:hover {
+  border-color: rgba(56, 163, 255, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(214, 232, 255, 0.12),
+    0 12px 30px rgba(2, 6, 14, 0.44);
+}
+
+.oem-instrument-card:hover::after {
+  opacity: 1;
+  transform: translateX(32%);
+}
+
+/* Tactile Mechanical Switch Detent Press */
+.hw-btn,
+.diag-tab-idle,
+.diag-tab-active {
+  will-change: transform;
+}
+
+.hw-btn:active:not(:disabled),
+.diag-tab-idle:active:not(:disabled),
+.diag-tab-active:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+/* Live Fault & Current-Limit Trip Perimeter Pulse (Active Faults Only) */
+@keyframes oemFaultRimPulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 77, 98, 0.35),
+      0 0 10px rgba(255, 77, 98, 0.16);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 77, 98, 0.72),
+      0 0 22px rgba(255, 77, 98, 0.38);
+  }
+}
+
+.oem-fault-alert-pulse {
+  animation: oemFaultRimPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes oemWarnRimPulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 176, 32, 0.32),
+      0 0 10px rgba(255, 176, 32, 0.14);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 176, 32, 0.68),
+      0 0 20px rgba(255, 176, 32, 0.32);
+  }
+}
+
+.oem-warn-alert-pulse {
+  animation: oemWarnRimPulse 1.9s ease-in-out infinite;
+}
+
+/* Power Supply Energize Optical Sweep & LCD Value Confirmation Flash */
+@keyframes oemRailEnergizeSweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+
+.oem-rail-energize-sweep {
+  animation: oemRailEnergizeSweep 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes oemLcdConfirmFlash {
+  0% {
+    box-shadow:
+      inset 0 0 0 1px rgba(25, 200, 245, 0.75),
+      inset 0 0 18px rgba(25, 200, 245, 0.28);
+  }
+  100% {
+    box-shadow:
+      inset 0 3px 12px rgba(0, 0, 0, 0.52),
+      inset 0 0 0 1px rgba(25, 200, 245, 0.04);
+  }
+}
+
+.oem-lcd-confirm-flash {
+  animation: oemLcdConfirmFlash 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Oscilloscope Phosphor Bloom & Trigger Lock Pulse */
+.oem-scope-phosphor {
+  filter: drop-shadow(0 0 4px rgba(25, 200, 245, 0.28));
+}
+
+@keyframes oemTriggerLockFlash {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+}
+
+.oem-trigger-lock-pulse {
+  animation: oemTriggerLockFlash 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* PCB Scanner Optical Reticle Sweep Beam */
+@keyframes oemPcbScanSweep {
+  0% {
+    transform: translateY(-6%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.88;
+  }
+  88% {
+    opacity: 0.88;
+  }
+  100% {
+    transform: translateY(106%);
+    opacity: 0;
+  }
+}
+
+.oem-pcb-scan-beam {
+  animation: oemPcbScanSweep 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* OEM Connector Cavity Hover Elevation */
+.oem-cavity-interactive {
+  transition: filter 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
+}
+
+.oem-cavity-interactive:hover {
+  filter: brightness(1.16) drop-shadow(0 0 3px rgba(25, 200, 245, 0.45));
+}
+
+/* Concentric SVG Probe Lock Ripple */
+@keyframes oemProbeLockRipple {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
+.oem-probe-lock-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: oemProbeLockRipple 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ============================================================================
+   EFFECTS TIER OVERRIDES: BALANCED & REDUCED
+   ============================================================================ */
+
+/* Balanced Mode: Keeps crisp reveals, live electrical feedback & tactile presses;
+   disables continuous ambient sweeps, specular shimmer overlays & drop-shadow blooms */
+html[data-ui-effects='balanced'] .animate-hud-laser-sweep,
+html[data-ui-effects='balanced'] .animate-bus-energized,
+html[data-ui-effects='balanced'] .oem-pcb-scan-beam {
+  animation: none !important;
+  opacity: 0 !important;
+}
+
+html[data-ui-effects='balanced'] .oem-instrument-card::after {
+  display: none !important;
+}
+
+html[data-ui-effects='balanced'] .oem-scope-phosphor,
+html[data-ui-effects='balanced'] .oem-cavity-interactive:hover {
+  filter: none !important;
+}
+
+/* Reduced Mode: Instant crisp diagnostic states, zero continuous motion or transforms */
+html[data-ui-effects='reduced'] .oem-view-reveal,
+html[data-ui-effects='reduced'] .animate-cockpit-module,
+html[data-ui-effects='reduced'] .animate-electron-flow,
+html[data-ui-effects='reduced'] .animate-hud-laser-sweep,
+html[data-ui-effects='reduced'] .animate-bus-energized,
+html[data-ui-effects='reduced'] .animate-probe-tap,
+html[data-ui-effects='reduced'] .animate-probe-trail,
+html[data-ui-effects='reduced'] .oem-fault-alert-pulse,
+html[data-ui-effects='reduced'] .oem-warn-alert-pulse,
+html[data-ui-effects='reduced'] .oem-rail-energize-sweep,
+html[data-ui-effects='reduced'] .oem-lcd-confirm-flash,
+html[data-ui-effects='reduced'] .oem-trigger-lock-pulse,
+html[data-ui-effects='reduced'] .oem-pcb-scan-beam,
+html[data-ui-effects='reduced'] .oem-probe-lock-ripple {
+  animation: none !important;
+  animation-delay: 0ms !important;
+  transform: none !important;
+}
+
+html[data-ui-effects='reduced'] .oem-instrument-card::after,
+html[data-ui-effects='reduced'] .animate-hud-laser-sweep,
+html[data-ui-effects='reduced'] .oem-pcb-scan-beam {
+  display: none !important;
+}
+
+html[data-ui-effects='reduced'] .oem-scope-phosphor,
+html[data-ui-effects='reduced'] .oem-cavity-interactive:hover {
+  filter: none !important;
+}
+
+html[data-ui-effects='reduced'] .hw-btn,
+html[data-ui-effects='reduced'] .oem-instrument-card,
+html[data-ui-effects='reduced'] .gauge-peak-marker {
+  transition-duration: 0.01ms !important;
+}
+

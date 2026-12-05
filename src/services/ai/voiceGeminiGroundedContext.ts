@@ -701,8 +701,18 @@ export async function executeVoiceInteractiveTurnWithPriority(
     nodeVoltages,
     cachedKnowledge,
     baselineTurn,
-    includeUnverifiedDb: true,
+    includeUnverifiedDb: false,
   });
+
+  // Strict Refuse-to-Guess & Ask-for-ECU-ID gate: never send restricted or missing OEM pinouts to guess in cloud
+  if (baselineTurn.requiresEcuId) {
+    return {
+      turn: baselineTurn,
+      engineSource: 'LOCAL_VOICE_BRAIN',
+      shouldCacheAsOnlineAi: false,
+      rotationApplied: false,
+    };
+  }
 
   // 1. PRIORITY OPTION: GEMINI_SDK_FIRST (when online)
   let geminiFallbackReason: string | undefined;
@@ -810,7 +820,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
         query: query.trim(),
         lang,
         allowLocalLlm: true,
-        includeUnverifiedDb: true,
+        includeUnverifiedDb: false,
         isOffline,
         simulationContext: {
           ecuName: fullTelemetry.ecuProfileLabel,
@@ -866,6 +876,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
           suggestedAction: null,
           detailsBullets: formatted.detailsBullets,
           followUpChips: formatted.followUpChips,
+          matchedStores: orchRes.sources.map((s) => s.title).slice(0, 4),
         };
 
         return {
@@ -887,6 +898,8 @@ export async function executeVoiceInteractiveTurnWithPriority(
         telemetry: fullTelemetry,
         timeoutMs: 9_500,
         forceOffline: isOffline || Boolean(geminiFallbackReason),
+        conversationState: memory.conversationState,
+        includeUnverifiedDb: false,
       });
 
       const rootCard = aiResult.cards.find((c) => c.stepNumber === 2);
@@ -904,6 +917,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
         lastFiveResponses: [...memory.lastFiveResponses.slice(-4), spokenClean],
         activeTab,
         lang,
+        conversationState: aiResult.updatedConversationState || memory.conversationState,
       };
 
       const routerTurn: VoiceCoachTurnResult = {
@@ -914,25 +928,31 @@ export async function executeVoiceInteractiveTurnWithPriority(
         whyTip: safetyCard?.body || baselineTurn.whyTip,
         nextStepIndex: memory.currentStepIndex,
         matchedSource: `${aiResult.tierLabel} Intelligent Voice Guide`,
-        usedClarificationFallback: false,
+        usedClarificationFallback: Boolean(aiResult.blockedByScoreGate),
+        requiresEcuId: aiResult.requiresEcuId,
+        missingIdentityFields: aiResult.missingIdentityFields,
+        matchedStores: aiResult.matchedStores,
+        resolvedContextSummary: aiResult.resolvedContextSummary,
         updatedMemory,
         navigationAction: null,
         suggestedAction: null,
         detailsBullets: bullets.length > 0 ? bullets : undefined,
         followUpChips:
-          lang === 'EN'
-            ? [
-                'What is the bench status?',
-                'Start guided tour',
-                'Show engine block',
-                'Focus power & relays',
-              ]
-            : [
-                'Ano reading ngayon?',
-                'Simulan ang guided tour',
-                'Ipakita ang engine block',
-                'Tingnan ang power at relays',
-              ],
+          aiResult.suggestedFollowUps && aiResult.suggestedFollowUps.length > 0
+            ? aiResult.suggestedFollowUps
+            : lang === 'EN'
+              ? [
+                  'What is the bench status?',
+                  'Start guided tour',
+                  'Show engine block',
+                  'Focus power & relays',
+                ]
+              : [
+                  'Ano reading ngayon?',
+                  'Simulan ang guided tour',
+                  'Ipakita ang engine block',
+                  'Tingnan ang power at relays',
+                ],
       };
 
       return {
