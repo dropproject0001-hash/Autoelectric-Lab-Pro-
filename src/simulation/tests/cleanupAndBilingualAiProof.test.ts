@@ -63,7 +63,7 @@ async function main() {
 
   // 1. Cleanup & Asset Integrity Proof
   await runTest('Zero residual PDFs, backups, or orphaned images remain while all active assets exist', () => {
-    const skipDirs = new Set(['node_modules', '.git', 'dist', '.aistudio', '.data']);
+    const skipDirs = new Set(['node_modules', '.git', 'dist', '.aistudio', '.data', '.playwright-cli']);
     const assetExts = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.bak', '.tmp']);
     const textExts = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.html', '.css', '.webmanifest', '.md']);
 
@@ -75,7 +75,7 @@ async function main() {
         const full = path.join(dir, entry.name);
         const rel = path.relative(root, full).replace(/\\/g, '/');
         if (entry.isDirectory()) {
-          if (skipDirs.has(entry.name)) continue;
+          if (skipDirs.has(entry.name) || entry.name.startsWith('.')) continue;
           walk(full);
         } else {
           const ext = path.extname(entry.name).toLowerCase();

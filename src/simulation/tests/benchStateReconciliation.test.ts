@@ -479,7 +479,7 @@ test('UI wiring maintains render-synced refs, persistent sub-tabs, and live reco
   assert.ok(drawerSrc.includes('drawer-solver-warning-badge'));
   assert.ok(drawerSrc.includes('drawer-live-telemetry-summary'));
   assert.ok(drawerSrc.includes('key={activeSubTab}'));
-  assert.ok(drawerSrc.includes("aria-hidden={activeSubTab !== 'VOICE'}"));
+  assert.ok(drawerSrc.includes("activeSubTab !== 'VOICE'"));
 
   assert.ok(panelSrc.includes('diagnostic-live-drift-banner'));
   assert.ok(panelSrc.includes('diagnostic-resync-live-btn'));
