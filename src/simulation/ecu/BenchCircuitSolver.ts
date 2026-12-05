@@ -81,12 +81,12 @@ export const DEFAULT_BENCH_COMPONENTS: BenchComponent[] = [
     id: 'comp-tps',
     name: 'Throttle Position Sensor (TPS)',
     type: 'sensor',
-    x: 480,
-    y: 60,
+    x: 516,
+    y: 28,
     pins: [
-      { id: 'tps-vcc', label: '5V VCC', type: 'power', relativeX: 0, relativeY: 46 },
-      { id: 'tps-sig', label: 'WIPER SIG', type: 'output', relativeX: 0, relativeY: 78 },
-      { id: 'tps-gnd', label: 'GND', type: 'ground', relativeX: 0, relativeY: 110 },
+      { id: 'tps-vcc', label: '5V VCC', type: 'power', relativeX: 0, relativeY: 70 },
+      { id: 'tps-sig', label: 'WIPER SIG', type: 'output', relativeX: 0, relativeY: 104 },
+      { id: 'tps-gnd', label: 'GND', type: 'ground', relativeX: 0, relativeY: 138 },
     ],
     state: { throttleAnglePercent: 20 },
   },
@@ -94,12 +94,12 @@ export const DEFAULT_BENCH_COMPONENTS: BenchComponent[] = [
     id: 'comp-map',
     name: 'Manifold Pressure (MAP)',
     type: 'sensor',
-    x: 480,
-    y: 220,
+    x: 516,
+    y: 284,
     pins: [
-      { id: 'map-vcc', label: '5V VCC', type: 'power', relativeX: 0, relativeY: 46 },
-      { id: 'map-sig', label: 'PRESSURE SIG', type: 'output', relativeX: 0, relativeY: 78 },
-      { id: 'map-gnd', label: 'GND', type: 'ground', relativeX: 0, relativeY: 110 },
+      { id: 'map-vcc', label: '5V VCC', type: 'power', relativeX: 0, relativeY: 70 },
+      { id: 'map-sig', label: 'PRESSURE SIG', type: 'output', relativeX: 0, relativeY: 104 },
+      { id: 'map-gnd', label: 'GND', type: 'ground', relativeX: 0, relativeY: 138 },
     ],
     state: { pressureKpa: 42 },
   },
@@ -107,11 +107,11 @@ export const DEFAULT_BENCH_COMPONENTS: BenchComponent[] = [
     id: 'comp-ect',
     name: 'Coolant Temp Sensor (ECT)',
     type: 'sensor',
-    x: 480,
-    y: 380,
+    x: 516,
+    y: 536,
     pins: [
-      { id: 'ect-sig', label: 'THERMISTOR +', type: 'input', relativeX: 0, relativeY: 46 },
-      { id: 'ect-gnd', label: 'GND RETURN', type: 'ground', relativeX: 0, relativeY: 78 },
+      { id: 'ect-sig', label: 'THERMISTOR +', type: 'input', relativeX: 0, relativeY: 70 },
+      { id: 'ect-gnd', label: 'GND RETURN', type: 'ground', relativeX: 0, relativeY: 104 },
     ],
     state: { tempCelsius: 85 },
   },
@@ -119,11 +119,11 @@ export const DEFAULT_BENCH_COMPONENTS: BenchComponent[] = [
     id: 'comp-inj',
     name: 'Cylinder 1 Fuel Injector',
     type: 'actuator',
-    x: 770,
-    y: 60,
+    x: 860,
+    y: 28,
     pins: [
-      { id: 'inj-vbat', label: '+12V BATTERY', type: 'power', relativeX: 0, relativeY: 46 },
-      { id: 'inj-ctrl', label: 'ECU SINK CTRL', type: 'input', relativeX: 0, relativeY: 78 },
+      { id: 'inj-vbat', label: '+12V BATTERY', type: 'power', relativeX: 0, relativeY: 70 },
+      { id: 'inj-ctrl', label: 'ECU SINK CTRL', type: 'input', relativeX: 0, relativeY: 104 },
     ],
     state: { coilResistanceOhms: 12.5, isFiring: true },
   },
@@ -131,13 +131,13 @@ export const DEFAULT_BENCH_COMPONENTS: BenchComponent[] = [
     id: 'comp-relay',
     name: 'Main System Relay (ISO)',
     type: 'relay',
-    x: 770,
-    y: 210,
+    x: 860,
+    y: 220,
     pins: [
-      { id: 'relay-30', label: 'PIN 30 (+12V IN)', type: 'power', relativeX: 0, relativeY: 46 },
-      { id: 'relay-87', label: 'PIN 87 (LOAD OUT)', type: 'output', relativeX: 0, relativeY: 78 },
-      { id: 'relay-86', label: 'PIN 86 (COIL +)', type: 'power', relativeX: 0, relativeY: 110 },
-      { id: 'relay-85', label: 'PIN 85 (COIL -)', type: 'input', relativeX: 0, relativeY: 142 },
+      { id: 'relay-30', label: 'PIN 30 (+12V IN)', type: 'power', relativeX: 0, relativeY: 70 },
+      { id: 'relay-87', label: 'PIN 87 (LOAD OUT)', type: 'output', relativeX: 0, relativeY: 104 },
+      { id: 'relay-86', label: 'PIN 86 (COIL +)', type: 'power', relativeX: 0, relativeY: 138 },
+      { id: 'relay-85', label: 'PIN 85 (COIL -)', type: 'input', relativeX: 0, relativeY: 172 },
     ],
     state: { isLatched: true, coilResistanceOhms: 85 },
   },
@@ -145,11 +145,11 @@ export const DEFAULT_BENCH_COMPONENTS: BenchComponent[] = [
     id: 'comp-can',
     name: 'CAN Bus Terminator (120Ω)',
     type: 'bus_node',
-    x: 770,
-    y: 400,
+    x: 860,
+    y: 486,
     pins: [
-      { id: 'can-term-h', label: 'CAN-H TERMINAL', type: 'input', relativeX: 0, relativeY: 46 },
-      { id: 'can-term-l', label: 'CAN-L TERMINAL', type: 'input', relativeX: 0, relativeY: 78 },
+      { id: 'can-term-h', label: 'CAN-H TERMINAL', type: 'input', relativeX: 0, relativeY: 70 },
+      { id: 'can-term-l', label: 'CAN-L TERMINAL', type: 'input', relativeX: 0, relativeY: 104 },
     ],
     state: { terminatingResistanceOhms: 120 },
   },
@@ -247,8 +247,8 @@ function estimateWaveformMetrics(
     return { acRms: 0, freqHz: 0 };
   }
 
-  const sampleCount = 96;
-  // Choose 160ms window for low-frequency pulse trains so AC RMS & edge counting capture multiple cycles cleanly
+  const sampleCount = 320;
+  // Choose 200ms window for low-frequency 4-stroke pulse trains (e.g. 10Hz @ 1200RPM -> 2 full cycles, dt=0.625ms)
   const hasSlowSignal =
     redPin?.id === 'ecu-pin-10' ||
     redPin?.id === 'ecu-pin-11' ||
@@ -256,7 +256,7 @@ function estimateWaveformMetrics(
     blackPin?.id === 'ecu-pin-10' ||
     blackPin?.id === 'ecu-pin-11' ||
     blackPin?.id === 'ecu-pin-15';
-  const windowMs = hasSlowSignal ? 160 : 20;
+  const windowMs = hasSlowSignal ? 200 : 20;
 
   const redFault = redPin ? faults.find((f) => f.pinId === redPin.id)?.faultType ?? 'NONE' : 'NONE';
   const blackFault = blackPin ? faults.find((f) => f.pinId === blackPin.id)?.faultType ?? 'NONE' : 'NONE';
@@ -1314,8 +1314,32 @@ export function solveCircuit(
 
   // 8. Generate Active OBD-II Diagnostic Trouble Codes (DTCs) from Actual Solved MNA Voltages & Topology
   const dtcs: DiagnosticTroubleCode[] = [];
+  const sgndVoltage = nodeVoltages['ecu-pin-6'] ?? 0.0;
+  const vrefVoltage = nodeVoltages['ecu-pin-5'] ?? 5.0;
+  const vrefDifferential = vrefVoltage - sgndVoltage;
 
-  const tpsVoltage = nodeVoltages['ecu-pin-7'] ?? 0.85;
+  if (isPowerOn && isEcuLogicAwake && vrefDifferential < 3.5) {
+    dtcs.push({
+      code: 'P0642',
+      system: '5V Sensor Reference Bus',
+      description: `Sensor Reference Voltage "A" Circuit Low (VREF-SGND = ${vrefDifferential.toFixed(2)}V < 3.50V)`,
+      severity: 'CRITICAL',
+      status: 'ACTIVE',
+      associatedPinIds: ['ecu-pin-5', 'ecu-pin-6'],
+    });
+  } else if (isPowerOn && isEcuLogicAwake && vrefVoltage > 5.8) {
+    dtcs.push({
+      code: 'P0643',
+      system: '5V Sensor Reference Bus',
+      description: `Sensor Reference Voltage "A" Circuit High (VREF = ${vrefVoltage.toFixed(2)}V > 5.80V — VBAT Short)`,
+      severity: 'CRITICAL',
+      status: 'ACTIVE',
+      associatedPinIds: ['ecu-pin-5'],
+    });
+  }
+
+  // Ratiometric ECU ADC channels (TPS, MAP, ECT) measure voltage differentially relative to SGND (Pin 6)
+  const tpsVoltage = (nodeVoltages['ecu-pin-7'] ?? 0.85) - sgndVoltage;
   if (isPowerOn && tpsVoltage < 0.20) {
     dtcs.push({
       code: 'P0122',
@@ -1336,7 +1360,7 @@ export function solveCircuit(
     });
   }
 
-  const mapVoltage = nodeVoltages['ecu-pin-8'] ?? 1.45;
+  const mapVoltage = (nodeVoltages['ecu-pin-8'] ?? 1.45) - sgndVoltage;
   if (isPowerOn && mapVoltage < 0.20) {
     dtcs.push({
       code: 'P0107',
@@ -1357,7 +1381,7 @@ export function solveCircuit(
     });
   }
 
-  const ectVoltage = nodeVoltages['ecu-pin-9'] ?? 1.95;
+  const ectVoltage = (nodeVoltages['ecu-pin-9'] ?? 1.95) - sgndVoltage;
   if (isPowerOn && ectVoltage < 0.15) {
     dtcs.push({
       code: 'P0117',

@@ -496,7 +496,7 @@ function testMultimeterModes() {
 
   const dmmFreqInj: MultimeterState = { ...dmmAcInj, mode: 'FREQUENCY' };
   const freqInjSol = solveCircuit(liveSupply, DEFAULT_ECU_PINS, [], DEFAULT_WIRES, DEFAULT_BENCH_COMPONENTS, dmmFreqInj, { rpm: 1200, isInjectorFiring: true });
-  assertCloseTo('DMM Frequency Mode Reads 20.0 Hz at 1200 RPM on INJ_1', 'Digital Multimeter', freqInjSol.multimeterReading.value, 20.0, 0.5);
+  assertCloseTo('DMM Frequency Mode Reads 10.0 Hz at 1200 RPM (4-stroke) on INJ_1', 'Digital Multimeter', freqInjSol.multimeterReading.value, 10.0, 0.5);
 
   // 5.5: DMM Diode Mode Measures Valid PN Drop on ECU Pin & O.L on Disconnected Open Wire
   const dmmDiode: MultimeterState = {
@@ -800,17 +800,17 @@ function testBinaryStateMonitor() {
       inj850.metrics.edgeCount >= 2 &&
       inj850.metrics.pulseWidthMs >= 2.2 &&
       inj850.metrics.pulseWidthMs <= 2.8 &&
-      Math.abs(inj850.metrics.frequencyHz - 850 / 60) <= 1.5 &&
-      inj850.metrics.dutyCyclePct >= 2.0 &&
-      inj850.metrics.dutyCyclePct <= 6.0 &&
-      inj3000.metrics.dutyCyclePct >= inj850.metrics.dutyCyclePct * 2.2 &&
-      inj3000.metrics.frequencyHz >= 45 &&
+      Math.abs(inj850.metrics.frequencyHz - 850 / 120) <= 1.0 &&
+      inj850.metrics.dutyCyclePct >= 1.5 &&
+      inj850.metrics.dutyCyclePct <= 4.0 &&
+      inj3000.metrics.dutyCyclePct >= inj850.metrics.dutyCyclePct * 1.8 &&
+      Math.abs(inj3000.metrics.frequencyHz - 3000 / 120) <= 1.5 &&
       (inj850.metrics.flybackPeakV ?? 0) > 25,
-    'PWM_ACTUATOR, ~2.5ms pulse, ~14.2Hz & ~3.5% @ 850 RPM, ~50Hz & >10% @ 3000 RPM, flyback > 25V',
+    'PWM_ACTUATOR, ~2.5ms pulse, ~7.08Hz & ~1.8-3.0% @ 850 RPM, ~25Hz & scaled duty @ 3000 RPM, flyback > 25V',
     `proto=${inj850.detectedProtocol}, pw=${inj850.metrics.pulseWidthMs}ms, f850=${inj850.metrics.frequencyHz}Hz, duty850=${inj850.metrics.dutyCyclePct}%, duty3000=${inj3000.metrics.dutyCyclePct}%, f3000=${inj3000.metrics.frequencyHz}Hz, flyback=${inj850.metrics.flybackPeakV}V`
   );
 
-  // 7.2: IGN_1 5V Logic Dwell Trigger Detection
+  // 7.2: IGN_1 5V Logic Dwell Trigger Detection (4-stroke: 1200 RPM -> 10 Hz, 100ms period)
   const ign1200 = analyzePinBinaryState({
     pinId: 'ecu-pin-11',
     pinLabel: 'IGN_1',
@@ -822,7 +822,7 @@ function testBinaryStateMonitor() {
     isInjectorFiring: true,
     rpm: 1200,
     tStartSec: 0,
-    windowMs: 120,
+    windowMs: 220,
   });
   assert(
     'IGN_1 Binary Monitor Detects 5V Logic Coil Dwell Trigger',
@@ -832,8 +832,8 @@ function testBinaryStateMonitor() {
       ign1200.metrics.edgeCount >= 4 &&
       ign1200.metrics.pulseWidthMs >= 2.5 &&
       ign1200.metrics.pulseWidthMs <= 3.5 &&
-      Math.abs(ign1200.metrics.frequencyHz - 20) <= 1.0,
-    'LOGIC_PULSE, ~3.0ms pulse @ 20 Hz (1200 RPM)',
+      Math.abs(ign1200.metrics.frequencyHz - 10) <= 1.0,
+    'LOGIC_PULSE, ~3.0ms pulse @ 10 Hz (1200 RPM 4-stroke)',
     `proto=${ign1200.detectedProtocol}, pw=${ign1200.metrics.pulseWidthMs}ms, f=${ign1200.metrics.frequencyHz}Hz, edges=${ign1200.metrics.edgeCount}`
   );
 
@@ -984,10 +984,10 @@ function testBinaryStateMonitor() {
     'Healthy Signals & Narrow 40ms Capture Window Produce 0 False-Positive Anomalies',
     'Diagnostic Notifications',
     healthyCriticalOrWarn.length === 0 &&
-      inj850.metrics.transitionFreqHz >= 18 &&
-      inj3000.metrics.transitionFreqHz >= 80 &&
+      inj850.metrics.transitionFreqHz >= 12 &&
+      inj3000.metrics.transitionFreqHz >= 40 &&
       canHealthy.metrics.transitionFreqHz >= 3000,
-    '0 CRITICAL/WARNING anomalies across healthy pins; transitionFreqHz >= 18Hz (850RPM), >=80Hz (3000RPM), >=3kHz (CAN)',
+    '0 CRITICAL/WARNING anomalies across healthy pins; transitionFreqHz >= 12Hz (850RPM), >=40Hz (3000RPM), >=3kHz (CAN)',
     `falsePositives=${healthyCriticalOrWarn.length}, f850=${inj850.metrics.transitionFreqHz}Hz, f3000=${inj3000.metrics.transitionFreqHz}Hz, fCan=${canHealthy.metrics.transitionFreqHz}Hz`
   );
 

@@ -442,7 +442,14 @@ function getCachedGatewayClient(apiKey) {
       const oldestKey = gatewayClientCache.keys().next().value;
       if (oldestKey) gatewayClientCache.delete(oldestKey);
     }
-    client = new GoogleGenAI({ apiKey });
+    client = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build"
+        }
+      }
+    });
     gatewayClientCache.set(apiKey, client);
   }
   return client;
@@ -1974,55 +1981,19 @@ function resolveConfiguredMasterAdminPin(env = process.env) {
 }
 
 // src/server/services/firebaseAuthMiddleware.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 import fs2 from "node:fs";
 import path2 from "node:path";
 
 // src/server/services/trialPinService.ts
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-var ORDERED_TRIAL_DURATIONS = [
-  3,
-  4,
-  5,
-  6,
-  720,
-  2160,
-  4320,
-  8760
-];
-var VALID_TRIAL_DURATIONS = new Set(ORDERED_TRIAL_DURATIONS);
-var DEFAULT_UNUSED_EXPIRY_HOURS = 72;
-var ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1e3;
-var REDEEM_WINDOW_MS = 5 * 60 * 1e3;
-var REDEEM_MAX_ATTEMPTS = 8;
-var ADMIN_LOGIN_WINDOW_MS = 5 * 60 * 1e3;
-var ADMIN_LOGIN_MAX_ATTEMPTS = 8;
-var MAX_AUDIT_LOG_EVENTS = 1e3;
-var MAX_IMPORT_CSV_BYTES = 1e6;
-var MAX_IMPORT_CSV_ROWS = 2500;
-var LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
-var trialsById = /* @__PURE__ */ new Map();
-var trialIdByLookupHash = /* @__PURE__ */ new Map();
-var wipedLookupHashesInProcess = /* @__PURE__ */ new Set();
-var revokedTrialIdsInProcess = /* @__PURE__ */ new Set();
-var auditEvents = [];
-var trialRedemptionLocks = /* @__PURE__ */ new Set();
-var trialAttemptBuckets = /* @__PURE__ */ new Map();
-var adminAttemptBuckets = /* @__PURE__ */ new Map();
-var revokedAdminTokenExpiries = /* @__PURE__ */ new Map();
-var adminSessionMinIssuedAtMs = 0;
-var storedAdminCredential = null;
-var customTrialStoreFilePath = null;
-var cachedHmacSecret = null;
-var cachedDerivedPinFingerprint = null;
-var cachedDerivedPinSecret = null;
-var warnedPinDerivedHmacSecret = false;
-var PIN_DERIVATION_FINGERPRINT_KEY = crypto.randomBytes(32);
-var isTrialStoreLoaded = false;
+
+// src/server/services/trialPinCrypto.ts
+import crypto from "node:crypto";
 function hashDeviceIdentifier(deviceId) {
   return crypto.createHash("sha256").update(`vecl:dev:v1:${deviceId.trim()}`).digest("hex");
 }
@@ -2038,9 +2009,94 @@ function sanitizeAuditActor(actor, fallback = "Master Admin") {
   const clean = (actor || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
   return clean || fallback;
 }
+function normalizeTrialPin(rawPin) {
+  return rawPin.replace(/[\s-]+/g, "").trim();
+}
+function formatTrialPin(digits) {
+  const norm = normalizeTrialPin(digits);
+  if (norm.length !== 8) return norm;
+  return `${norm.slice(0, 4)}-${norm.slice(4, 8)}`;
+}
+function isValidTrialPinFormat(rawPin) {
+  return /^\d{8}$/.test(normalizeTrialPin(rawPin));
+}
+function computePinLookupHash(normalizedPin) {
+  return crypto.createHash("sha256").update(`vecl:trial-lookup:v1:${normalizedPin}`).digest("hex");
+}
+function derivePinScryptDigest(normalizedPin, saltHex) {
+  return crypto.scryptSync(`vecl:trial:v1:${normalizedPin}`, saltHex, 32).toString("hex");
+}
+function constantTimeHexEquals(aHex, bHex) {
+  if (!aHex || !bHex || aHex.length !== bHex.length) return false;
+  const aBuf = Buffer.from(aHex, "hex");
+  const bBuf = Buffer.from(bHex, "hex");
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+function constantTimeUtf8DigestEquals(a, b) {
+  const aDigest = crypto.createHash("sha256").update(a, "utf8").digest();
+  const bDigest = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(aDigest, bDigest);
+}
+function isTrivialPinSequence(pin) {
+  if (/^(\d)\1{7}$/.test(pin)) return true;
+  if (pin === "12345678" || pin === "87654321" || pin === "01234567" || pin === "98765432") {
+    return true;
+  }
+  return false;
+}
+function computeStatelessPinHmacTag(prefix4, secret) {
+  const digest = crypto.createHmac("sha256", secret).update(`vecl:stateless-trial-pin:v1:${prefix4}`, "utf8").digest();
+  const num = digest.readUInt32BE(0) % 1e4;
+  return String(num).padStart(4, "0");
+}
+
+// src/server/services/trialPinService.ts
+var ORDERED_TRIAL_DURATIONS = [
+  3,
+  4,
+  5,
+  6,
+  720,
+  2160,
+  4320,
+  8760
+];
+var VALID_TRIAL_DURATIONS = new Set(ORDERED_TRIAL_DURATIONS);
+var STAFF_ISSUABLE_DURATIONS = /* @__PURE__ */ new Set([3, 4, 5, 6, 720, 2160, 4320, 8760]);
+var DEFAULT_UNUSED_EXPIRY_HOURS = 72;
+var ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1e3;
+var REDEEM_WINDOW_MS = 5 * 60 * 1e3;
+var REDEEM_MAX_ATTEMPTS = 8;
+var ADMIN_LOGIN_WINDOW_MS = 5 * 60 * 1e3;
+var ADMIN_LOGIN_MAX_ATTEMPTS = 8;
+var MAX_AUDIT_LOG_EVENTS = 1e3;
+var MAX_IMPORT_CSV_BYTES = 1e6;
+var MAX_IMPORT_CSV_ROWS = 2500;
+var LOW_TIME_WARNING_THRESHOLD_SEC = 1800;
+var trialsById = /* @__PURE__ */ new Map();
+var trialIdByLookupHash = /* @__PURE__ */ new Map();
+var claimedFreeTrialDevicesByHash = /* @__PURE__ */ new Map();
+var staffIssuersById = /* @__PURE__ */ new Map();
+var wipedLookupHashesInProcess = /* @__PURE__ */ new Set();
+var revokedTrialIdsInProcess = /* @__PURE__ */ new Set();
+var auditEvents = [];
+var trialRedemptionLocks = /* @__PURE__ */ new Set();
+var trialAttemptBuckets = /* @__PURE__ */ new Map();
+var adminAttemptBuckets = /* @__PURE__ */ new Map();
+var revokedAdminTokenExpiries = /* @__PURE__ */ new Map();
+var adminSessionMinIssuedAtMs = 0;
+var storedAdminCredential = null;
+var customTrialStoreFilePath = null;
+var cachedHmacSecret = null;
+var cachedDerivedPinFingerprint = null;
+var cachedDerivedPinSecret = null;
+var warnedPinDerivedHmacSecret = false;
+var PIN_DERIVATION_FINGERPRINT_KEY = crypto2.randomBytes(32);
+var isTrialStoreLoaded = false;
 function appendAuditEvent(params) {
   const entry = {
-    eventId: `evt_${crypto.randomBytes(6).toString("hex")}`,
+    eventId: `evt_${crypto2.randomBytes(6).toString("hex")}`,
     timestampMs: params.timestampMs,
     eventType: params.eventType,
     trialId: params.record.trialId,
@@ -2075,11 +2131,23 @@ function ensureBackfilledRecordHistory(rec) {
     ];
   }
   const totalActivations = typeof rec.totalActivations === "number" && Number.isFinite(rec.totalActivations) ? Math.max(rec.totalActivations, normalizedHistory.length) : rec.activatedAtMs !== null ? Math.max(1, normalizedHistory.length) : 0;
+  const inferredOrigin = rec.accountOrigin === "SELF_SERVICE" || rec.accountOrigin === "STAFF_ISSUED" ? rec.accountOrigin : typeof rec.notes === "string" && rec.notes.startsWith("Self-Service:") ? "SELF_SERVICE" : "STAFF_ISSUED";
+  const inferredIssuerRole = rec.issuedByRole === "SELF_SERVICE" || rec.issuedByRole === "SUPER_ADMIN" || rec.issuedByRole === "ADMIN" || rec.issuedByRole === "PROFESSOR" ? rec.issuedByRole : inferredOrigin === "SELF_SERVICE" ? "SELF_SERVICE" : "SUPER_ADMIN";
+  const allowDeviceSwitch = typeof rec.allowDeviceSwitch === "boolean" ? rec.allowDeviceSwitch : inferredOrigin === "STAFF_ISSUED";
+  const sessionVersion = typeof rec.sessionVersion === "number" && Number.isFinite(rec.sessionVersion) && rec.sessionVersion >= 0 ? Math.floor(rec.sessionVersion) : rec.activatedAtMs !== null ? 1 : 0;
   return {
     ...rec,
     maxDevices: 1,
     deviceHistory: normalizedHistory,
-    totalActivations
+    totalActivations,
+    accountOrigin: inferredOrigin,
+    issuedByRole: inferredIssuerRole,
+    issuedByActor: typeof rec.issuedByActor === "string" && rec.issuedByActor.trim() ? rec.issuedByActor.trim() : inferredOrigin === "SELF_SERVICE" ? "Self-Service" : "Super Admin",
+    allowDeviceSwitch,
+    activeSessionId: typeof rec.activeSessionId === "string" ? rec.activeSessionId : null,
+    sessionVersion,
+    lastTakeoverFromLabel: typeof rec.lastTakeoverFromLabel === "string" ? rec.lastTakeoverFromLabel : null,
+    lastTakeoverAtMs: typeof rec.lastTakeoverAtMs === "number" && Number.isFinite(rec.lastTakeoverAtMs) ? rec.lastTakeoverAtMs : null
   };
 }
 function resolveDurableDataDir() {
@@ -2130,7 +2198,7 @@ function getHmacSecret() {
   }
   const envAdminPin = resolveConfiguredMasterAdminPin().sanitized;
   if (envAdminPin.length >= 4) {
-    const pinFp = crypto.createHmac("sha256", PIN_DERIVATION_FINGERPRINT_KEY).update(envAdminPin, "utf8").digest("hex");
+    const pinFp = crypto2.createHmac("sha256", PIN_DERIVATION_FINGERPRINT_KEY).update(envAdminPin, "utf8").digest("hex");
     if (cachedDerivedPinSecret && cachedDerivedPinFingerprint === pinFp) {
       return cachedDerivedPinSecret;
     }
@@ -2140,7 +2208,7 @@ function getHmacSecret() {
         "[TrialPinService] VECL_LICENSE_HMAC_SECRET is unset; deriving a scrypt-stretched fallback key from VECL_ADMIN_MASTER_PIN in non-strict mode. Set a dedicated 32+ character VECL_LICENSE_HMAC_SECRET for production."
       );
     }
-    const stretched = crypto.scryptSync(envAdminPin, "vecl:derived-hmac-secret:scrypt:v2", 32, {
+    const stretched = crypto2.scryptSync(envAdminPin, "vecl:derived-hmac-secret:scrypt:v2", 32, {
       N: 16384,
       r: 8,
       p: 1
@@ -2162,15 +2230,15 @@ function getHmacSecret() {
       }
     }
     fs.mkdirSync(path.dirname(keyPath), { recursive: true });
-    const generated = crypto.randomBytes(32).toString("hex");
-    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    const generated = crypto2.randomBytes(32).toString("hex");
+    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto2.randomBytes(6).toString("hex")}.tmp`;
     fs.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
     fs.renameSync(tmpKeyPath, keyPath);
     cachedHmacSecret = generated;
     return generated;
   } catch {
     if (!cachedHmacSecret) {
-      cachedHmacSecret = crypto.randomBytes(32).toString("hex");
+      cachedHmacSecret = crypto2.randomBytes(32).toString("hex");
     }
     return cachedHmacSecret;
   }
@@ -2188,10 +2256,12 @@ function persistTrialStoreToDisk(nowMs = Date.now()) {
     const filePath = resolveTrialStoreFilePath();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       updatedAtMs: nowMs,
       trials: Array.from(trialsById.values()),
       auditLog: auditEvents.slice(0, MAX_AUDIT_LOG_EVENTS),
+      claimedFreeTrialDevices: Array.from(claimedFreeTrialDevicesByHash.values()),
+      staffIssuers: Array.from(staffIssuersById.values()),
       adminCredential: storedAdminCredential,
       revokedAdminTokens: Array.from(revokedAdminTokenExpiries.entries()).map(([jti, expiresAtMs]) => ({
         jti,
@@ -2199,7 +2269,7 @@ function persistTrialStoreToDisk(nowMs = Date.now()) {
       })),
       adminSessionMinIssuedAtMs
     };
-    const tmpPath = `${filePath}.${process.pid}.${nowMs}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${nowMs}.${crypto2.randomBytes(6).toString("hex")}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -2213,6 +2283,8 @@ function reloadTrialStoreFromDisk() {
   const filePath = resolveTrialStoreFilePath();
   trialsById.clear();
   trialIdByLookupHash.clear();
+  claimedFreeTrialDevicesByHash.clear();
+  staffIssuersById.clear();
   auditEvents.length = 0;
   revokedAdminTokenExpiries.clear();
   adminSessionMinIssuedAtMs = 0;
@@ -2232,6 +2304,33 @@ function reloadTrialStoreFromDisk() {
           if (!rec.pinLookupHash.startsWith("imported:") && typeof rec.pinScryptHash === "string" && rec.pinScryptHash.length > 0) {
             trialIdByLookupHash.set(rec.pinLookupHash, rec.trialId);
           }
+        }
+      }
+    }
+    if (Array.isArray(parsed.claimedFreeTrialDevices)) {
+      for (const entry of parsed.claimedFreeTrialDevices) {
+        if (entry && typeof entry.deviceIdHash === "string" && entry.deviceIdHash.length >= 16) {
+          claimedFreeTrialDevicesByHash.set(entry.deviceIdHash, {
+            deviceIdHash: entry.deviceIdHash,
+            maskedDeviceId: typeof entry.maskedDeviceId === "string" ? entry.maskedDeviceId : "dev_\u2022\u2022\u2022\u2022",
+            deviceLabel: typeof entry.deviceLabel === "string" ? entry.deviceLabel : "Workstation",
+            technicianName: typeof entry.technicianName === "string" ? entry.technicianName : "Technician",
+            trialId: typeof entry.trialId === "string" ? entry.trialId : "trial_legacy",
+            claimedAtMs: typeof entry.claimedAtMs === "number" ? entry.claimedAtMs : Date.now()
+          });
+        }
+      }
+    }
+    if (Array.isArray(parsed.staffIssuers)) {
+      for (const staff of parsed.staffIssuers) {
+        if (staff && typeof staff.staffId === "string" && typeof staff.displayName === "string" && (staff.role === "ADMIN" || staff.role === "PROFESSOR") && typeof staff.pinSalt === "string" && typeof staff.pinScryptHash === "string") {
+          staffIssuersById.set(staff.staffId, {
+            ...staff,
+            email: typeof staff.email === "string" && staff.email.trim() ? staff.email.trim().toLowerCase() : null,
+            status: staff.status === "REVOKED" ? "REVOKED" : "ACTIVE",
+            issuedCount: typeof staff.issuedCount === "number" && Number.isFinite(staff.issuedCount) ? staff.issuedCount : 0,
+            minSessionIssuedAtMs: typeof staff.minSessionIssuedAtMs === "number" && Number.isFinite(staff.minSessionIssuedAtMs) ? staff.minSessionIssuedAtMs : 0
+          });
         }
       }
     }
@@ -2358,47 +2457,6 @@ function assertEnvAdminPinStrength(envPin) {
     );
   }
 }
-function normalizeTrialPin(rawPin) {
-  return rawPin.replace(/[\s-]+/g, "").trim();
-}
-function formatTrialPin(digits) {
-  const norm = normalizeTrialPin(digits);
-  if (norm.length !== 8) return norm;
-  return `${norm.slice(0, 4)}-${norm.slice(4, 8)}`;
-}
-function isValidTrialPinFormat(rawPin) {
-  return /^\d{8}$/.test(normalizeTrialPin(rawPin));
-}
-function computePinLookupHash(normalizedPin) {
-  return crypto.createHash("sha256").update(`vecl:trial-lookup:v1:${normalizedPin}`).digest("hex");
-}
-function derivePinScryptDigest(normalizedPin, saltHex) {
-  return crypto.scryptSync(`vecl:trial:v1:${normalizedPin}`, saltHex, 32).toString("hex");
-}
-function constantTimeHexEquals(aHex, bHex) {
-  if (!aHex || !bHex || aHex.length !== bHex.length) return false;
-  const aBuf = Buffer.from(aHex, "hex");
-  const bBuf = Buffer.from(bHex, "hex");
-  if (aBuf.length !== bBuf.length) return false;
-  return crypto.timingSafeEqual(aBuf, bBuf);
-}
-function constantTimeUtf8DigestEquals(a, b) {
-  const aDigest = crypto.createHash("sha256").update(a, "utf8").digest();
-  const bDigest = crypto.createHash("sha256").update(b, "utf8").digest();
-  return crypto.timingSafeEqual(aDigest, bDigest);
-}
-function isTrivialPinSequence(pin) {
-  if (/^(\d)\1{7}$/.test(pin)) return true;
-  if (pin === "12345678" || pin === "87654321" || pin === "01234567" || pin === "98765432") {
-    return true;
-  }
-  return false;
-}
-function computeStatelessPinHmacTag(prefix4, secret) {
-  const digest = crypto.createHmac("sha256", secret).update(`vecl:stateless-trial-pin:v1:${prefix4}`, "utf8").digest();
-  const num = digest.readUInt32BE(0) % 1e4;
-  return String(num).padStart(4, "0");
-}
 function generatePlainTrialPin(durationHours = 4) {
   const durIdx = Math.max(0, ORDERED_TRIAL_DURATIONS.indexOf(durationHours));
   let secret = null;
@@ -2409,7 +2467,7 @@ function generatePlainTrialPin(durationHours = 4) {
   }
   for (let i = 0; i < 64; i++) {
     if (secret) {
-      const seed3Num = crypto.randomInt(100, 1e3);
+      const seed3Num = crypto2.randomInt(100, 1e3);
       const seed3 = String(seed3Num).padStart(3, "0");
       const d4 = String((durIdx + seed3Num) % 8);
       const prefix4 = `${seed3}${d4}`;
@@ -2419,14 +2477,14 @@ function generatePlainTrialPin(durationHours = 4) {
         return digits;
       }
     } else {
-      const num = crypto.randomInt(1e7, 1e8);
+      const num = crypto2.randomInt(1e7, 1e8);
       const digits = String(num).padStart(8, "0");
       if (!isTrivialPinSequence(digits)) {
         return digits;
       }
     }
   }
-  return String(crypto.randomInt(1e7, 1e8)).padStart(8, "0");
+  return String(crypto2.randomInt(1e7, 1e8)).padStart(8, "0");
 }
 function verifyStatelessTrialPin(normalizedPin) {
   if (!/^\d{8}$/.test(normalizedPin) || isTrivialPinSequence(normalizedPin)) {
@@ -2509,12 +2567,19 @@ function toPublicTrialPinRecord(record, nowMs = Date.now()) {
     remainingSeconds: computeRemainingSecondsForRecord(normalized, nowMs),
     totalDevicesUsed: usageHistory.length,
     totalActivations: normalized.totalActivations ?? usageHistory.length,
-    usageHistory
+    usageHistory,
+    accountOrigin: normalized.accountOrigin ?? "STAFF_ISSUED",
+    issuedByRole: normalized.issuedByRole ?? "SUPER_ADMIN",
+    issuedByActor: normalized.issuedByActor ?? "Super Admin",
+    allowDeviceSwitch: normalized.allowDeviceSwitch ?? true,
+    sessionVersion: normalized.sessionVersion ?? 0,
+    lastTakeoverFromLabel: normalized.lastTakeoverFromLabel ?? null,
+    lastTakeoverAtMs: normalized.lastTakeoverAtMs ?? null
   };
 }
 function signHmacToken(prefix, payload) {
   const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto.createHmac("sha256", getHmacSecret()).update(`${prefix}.${payloadB64}`).digest("base64url");
+  const sig = crypto2.createHmac("sha256", getHmacSecret()).update(`${prefix}.${payloadB64}`).digest("base64url");
   return `${prefix}.${payloadB64}.${sig}`;
 }
 function verifyHmacToken(token, expectedPrefix) {
@@ -2526,10 +2591,10 @@ function verifyHmacToken(token, expectedPrefix) {
     return { valid: false, reason: "Invalid token structure" };
   }
   const [, payloadB64, sig] = parts;
-  const expectedSig = crypto.createHmac("sha256", getHmacSecret()).update(`${expectedPrefix}.${payloadB64}`).digest("base64url");
+  const expectedSig = crypto2.createHmac("sha256", getHmacSecret()).update(`${expectedPrefix}.${payloadB64}`).digest("base64url");
   const sigBuf = Buffer.from(sig, "utf8");
   const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+  if (sigBuf.length !== expectedBuf.length || !crypto2.timingSafeEqual(sigBuf, expectedBuf)) {
     return { valid: false, reason: "Invalid token cryptographic signature" };
   }
   try {
@@ -2590,8 +2655,8 @@ function setupFirstRunAdminPin(rawPin, nowMs = Date.now()) {
   if (!/^\d{6,12}$/.test(cleaned)) {
     throw new Error("INVALID_ADMIN_PIN_FORMAT");
   }
-  const salt = crypto.randomBytes(16).toString("hex");
-  const scryptHash = crypto.scryptSync(`vecl:admin:v1:${cleaned}`, salt, 32).toString("hex");
+  const salt = crypto2.randomBytes(16).toString("hex");
+  const scryptHash = crypto2.scryptSync(`vecl:admin:v1:${cleaned}`, salt, 32).toString("hex");
   storedAdminCredential = {
     salt,
     scryptHash,
@@ -2602,7 +2667,11 @@ function setupFirstRunAdminPin(rawPin, nowMs = Date.now()) {
   const adminToken = signHmacToken("vecl_admin_v1", {
     kind: "admin_v1",
     adminId: "master_pin_admin",
-    jti: crypto.randomBytes(12).toString("hex"),
+    role: "SUPER_ADMIN",
+    staffId: null,
+    displayName: "Super Admin",
+    email: null,
+    jti: crypto2.randomBytes(12).toString("hex"),
     issuedAtMs: nowMs,
     expiresAtMs
   });
@@ -2621,7 +2690,7 @@ function changeClaimedAdminPin(currentRawPin, newRawPin, nowMs = Date.now()) {
   if (!cleanedCurrent || cleanedCurrent.length < 4 || cleanedCurrent.length > 64) {
     throw new Error("INVALID_MASTER_PIN");
   }
-  const candidateHash = crypto.scryptSync(`vecl:admin:v1:${cleanedCurrent}`, storedAdminCredential.salt, 32).toString("hex");
+  const candidateHash = crypto2.scryptSync(`vecl:admin:v1:${cleanedCurrent}`, storedAdminCredential.salt, 32).toString("hex");
   if (!constantTimeHexEquals(candidateHash, storedAdminCredential.scryptHash)) {
     throw new Error("INVALID_MASTER_PIN");
   }
@@ -2629,8 +2698,8 @@ function changeClaimedAdminPin(currentRawPin, newRawPin, nowMs = Date.now()) {
   if (!/^\d{6,12}$/.test(cleanedNew)) {
     throw new Error("INVALID_ADMIN_PIN_FORMAT");
   }
-  const salt = crypto.randomBytes(16).toString("hex");
-  const scryptHash = crypto.scryptSync(`vecl:admin:v1:${cleanedNew}`, salt, 32).toString("hex");
+  const salt = crypto2.randomBytes(16).toString("hex");
+  const scryptHash = crypto2.scryptSync(`vecl:admin:v1:${cleanedNew}`, salt, 32).toString("hex");
   storedAdminCredential = {
     salt,
     scryptHash,
@@ -2643,7 +2712,11 @@ function changeClaimedAdminPin(currentRawPin, newRawPin, nowMs = Date.now()) {
   const adminToken = signHmacToken("vecl_admin_v1", {
     kind: "admin_v1",
     adminId: "master_pin_admin",
-    jti: crypto.randomBytes(12).toString("hex"),
+    role: "SUPER_ADMIN",
+    staffId: null,
+    displayName: "Super Admin",
+    email: null,
+    jti: crypto2.randomBytes(12).toString("hex"),
     issuedAtMs,
     expiresAtMs
   });
@@ -2660,7 +2733,7 @@ function emitTrialAdminAuthTrace(trace) {
 }
 function verifyMasterAdminPinAndIssueToken(rawPin, nowMs = Date.now()) {
   const startedMs = Date.now();
-  const traceId = `tpin_${crypto.randomBytes(4).toString("hex")}`;
+  const traceId = `tpin_${crypto2.randomBytes(4).toString("hex")}`;
   ensureTrialStoreLoaded();
   const rawString = String(rawPin || "");
   const withoutInvisible = rawString.replace(/[\u200B-\u200D\uFEFF]/g, "");
@@ -2768,7 +2841,7 @@ function verifyMasterAdminPinAndIssueToken(rawPin, nowMs = Date.now()) {
       });
       throw new Error("ADMIN_PIN_NOT_INITIALIZED");
     }
-    const candidateHash = crypto.scryptSync(`vecl:admin:v1:${cleaned}`, storedAdminCredential.salt, 32).toString("hex");
+    const candidateHash = crypto2.scryptSync(`vecl:admin:v1:${cleaned}`, storedAdminCredential.salt, 32).toString("hex");
     const scryptMatched = constantTimeHexEquals(candidateHash, storedAdminCredential.scryptHash);
     comparisonTrace = {
       mode: "claimed_scrypt",
@@ -2801,7 +2874,11 @@ function verifyMasterAdminPinAndIssueToken(rawPin, nowMs = Date.now()) {
     const adminToken = signHmacToken("vecl_admin_v1", {
       kind: "admin_v1",
       adminId: "master_pin_admin",
-      jti: crypto.randomBytes(12).toString("hex"),
+      role: "SUPER_ADMIN",
+      staffId: null,
+      displayName: "Super Admin",
+      email: null,
+      jti: crypto2.randomBytes(12).toString("hex"),
       issuedAtMs: nowMs,
       expiresAtMs
     });
@@ -2927,10 +3004,420 @@ function verifyAdminSessionToken(token, nowMs = Date.now()) {
     return {
       valid: false,
       code: "TOKEN_REVOKED",
-      error: "Admin session was revoked or signed out. Re-enter the Master Admin PIN."
+      error: "Admin session was revoked or signed out. Re-enter your Staff or Master Admin PIN."
     };
   }
-  return { valid: true, payload: verified.payload };
+  const resolvedRole = verified.payload.role === "ADMIN" || verified.payload.role === "PROFESSOR" || verified.payload.role === "SUPER_ADMIN" ? verified.payload.role : "SUPER_ADMIN";
+  if (verified.payload.staffId) {
+    const staff = staffIssuersById.get(verified.payload.staffId);
+    if (!staff || staff.status !== "ACTIVE" || typeof staff.minSessionIssuedAtMs === "number" && typeof verified.payload.issuedAtMs === "number" && verified.payload.issuedAtMs < staff.minSessionIssuedAtMs) {
+      emitTrialAdminAuthTrace({
+        op: "verifyAdminSessionToken",
+        staffId: verified.payload.staffId,
+        outcome: "DENY_STAFF_REVOKED_OR_ROTATED"
+      });
+      return {
+        valid: false,
+        code: "TOKEN_REVOKED",
+        error: "This staff account was revoked or its PIN was rotated by the Super Admin."
+      };
+    }
+  }
+  return {
+    valid: true,
+    payload: {
+      ...verified.payload,
+      role: resolvedRole,
+      displayName: verified.payload.displayName || (resolvedRole === "SUPER_ADMIN" ? "Super Admin" : resolvedRole)
+    }
+  };
+}
+var DEFAULT_OWNER_EMAILS = ["rubenllego12@gmail.com"];
+function resolveOwnerEmailSet() {
+  const raw = (process.env.VECL_OWNER_ADMIN_EMAILS || process.env.OWNER_ADMIN_EMAILS || "").trim();
+  const list = raw ? raw.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean) : [];
+  return /* @__PURE__ */ new Set([...DEFAULT_OWNER_EMAILS, ...list]);
+}
+function deriveStaffPinScryptDigest(normalizedPin, saltHex) {
+  return crypto2.scryptSync(`vecl:staff:v1:${normalizedPin}`, saltHex, 32).toString("hex");
+}
+function generatePlainStaffPin() {
+  for (let i = 0; i < 32; i++) {
+    const num = crypto2.randomInt(1e7, 1e8);
+    const digits = String(num).padStart(8, "0");
+    if (!isTrivialPinSequence(digits)) {
+      return digits;
+    }
+  }
+  return String(crypto2.randomInt(1e7, 1e8)).padStart(8, "0");
+}
+function appendSystemAuditEvent(params) {
+  const entry = {
+    eventId: `evt_${crypto2.randomBytes(6).toString("hex")}`,
+    timestampMs: params.timestampMs,
+    eventType: params.eventType,
+    trialId: params.trialId,
+    maskedPin: params.maskedPin,
+    durationHours: params.durationHours ?? 4,
+    actor: sanitizeAuditActor(params.actor, "Super Admin"),
+    deviceLabel: params.deviceLabel ? params.deviceLabel.trim().slice(0, 120) : null,
+    maskedDeviceId: maskDeviceIdentifier(params.deviceId),
+    detail: params.detail.trim().slice(0, 220)
+  };
+  auditEvents.unshift(entry);
+  if (auditEvents.length > MAX_AUDIT_LOG_EVENTS) {
+    auditEvents.length = MAX_AUDIT_LOG_EVENTS;
+  }
+  return entry;
+}
+function toPublicStaffIssuerRecord(staff) {
+  return {
+    staffId: staff.staffId,
+    displayName: staff.displayName,
+    role: staff.role,
+    email: staff.email,
+    status: staff.status,
+    createdBy: staff.createdBy,
+    createdAtMs: staff.createdAtMs,
+    revokedAtMs: staff.revokedAtMs,
+    revokeReason: staff.revokeReason,
+    lastLoginAtMs: staff.lastLoginAtMs,
+    issuedCount: staff.issuedCount
+  };
+}
+function listStaffIssuerAccounts() {
+  ensureTrialStoreLoaded();
+  return Array.from(staffIssuersById.values()).sort((a, b) => b.createdAtMs - a.createdAtMs).map(toPublicStaffIssuerRecord);
+}
+function createStaffIssuerAccount(params) {
+  ensureTrialStoreLoaded();
+  const nowMs = params.nowMs ?? Date.now();
+  const displayName = (params.displayName || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
+  if (displayName.length < 2) {
+    throw new Error("INVALID_STAFF_NAME");
+  }
+  if (params.role !== "ADMIN" && params.role !== "PROFESSOR") {
+    throw new Error("INVALID_STAFF_ROLE");
+  }
+  let normalizedEmail = null;
+  if (typeof params.email === "string" && params.email.trim()) {
+    const candidate = params.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate) || candidate.length > 160) {
+      throw new Error("INVALID_STAFF_EMAIL");
+    }
+    for (const existing of staffIssuersById.values()) {
+      if (existing.status === "ACTIVE" && existing.email && existing.email === candidate) {
+        throw new Error("STAFF_EMAIL_ALREADY_ASSIGNED");
+      }
+    }
+    normalizedEmail = candidate;
+  }
+  let plainStaffPin;
+  if (typeof params.customPin === "string" && params.customPin.trim()) {
+    const cleaned = normalizeTrialPin(params.customPin);
+    if (!/^\d{6,12}$/.test(cleaned) || isTrivialPinSequence(cleaned)) {
+      throw new Error("INVALID_STAFF_PIN_FORMAT");
+    }
+    plainStaffPin = cleaned;
+  } else {
+    plainStaffPin = generatePlainStaffPin();
+  }
+  const salt = crypto2.randomBytes(16).toString("hex");
+  const pinScryptHash = deriveStaffPinScryptDigest(plainStaffPin, salt);
+  const staffId = `staff_${crypto2.randomBytes(8).toString("hex")}`;
+  const actor = sanitizeAuditActor(params.actor, "Super Admin");
+  const record = {
+    staffId,
+    displayName,
+    role: params.role,
+    email: normalizedEmail,
+    pinSalt: salt,
+    pinScryptHash,
+    status: "ACTIVE",
+    createdBy: actor,
+    createdAtMs: nowMs,
+    revokedAtMs: null,
+    revokeReason: null,
+    lastLoginAtMs: null,
+    minSessionIssuedAtMs: 0,
+    issuedCount: 0
+  };
+  staffIssuersById.set(staffId, record);
+  appendSystemAuditEvent({
+    eventType: "STAFF_CREATED",
+    trialId: staffId,
+    maskedPin: `STAFF-${plainStaffPin.slice(-4)}`,
+    timestampMs: nowMs,
+    actor,
+    detail: `Assigned ${params.role} issuer account for ${displayName}${normalizedEmail ? ` (${normalizedEmail})` : ""}`
+  });
+  persistTrialStoreToDisk(nowMs);
+  return {
+    staff: toPublicStaffIssuerRecord(record),
+    plainStaffPin,
+    formattedStaffPin: plainStaffPin.length === 8 ? formatTrialPin(plainStaffPin) : plainStaffPin
+  };
+}
+function rotateStaffIssuerPin(params) {
+  ensureTrialStoreLoaded();
+  const nowMs = params.nowMs ?? Date.now();
+  const record = staffIssuersById.get(params.staffId);
+  if (!record) {
+    throw new Error("STAFF_NOT_FOUND");
+  }
+  let plainStaffPin;
+  if (typeof params.customPin === "string" && params.customPin.trim()) {
+    const cleaned = normalizeTrialPin(params.customPin);
+    if (!/^\d{6,12}$/.test(cleaned) || isTrivialPinSequence(cleaned)) {
+      throw new Error("INVALID_STAFF_PIN_FORMAT");
+    }
+    plainStaffPin = cleaned;
+  } else {
+    plainStaffPin = generatePlainStaffPin();
+  }
+  const salt = crypto2.randomBytes(16).toString("hex");
+  record.pinSalt = salt;
+  record.pinScryptHash = deriveStaffPinScryptDigest(plainStaffPin, salt);
+  record.minSessionIssuedAtMs = nowMs + 1;
+  const actor = sanitizeAuditActor(params.actor, "Super Admin");
+  appendSystemAuditEvent({
+    eventType: "STAFF_PIN_ROTATED",
+    trialId: record.staffId,
+    maskedPin: `STAFF-${plainStaffPin.slice(-4)}`,
+    timestampMs: nowMs,
+    actor,
+    detail: `Rotated personal Staff PIN for ${record.role} ${record.displayName}; previous staff sessions invalidated`
+  });
+  persistTrialStoreToDisk(nowMs);
+  return {
+    staff: toPublicStaffIssuerRecord(record),
+    plainStaffPin,
+    formattedStaffPin: plainStaffPin.length === 8 ? formatTrialPin(plainStaffPin) : plainStaffPin
+  };
+}
+function setStaffIssuerRevocation(params) {
+  ensureTrialStoreLoaded();
+  const nowMs = params.nowMs ?? Date.now();
+  const record = staffIssuersById.get(params.staffId);
+  if (!record) {
+    throw new Error("STAFF_NOT_FOUND");
+  }
+  const actor = sanitizeAuditActor(params.actor, "Super Admin");
+  if (params.revoked) {
+    record.status = "REVOKED";
+    record.revokedAtMs = nowMs;
+    record.revokeReason = (params.reason || "Revoked by Super Admin").trim().slice(0, 200);
+    record.minSessionIssuedAtMs = nowMs + 1;
+    appendSystemAuditEvent({
+      eventType: "STAFF_REVOKED",
+      trialId: record.staffId,
+      maskedPin: `STAFF-${record.role.slice(0, 4)}`,
+      timestampMs: nowMs,
+      actor,
+      detail: `Revoked ${record.role} issuer account for ${record.displayName}: ${record.revokeReason}`
+    });
+  } else {
+    record.status = "ACTIVE";
+    record.revokedAtMs = null;
+    record.revokeReason = null;
+    appendSystemAuditEvent({
+      eventType: "RESTORED",
+      trialId: record.staffId,
+      maskedPin: `STAFF-${record.role.slice(0, 4)}`,
+      timestampMs: nowMs,
+      actor,
+      detail: `Restored ${record.role} issuer account for ${record.displayName}`
+    });
+  }
+  persistTrialStoreToDisk(nowMs);
+  return toPublicStaffIssuerRecord(record);
+}
+function verifyStaffOrMasterPinAndIssueToken(rawPin, nowMs = Date.now()) {
+  ensureTrialStoreLoaded();
+  try {
+    const master = verifyMasterAdminPinAndIssueToken(rawPin, nowMs);
+    return {
+      adminToken: master.adminToken,
+      expiresAtMs: master.expiresAtMs,
+      role: "SUPER_ADMIN",
+      staffId: null,
+      displayName: "Super Admin",
+      email: null
+    };
+  } catch (err) {
+    const errCode = err instanceof Error ? err.message : "INVALID_MASTER_PIN";
+    if (errCode === "ADMIN_ENV_PIN_TOO_WEAK" || errCode.startsWith("LICENSE_HMAC_SECRET_MISSING_OR_WEAK")) {
+      throw err;
+    }
+    const cleaned = normalizeTrialPin(String(rawPin || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim());
+    if (/^\d{6,12}$/.test(cleaned)) {
+      for (const staff of staffIssuersById.values()) {
+        if (staff.status !== "ACTIVE") continue;
+        const candidateHash = deriveStaffPinScryptDigest(cleaned, staff.pinSalt);
+        if (constantTimeHexEquals(candidateHash, staff.pinScryptHash)) {
+          staff.lastLoginAtMs = nowMs;
+          persistTrialStoreToDisk(nowMs);
+          const issuedAtMs = Math.max(nowMs, staff.minSessionIssuedAtMs ?? 0);
+          const expiresAtMs = issuedAtMs + ADMIN_SESSION_TTL_MS;
+          const adminToken = signHmacToken("vecl_admin_v1", {
+            kind: "admin_v1",
+            adminId: staff.staffId,
+            role: staff.role,
+            staffId: staff.staffId,
+            displayName: staff.displayName,
+            email: staff.email,
+            jti: crypto2.randomBytes(12).toString("hex"),
+            issuedAtMs,
+            expiresAtMs
+          });
+          return {
+            adminToken,
+            expiresAtMs,
+            role: staff.role,
+            staffId: staff.staffId,
+            displayName: staff.displayName,
+            email: staff.email
+          };
+        }
+      }
+    }
+    throw err;
+  }
+}
+function issueStaffSessionForVerifiedFirebaseUser(user, nowMs = Date.now()) {
+  ensureTrialStoreLoaded();
+  if (!user.emailVerified || !user.email) {
+    return null;
+  }
+  const normalizedEmail = user.email.trim().toLowerCase();
+  if (resolveOwnerEmailSet().has(normalizedEmail)) {
+    const expiresAtMs = nowMs + ADMIN_SESSION_TTL_MS;
+    const adminToken = signHmacToken("vecl_admin_v1", {
+      kind: "admin_v1",
+      adminId: `owner:${user.uid}`,
+      role: "SUPER_ADMIN",
+      staffId: null,
+      displayName: "Super Admin",
+      email: normalizedEmail,
+      jti: crypto2.randomBytes(12).toString("hex"),
+      issuedAtMs: nowMs,
+      expiresAtMs
+    });
+    return {
+      adminToken,
+      expiresAtMs,
+      role: "SUPER_ADMIN",
+      staffId: null,
+      displayName: "Super Admin",
+      email: normalizedEmail
+    };
+  }
+  for (const staff of staffIssuersById.values()) {
+    if (staff.status === "ACTIVE" && staff.email && staff.email === normalizedEmail) {
+      staff.lastLoginAtMs = nowMs;
+      persistTrialStoreToDisk(nowMs);
+      const issuedAtMs = Math.max(nowMs, staff.minSessionIssuedAtMs ?? 0);
+      const expiresAtMs = issuedAtMs + ADMIN_SESSION_TTL_MS;
+      const adminToken = signHmacToken("vecl_admin_v1", {
+        kind: "admin_v1",
+        adminId: staff.staffId,
+        role: staff.role,
+        staffId: staff.staffId,
+        displayName: staff.displayName,
+        email: normalizedEmail,
+        jti: crypto2.randomBytes(12).toString("hex"),
+        issuedAtMs,
+        expiresAtMs
+      });
+      return {
+        adminToken,
+        expiresAtMs,
+        role: staff.role,
+        staffId: staff.staffId,
+        displayName: staff.displayName,
+        email: normalizedEmail
+      };
+    }
+  }
+  return null;
+}
+function getDeviceTrialEligibility(deviceId) {
+  ensureTrialStoreLoaded();
+  const cleanDeviceId = (deviceId || "").trim();
+  if (!cleanDeviceId || cleanDeviceId.length < 6) {
+    return {
+      hasUsedFreeTrial: false,
+      claimedAtMs: null,
+      maskedDeviceId: null,
+      trialId: null
+    };
+  }
+  const devHash = hashDeviceIdentifier(cleanDeviceId);
+  const direct = claimedFreeTrialDevicesByHash.get(devHash);
+  if (direct) {
+    return {
+      hasUsedFreeTrial: true,
+      claimedAtMs: direct.claimedAtMs,
+      maskedDeviceId: direct.maskedDeviceId,
+      trialId: direct.trialId
+    };
+  }
+  for (const raw of trialsById.values()) {
+    const rec = ensureBackfilledRecordHistory(raw);
+    if (rec.accountOrigin !== "SELF_SERVICE") continue;
+    if (rec.freeTrialMarkResetAtMs) continue;
+    const matchHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === devHash);
+    if (rec.boundDeviceId === cleanDeviceId || matchHistory) {
+      return {
+        hasUsedFreeTrial: true,
+        claimedAtMs: rec.activatedAtMs ?? rec.createdAtMs,
+        maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
+        trialId: rec.trialId
+      };
+    }
+  }
+  return {
+    hasUsedFreeTrial: false,
+    claimedAtMs: null,
+    maskedDeviceId: maskDeviceIdentifier(cleanDeviceId),
+    trialId: null
+  };
+}
+function listClaimedFreeTrialDevices() {
+  ensureTrialStoreLoaded();
+  return Array.from(claimedFreeTrialDevicesByHash.values()).sort(
+    (a, b) => b.claimedAtMs - a.claimedAtMs
+  );
+}
+function resetClaimedFreeTrialDevice(deviceIdHash, actor = "Super Admin", nowMs = Date.now()) {
+  ensureTrialStoreLoaded();
+  const cleanHash = (deviceIdHash || "").trim();
+  const existing = claimedFreeTrialDevicesByHash.get(cleanHash) || null;
+  if (!existing) {
+    return { removed: false, record: null };
+  }
+  claimedFreeTrialDevicesByHash.delete(cleanHash);
+  for (const raw of trialsById.values()) {
+    const rec = ensureBackfilledRecordHistory(raw);
+    if (rec.accountOrigin !== "SELF_SERVICE") continue;
+    const matchesBound = typeof rec.boundDeviceId === "string" && rec.boundDeviceId.trim().length > 0 && hashDeviceIdentifier(rec.boundDeviceId.trim()) === cleanHash;
+    const matchesHistory = (rec.deviceHistory || []).some((h) => h.deviceIdHash === cleanHash);
+    if (rec.trialId === existing.trialId || matchesBound || matchesHistory) {
+      rec.freeTrialMarkResetAtMs = nowMs;
+      trialsById.set(rec.trialId, rec);
+    }
+  }
+  appendSystemAuditEvent({
+    eventType: "DEVICE_TRIAL_RESET",
+    trialId: existing.trialId,
+    maskedPin: "\u2022\u2022\u2022\u2022-FREE",
+    timestampMs: nowMs,
+    actor,
+    deviceLabel: existing.deviceLabel,
+    detail: `Super Admin cleared one-trial-per-device mark for ${existing.maskedDeviceId} (${existing.deviceLabel})`
+  });
+  persistTrialStoreToDisk(nowMs);
+  return { removed: true, record: existing };
 }
 function formatDurLabel(h) {
   return h === 720 ? "30d" : h === 2160 ? "3m" : h === 4320 ? "6m" : h === 8760 ? "1y" : `${h}h`;
@@ -2938,7 +3425,7 @@ function formatDurLabel(h) {
 function createTrialPinRecord(params) {
   ensureTrialStoreLoaded();
   const hours = Number(params.durationHours);
-  if (!Number.isInteger(hours) || !VALID_TRIAL_DURATIONS.has(hours)) {
+  if (!Number.isInteger(hours) || !VALID_TRIAL_DURATIONS.has(hours) || !STAFF_ISSUABLE_DURATIONS.has(hours)) {
     throw new Error(
       "Trial duration must be 3h, 4h, 5h, 6h, 30 days (720h), 3 months (2160h), 6 months (4320h), or 1 year (8760h)."
     );
@@ -2946,6 +3433,13 @@ function createTrialPinRecord(params) {
   const durationHours = hours;
   const nowMs = params.nowMs ?? Date.now();
   const unusedExpiryHours = typeof params.unusedExpiryHours === "number" && Number.isFinite(params.unusedExpiryHours) && params.unusedExpiryHours >= 1 && params.unusedExpiryHours <= 8760 ? Math.floor(params.unusedExpiryHours) : DEFAULT_UNUSED_EXPIRY_HOURS;
+  const accountOrigin = params.accountOrigin ?? "STAFF_ISSUED";
+  const issuedByRole = params.issuedByRole ?? (accountOrigin === "SELF_SERVICE" ? "SELF_SERVICE" : "SUPER_ADMIN");
+  const issuedByActor = sanitizeAuditActor(
+    params.issuedByActor ?? params.actor,
+    accountOrigin === "SELF_SERVICE" ? "Self-Service" : "Super Admin"
+  );
+  const allowDeviceSwitch = typeof params.allowDeviceSwitch === "boolean" ? params.allowDeviceSwitch : accountOrigin === "STAFF_ISSUED";
   let plainPin = generatePlainTrialPin(durationHours);
   let lookupHash = computePinLookupHash(plainPin);
   while (trialIdByLookupHash.has(lookupHash)) {
@@ -2953,7 +3447,7 @@ function createTrialPinRecord(params) {
     lookupHash = computePinLookupHash(plainPin);
   }
   wipedLookupHashesInProcess.delete(lookupHash);
-  const salt = crypto.randomBytes(16).toString("hex");
+  const salt = crypto2.randomBytes(16).toString("hex");
   const scryptHash = derivePinScryptDigest(plainPin, salt);
   const trialId = `trial_${lookupHash.slice(0, 16)}`;
   const cleanNotes = typeof params.notes === "string" ? params.notes.trim().slice(0, 200) : "";
@@ -2977,18 +3471,32 @@ function createTrialPinRecord(params) {
     lastSeenAtMs: null,
     notes: cleanNotes,
     deviceHistory: [],
-    totalActivations: 0
+    totalActivations: 0,
+    accountOrigin,
+    issuedByRole,
+    issuedByActor,
+    allowDeviceSwitch,
+    activeSessionId: null,
+    sessionVersion: 0,
+    lastTakeoverFromLabel: null,
+    lastTakeoverAtMs: null
   };
   trialsById.set(trialId, record);
   trialIdByLookupHash.set(lookupHash, trialId);
+  if (params.staffId) {
+    const staff = staffIssuersById.get(params.staffId);
+    if (staff) {
+      staff.issuedCount = (staff.issuedCount ?? 0) + 1;
+    }
+  }
   appendAuditEvent({
     eventType: "GENERATED",
     record,
     timestampMs: nowMs,
-    actor: params.actor || "Master Admin",
-    detail: `Issued ${formatDurLabel(durationHours)} single-device Pro trial PIN (pickup ${unusedExpiryHours}h)${cleanNotes ? ` \u2014 ${cleanNotes}` : ""}`
+    actor: issuedByActor,
+    detail: accountOrigin === "STAFF_ISSUED" ? `Issued ${formatDurLabel(durationHours)} switchable single-session pass by ${issuedByRole} (pickup ${unusedExpiryHours}h)${cleanNotes ? ` \u2014 ${cleanNotes}` : ""}` : `Issued ${formatDurLabel(durationHours)} single-device self-service trial PIN (pickup ${unusedExpiryHours}h)${cleanNotes ? ` \u2014 ${cleanNotes}` : ""}`
   });
-  persistTrialStoreToDisk();
+  persistTrialStoreToDisk(nowMs);
   return {
     plainPin,
     formattedPin: formatTrialPin(plainPin),
@@ -3003,6 +3511,12 @@ function signTrialSessionToken(record, nowMs = Date.now()) {
     deviceId: record.boundDeviceId || "",
     issuedAtMs: nowMs,
     expiresAtMs,
+    sessionId: record.activeSessionId ?? void 0,
+    sessionVersion: record.sessionVersion ?? 1,
+    accountOrigin: record.accountOrigin ?? "STAFF_ISSUED",
+    issuedByRole: record.issuedByRole ?? "SUPER_ADMIN",
+    issuedByActor: record.issuedByActor ?? "Super Admin",
+    allowDeviceSwitch: record.allowDeviceSwitch ?? true,
     maskedPin: record.maskedPin,
     durationHours: record.durationHours,
     unusedExpiryHours: record.unusedExpiryHours,
@@ -3024,7 +3538,7 @@ async function redeemTrialPin(params) {
   if (!deviceId || deviceId.length < 6) {
     throw new Error("DEVICE_ID_REQUIRED");
   }
-  const deviceLabel = (params.deviceLabel || "Technician Workstation").trim().slice(0, 120);
+  const rawDeviceLabel = (params.deviceLabel || "").trim().slice(0, 120);
   const lookupHash = computePinLookupHash(normalizedPin);
   if (trialRedemptionLocks.has(lookupHash)) {
     throw new Error("REDEMPTION_IN_PROGRESS");
@@ -3046,7 +3560,7 @@ async function redeemTrialPin(params) {
           existing = alreadyById;
           trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
         } else {
-          const salt = crypto.randomBytes(16).toString("hex");
+          const salt = crypto2.randomBytes(16).toString("hex");
           const scryptHash = derivePinScryptDigest(normalizedPin, salt);
           const reconstructed = {
             trialId: reconstructedTrialId,
@@ -3068,7 +3582,15 @@ async function redeemTrialPin(params) {
             lastSeenAtMs: null,
             notes: "",
             deviceHistory: [],
-            totalActivations: 0
+            totalActivations: 0,
+            accountOrigin: "STAFF_ISSUED",
+            issuedByRole: "SUPER_ADMIN",
+            issuedByActor: "Super Admin",
+            allowDeviceSwitch: true,
+            activeSessionId: null,
+            sessionVersion: 0,
+            lastTakeoverFromLabel: null,
+            lastTakeoverAtMs: null
           };
           trialsById.set(reconstructedTrialId, reconstructed);
           trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
@@ -3095,17 +3617,27 @@ async function redeemTrialPin(params) {
     if (status === "EXPIRED") {
       throw new Error(record.activatedAtMs === null ? "UNUSED_TRIAL_EXPIRED" : "TRIAL_EXPIRED");
     }
-    if (record.boundDeviceId !== null && record.boundDeviceId !== deviceId) {
+    const isDifferentDevice = record.boundDeviceId !== null && record.boundDeviceId !== deviceId;
+    if (isDifferentDevice && !record.allowDeviceSwitch) {
       throw new Error("DEVICE_LIMIT_REACHED");
     }
     const wasUnboundBeforeRedeem = record.boundDeviceId === null;
+    const previousDeviceLabel = isDifferentDevice ? record.boundDeviceLabel : null;
     let newlyActivated = false;
     if (record.activatedAtMs === null) {
       record.activatedAtMs = nowMs;
       record.expiresAtMs = nowMs + record.durationHours * 36e5;
       newlyActivated = true;
     }
-    const resolvedDeviceLabel = deviceLabel || record.boundDeviceLabel || "Technician Workstation";
+    if (newlyActivated || wasUnboundBeforeRedeem || isDifferentDevice || !record.activeSessionId) {
+      record.activeSessionId = crypto2.randomBytes(16).toString("hex");
+      record.sessionVersion = (record.sessionVersion ?? 0) + 1;
+    }
+    const resolvedDeviceLabel = rawDeviceLabel || (!isDifferentDevice ? record.boundDeviceLabel : null) || "Technician Workstation";
+    if (isDifferentDevice) {
+      record.lastTakeoverFromLabel = previousDeviceLabel || "Previous Workstation";
+      record.lastTakeoverAtMs = nowMs;
+    }
     record.boundDeviceId = deviceId;
     record.boundDeviceLabel = resolvedDeviceLabel;
     record.lastSeenAtMs = nowMs;
@@ -3139,7 +3671,17 @@ async function redeemTrialPin(params) {
         actor: resolvedDeviceLabel,
         deviceLabel: resolvedDeviceLabel,
         deviceId,
-        detail: `Activated ${formatDurLabel(record.durationHours)} trial window & bound device #${history.length}`
+        detail: `Activated ${formatDurLabel(record.durationHours)} window on device #${history.length} (session v${record.sessionVersion})`
+      });
+    } else if (isDifferentDevice) {
+      appendAuditEvent({
+        eventType: "SESSION_TAKEOVER",
+        record,
+        timestampMs: nowMs,
+        actor: resolvedDeviceLabel,
+        deviceLabel: resolvedDeviceLabel,
+        deviceId,
+        detail: `Switched active session to ${resolvedDeviceLabel} (v${record.sessionVersion}); auto-logged out ${previousDeviceLabel || "previous workstation"}`
       });
     } else if (wasUnboundBeforeRedeem) {
       appendAuditEvent({
@@ -3162,12 +3704,13 @@ async function redeemTrialPin(params) {
         detail: `Re-verified active session on bound workstation (login #${record.totalActivations})`
       });
     }
-    persistTrialStoreToDisk();
+    persistTrialStoreToDisk(nowMs);
     const trialToken = signTrialSessionToken(record, nowMs);
     return {
       record: toPublicTrialPinRecord(record, nowMs),
       trialToken,
       newlyActivated,
+      tookOverFromLabel: previousDeviceLabel,
       serverNowMs: nowMs
     };
   } finally {
@@ -3175,6 +3718,7 @@ async function redeemTrialPin(params) {
   }
 }
 async function registerSelfServiceTrialPin(params) {
+  ensureTrialStoreLoaded();
   const nowMs = params.nowMs ?? Date.now();
   const rawTechName = (params.technicianName || "").trim();
   const cleanTechName = rawTechName.length >= 2 ? rawTechName.slice(0, 80) : "Technician";
@@ -3184,10 +3728,29 @@ async function registerSelfServiceTrialPin(params) {
   if (!deviceId || deviceId.length < 6) {
     throw new Error("DEVICE_ID_REQUIRED");
   }
+  const eligibility = getDeviceTrialEligibility(deviceId);
+  if (eligibility.hasUsedFreeTrial) {
+    appendSystemAuditEvent({
+      eventType: "DEVICE_TRIAL_BLOCKED",
+      trialId: eligibility.trialId || "device_trial_guard",
+      maskedPin: "\u2022\u2022\u2022\u2022-FREE",
+      timestampMs: nowMs,
+      actor: `Self-Service (${cleanTechName})`,
+      deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
+      deviceId,
+      detail: `Blocked duplicate 4h free trial registration on already-marked device ${eligibility.maskedDeviceId || "dev_\u2022\u2022\u2022\u2022"}`
+    });
+    persistTrialStoreToDisk(nowMs);
+    throw new Error("DEVICE_TRIAL_ALREADY_USED");
+  }
   const created = createTrialPinRecord({
     durationHours: 4,
     notes: `Self-Service: ${cleanTechName} (${cleanBayLabel})`,
     actor: `Self-Service (${cleanTechName})`,
+    accountOrigin: "SELF_SERVICE",
+    issuedByRole: "SELF_SERVICE",
+    issuedByActor: `Self-Service (${cleanTechName})`,
+    allowDeviceSwitch: false,
     nowMs
   });
   const activated = await redeemTrialPin({
@@ -3196,6 +3759,28 @@ async function registerSelfServiceTrialPin(params) {
     deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
     nowMs
   });
+  const devHash = hashDeviceIdentifier(deviceId);
+  const maskedDevId = maskDeviceIdentifier(deviceId) || "dev_\u2022\u2022\u2022\u2022";
+  claimedFreeTrialDevicesByHash.set(devHash, {
+    deviceIdHash: devHash,
+    maskedDeviceId: maskedDevId,
+    deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
+    technicianName: cleanTechName,
+    trialId: activated.record.trialId,
+    claimedAtMs: nowMs
+  });
+  appendSystemAuditEvent({
+    eventType: "DEVICE_TRIAL_MARKED",
+    trialId: activated.record.trialId,
+    maskedPin: activated.record.maskedPin,
+    durationHours: 4,
+    timestampMs: nowMs,
+    actor: `Self-Service (${cleanTechName})`,
+    deviceLabel: `${cleanTechName} \xB7 ${cleanBayLabel}`,
+    deviceId,
+    detail: `Marked device ${maskedDevId} as having consumed its one-time 4h free trial`
+  });
+  persistTrialStoreToDisk(nowMs);
   return {
     plainPin: created.plainPin,
     formattedPin: created.formattedPin,
@@ -3252,7 +3837,13 @@ function verifyTrialBearerToken(token, deviceIdHeader, nowMs = Date.now()) {
       boundDeviceLabel: payload.boundDeviceLabel || "Technician Workstation",
       lastSeenAtMs: nowMs,
       notes: typeof payload.notes === "string" ? payload.notes : "",
-      totalActivations: typeof payload.totalActivations === "number" ? payload.totalActivations : 1
+      totalActivations: typeof payload.totalActivations === "number" ? payload.totalActivations : 1,
+      accountOrigin: payload.accountOrigin,
+      issuedByRole: payload.issuedByRole,
+      issuedByActor: payload.issuedByActor,
+      allowDeviceSwitch: payload.allowDeviceSwitch,
+      activeSessionId: payload.sessionId ?? null,
+      sessionVersion: payload.sessionVersion ?? 1
     });
     trialsById.set(payload.trialId, rehydrated);
     record = rehydrated;
@@ -3266,30 +3857,63 @@ function verifyTrialBearerToken(token, deviceIdHeader, nowMs = Date.now()) {
       error: "Trial PIN session is no longer valid."
     };
   }
-  const cleanHeaderDevice = (deviceIdHeader || "").trim();
-  if (cleanHeaderDevice && record.boundDeviceId && cleanHeaderDevice !== record.boundDeviceId) {
-    return {
-      valid: false,
-      statusCode: 403,
-      code: "DEVICE_LIMIT_REACHED",
-      error: "Single-device trial limit reached. This 8-digit trial PIN is bound to another workstation."
-    };
-  }
-  if (record.boundDeviceId && payload.deviceId !== record.boundDeviceId) {
-    return {
-      valid: false,
-      statusCode: 403,
-      code: "DEVICE_LIMIT_REACHED",
-      error: "Trial device binding was reset or transferred. Re-enter the trial PIN to bind this workstation."
-    };
-  }
+  const normalizedRecord = ensureBackfilledRecordHistory(record);
+  trialsById.set(normalizedRecord.trialId, normalizedRecord);
+  record = normalizedRecord;
   const status = computeEffectiveTrialStatus(record, nowMs);
   if (status === "REVOKED") {
     return {
       valid: false,
       statusCode: 403,
       code: "TRIAL_REVOKED",
-      error: `Trial PIN access was revoked${record.revokeReason ? `: ${record.revokeReason}` : "."}`
+      error: `Trial PIN access was revoked${record.revokeReason ? `: ${record.revokeReason}` : "."}`,
+      payload
+    };
+  }
+  const cleanHeaderDevice = (deviceIdHeader || "").trim();
+  if (cleanHeaderDevice && payload.deviceId && cleanHeaderDevice !== payload.deviceId) {
+    return {
+      valid: false,
+      statusCode: 403,
+      code: "DEVICE_LIMIT_REACHED",
+      error: "Single-device token mismatch. Enter your 8-digit PIN on this workstation to sign in.",
+      payload
+    };
+  }
+  const deviceSuperseded = Boolean(record.boundDeviceId && payload.deviceId !== record.boundDeviceId);
+  const sessionNonceSuperseded = Boolean(
+    record.activeSessionId && payload.sessionId && payload.sessionId !== record.activeSessionId
+  );
+  const versionSuperseded = Boolean(
+    typeof record.sessionVersion === "number" && record.sessionVersion > 0 && typeof payload.sessionVersion === "number" && payload.sessionVersion < record.sessionVersion
+  );
+  if (deviceSuperseded || sessionNonceSuperseded || versionSuperseded) {
+    if (record.allowDeviceSwitch) {
+      const newerLabel = record.boundDeviceLabel || "another workstation";
+      return {
+        valid: false,
+        statusCode: 401,
+        code: "SESSION_REPLACED",
+        replacedByDeviceLabel: record.boundDeviceLabel,
+        error: `This account was signed in on another device (${newerLabel}), so this workstation was automatically logged out.`,
+        payload
+      };
+    }
+    return {
+      valid: false,
+      statusCode: 403,
+      code: "DEVICE_LIMIT_REACHED",
+      error: "Trial device binding was reset or transferred. Re-enter the trial PIN to bind this workstation.",
+      payload
+    };
+  }
+  if (cleanHeaderDevice && record.boundDeviceId && cleanHeaderDevice !== record.boundDeviceId) {
+    return {
+      valid: false,
+      statusCode: 403,
+      code: "DEVICE_LIMIT_REACHED",
+      error: "Single-device trial limit reached. This 8-digit trial PIN is bound to another workstation.",
+      payload
     };
   }
   if (status === "EXPIRED" || nowMs >= payload.expiresAtMs) {
@@ -3297,7 +3921,8 @@ function verifyTrialBearerToken(token, deviceIdHeader, nowMs = Date.now()) {
       valid: false,
       statusCode: 403,
       code: "TRIAL_EXPIRED",
-      error: "Your trial PIN session has expired. AI tools and exports are locked. Enter a new 8-digit Trial PIN or Master Admin PIN to continue."
+      error: "Your trial PIN session has expired. AI tools and exports are locked. Enter a new 8-digit Trial PIN or Staff/Admin PIN to continue.",
+      payload
     };
   }
   record.lastSeenAtMs = nowMs;
@@ -3311,6 +3936,7 @@ function verifyTrialBearerToken(token, deviceIdHeader, nowMs = Date.now()) {
 function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
   ensureTrialStoreLoaded();
   const cleanDeviceId = (deviceId || "").trim();
+  const deviceTrialEligibility = getDeviceTrialEligibility(cleanDeviceId);
   if (bearerToken && bearerToken.startsWith("vecl_trial_v1.")) {
     const check = verifyTrialBearerToken(bearerToken, cleanDeviceId || void 0, nowMs);
     if (check.valid && check.record) {
@@ -3319,16 +3945,31 @@ function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
         hasAccess: true,
         trial: toPublicTrialPinRecord(check.record, nowMs),
         trialToken: bearerToken,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: nowMs
       };
     }
     const payloadRec = check.payload ? trialsById.get(check.payload.trialId) : void 0;
+    if (check.code === "SESSION_REPLACED") {
+      return {
+        accessState: "SESSION_REPLACED",
+        hasAccess: false,
+        trial: null,
+        trialToken: null,
+        replacedByDeviceLabel: check.replacedByDeviceLabel ?? null,
+        deviceTrialEligibility,
+        serverNowMs: nowMs
+      };
+    }
     if (check.code === "TRIAL_REVOKED") {
       return {
         accessState: "TRIAL_REVOKED",
         hasAccess: false,
         trial: payloadRec ? toPublicTrialPinRecord(payloadRec, nowMs) : null,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: nowMs
       };
     }
@@ -3338,6 +3979,8 @@ function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
         hasAccess: false,
         trial: payloadRec ? toPublicTrialPinRecord(payloadRec, nowMs) : null,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: nowMs
       };
     }
@@ -3348,6 +3991,8 @@ function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
       hasAccess: false,
       trial: null,
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs
     };
   }
@@ -3358,6 +4003,8 @@ function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
       hasAccess: false,
       trial: null,
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs
     };
   }
@@ -3367,10 +4014,11 @@ function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
     return {
       accessState: "TRIAL_ACTIVE",
       // Security: Never mint or return a signed Bearer token from a bare deviceId lookup.
-      // Active session recovery requires presenting a valid Bearer token or HttpOnly session cookie.
       hasAccess: false,
       trial: toPublicTrialPinRecord(latest, nowMs),
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs
     };
   }
@@ -3380,6 +4028,8 @@ function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
       hasAccess: false,
       trial: toPublicTrialPinRecord(latest, nowMs),
       trialToken: null,
+      replacedByDeviceLabel: null,
+      deviceTrialEligibility,
       serverNowMs: nowMs
     };
   }
@@ -3388,6 +4038,8 @@ function getTrialStatusForDevice(deviceId, bearerToken, nowMs = Date.now()) {
     hasAccess: false,
     trial: toPublicTrialPinRecord(latest, nowMs),
     trialToken: null,
+    replacedByDeviceLabel: null,
+    deviceTrialEligibility,
     serverNowMs: nowMs
   };
 }
@@ -3421,6 +4073,10 @@ function getAdminTrialAuditSnapshot(nowMs = Date.now()) {
     totalUniqueDevicesUsed += t.totalDevicesUsed;
     totalActivations += t.totalActivations;
   }
+  let activeStaffIssuers = 0;
+  for (const s of staffIssuersById.values()) {
+    if (s.status === "ACTIVE") activeStaffIssuers += 1;
+  }
   return {
     trials,
     auditLog: auditEvents.slice().sort((a, b) => b.timestampMs - a.timestampMs),
@@ -3432,7 +4088,9 @@ function getAdminTrialAuditSnapshot(nowMs = Date.now()) {
       revokedPins,
       expiringSoonPins,
       totalUniqueDevicesUsed,
-      totalActivations
+      totalActivations,
+      markedFreeTrialDevices: claimedFreeTrialDevicesByHash.size,
+      activeStaffIssuers
     },
     serverNowMs: nowMs
   };
@@ -3484,24 +4142,33 @@ function resetTrialPinDevice(trialId, nowMs = Date.now(), actor) {
   const prevDeviceId = record.boundDeviceId;
   record.boundDeviceId = null;
   record.boundDeviceLabel = null;
+  record.activeSessionId = null;
+  record.sessionVersion = (record.sessionVersion ?? 0) + 1;
   appendAuditEvent({
     eventType: "DEVICE_RESET",
     record,
     timestampMs: nowMs,
-    actor: actor || "Master Admin",
+    actor: actor || "Super Admin",
     deviceLabel: prevDeviceLabel,
     deviceId: prevDeviceId,
-    detail: `Cleared single-device lock${prevDeviceLabel ? ` from ${prevDeviceLabel}` : ""}; cumulative history retained`
+    detail: `Cleared active workstation binding${prevDeviceLabel ? ` from ${prevDeviceLabel}` : ""} (session v${record.sessionVersion}); cumulative history retained`
   });
-  persistTrialStoreToDisk();
+  persistTrialStoreToDisk(nowMs);
   return toPublicTrialPinRecord(record, nowMs);
 }
 var VALID_AUDIT_EVENT_TYPES = /* @__PURE__ */ new Set([
   "GENERATED",
   "ACTIVATED",
   "DEVICE_BIND",
+  "SESSION_TAKEOVER",
   "REVERIFIED",
   "DEVICE_RESET",
+  "DEVICE_TRIAL_MARKED",
+  "DEVICE_TRIAL_BLOCKED",
+  "DEVICE_TRIAL_RESET",
+  "STAFF_CREATED",
+  "STAFF_PIN_ROTATED",
+  "STAFF_REVOKED",
   "REVOKED",
   "RESTORED",
   "IMPORTED"
@@ -3790,7 +4457,7 @@ function importHistoricalAuditCsv(params) {
   if (importedEvents > 0 || importedTrials > 0) {
     const cleanFilename = (params.filename || "audit-log.csv").replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
     auditEvents.push({
-      eventId: `evt_${crypto.randomBytes(6).toString("hex")}`,
+      eventId: `evt_${crypto2.randomBytes(6).toString("hex")}`,
       timestampMs: nowMs,
       eventType: "IMPORTED",
       trialId: "audit_restore",
@@ -3825,12 +4492,12 @@ var MAX_VAULT_TOKEN_CHARS = 24e4;
 var MAX_VAULT_DECOMPRESSED_BYTES = 512 * 1024;
 var MAX_VAULT_HEADER_BYTES = 8192;
 function deriveRegistryVaultKey() {
-  return crypto.createHash("sha256").update(`vecl:registry-vault-key:v1:${getHmacSecret()}`, "utf8").digest();
+  return crypto2.createHash("sha256").update(`vecl:registry-vault-key:v1:${getHmacSecret()}`, "utf8").digest();
 }
 function computeVaultRetentionPriority(rec) {
   if (rec.revokedAtMs !== null) return 3;
   if (rec.durationHours > 4) return 2;
-  if (!rec.notes.startsWith("Self-Service:")) return 1;
+  if (rec.accountOrigin === "STAFF_ISSUED" || !rec.notes.startsWith("Self-Service:")) return 1;
   return 0;
 }
 function exportEncryptedRegistryVault(nowMs = Date.now()) {
@@ -3843,14 +4510,16 @@ function exportEncryptedRegistryVault(nowMs = Date.now()) {
       return b.createdAtMs - a.createdAtMs;
     }).slice(0, MAX_VAULT_TRIALS);
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       updatedAtMs: nowMs,
       trials: sortedTrials,
-      auditLog: auditEvents.slice(0, MAX_VAULT_AUDIT_EVENTS)
+      auditLog: auditEvents.slice(0, MAX_VAULT_AUDIT_EVENTS),
+      claimedFreeTrialDevices: Array.from(claimedFreeTrialDevicesByHash.values()).slice(0, 200),
+      staffIssuers: Array.from(staffIssuersById.values()).slice(0, 100)
     };
     const compressed = zlib.deflateRawSync(Buffer.from(JSON.stringify(payload), "utf8"));
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    const iv = crypto2.randomBytes(12);
+    const cipher = crypto2.createCipheriv("aes-256-gcm", key, iv);
     const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
     const authTag = cipher.getAuthTag();
     return `${VAULT_TOKEN_PREFIX}.${iv.toString("base64url")}.${authTag.toString("base64url")}.${encrypted.toString("base64url")}`;
@@ -3875,13 +4544,14 @@ function hydrateRegistryFromVaultToken(vaultToken, nowMs = Date.now()) {
     if (iv.length !== 12 || authTag.length !== 16) {
       return { hydratedTrials: 0, hydratedEvents: 0 };
     }
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    const decipher = crypto2.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(authTag);
     const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const rawJson = zlib.inflateRawSync(compressed, { maxOutputLength: MAX_VAULT_DECOMPRESSED_BYTES }).toString("utf8");
     const parsed = JSON.parse(rawJson);
     let hydratedTrials = 0;
     let hydratedEvents = 0;
+    let hydratedAuxiliary = false;
     if (Array.isArray(parsed.trials)) {
       for (const rawRec of parsed.trials) {
         if (!rawRec || typeof rawRec.trialId !== "string" || typeof rawRec.pinLookupHash !== "string") {
@@ -3920,18 +4590,26 @@ function hydrateRegistryFromVaultToken(vaultToken, nowMs = Date.now()) {
             revokedTrialIdsInProcess.add(existing.trialId);
             mutated = true;
           }
+          const incomingVersion = incoming.sessionVersion ?? 0;
+          const existingVersion = existing.sessionVersion ?? 0;
           if (incoming.activatedAtMs !== null && existing.activatedAtMs === null) {
             existing.activatedAtMs = incoming.activatedAtMs;
             existing.expiresAtMs = incoming.expiresAtMs;
             existing.boundDeviceId = incoming.boundDeviceId;
             existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.activeSessionId = incoming.activeSessionId;
+            existing.sessionVersion = Math.max(existingVersion, incomingVersion);
             existing.lastSeenAtMs = incoming.lastSeenAtMs;
             existing.totalActivations = incoming.totalActivations;
             existing.deviceHistory = incoming.deviceHistory;
             mutated = true;
-          } else if ((incoming.lastSeenAtMs ?? 0) > (existing.lastSeenAtMs ?? 0)) {
+          } else if (incomingVersion > existingVersion || incomingVersion === existingVersion && (incoming.lastSeenAtMs ?? 0) > (existing.lastSeenAtMs ?? 0)) {
             existing.boundDeviceId = incoming.boundDeviceId;
             existing.boundDeviceLabel = incoming.boundDeviceLabel;
+            existing.activeSessionId = incoming.activeSessionId;
+            existing.sessionVersion = Math.max(existingVersion, incomingVersion);
+            existing.lastTakeoverFromLabel = incoming.lastTakeoverFromLabel;
+            existing.lastTakeoverAtMs = incoming.lastTakeoverAtMs;
             existing.lastSeenAtMs = incoming.lastSeenAtMs;
             if (incoming.revokedAtMs !== null) {
               existing.revokedAtMs = existing.revokedAtMs ?? incoming.revokedAtMs;
@@ -3947,6 +4625,43 @@ function hydrateRegistryFromVaultToken(vaultToken, nowMs = Date.now()) {
           if (mutated) {
             trialsById.set(existing.trialId, ensureBackfilledRecordHistory(existing));
             hydratedTrials += 1;
+          }
+        }
+      }
+    }
+    if (Array.isArray(parsed.claimedFreeTrialDevices)) {
+      for (const dev of parsed.claimedFreeTrialDevices) {
+        if (dev && typeof dev.deviceIdHash === "string" && !claimedFreeTrialDevicesByHash.has(dev.deviceIdHash)) {
+          claimedFreeTrialDevicesByHash.set(dev.deviceIdHash, { ...dev });
+          hydratedAuxiliary = true;
+        }
+      }
+    }
+    if (Array.isArray(parsed.staffIssuers)) {
+      for (const staff of parsed.staffIssuers) {
+        if (!staff || typeof staff.staffId !== "string" || staff.role !== "ADMIN" && staff.role !== "PROFESSOR") {
+          continue;
+        }
+        const existingStaff = staffIssuersById.get(staff.staffId);
+        if (!existingStaff) {
+          staffIssuersById.set(staff.staffId, { ...staff });
+          hydratedAuxiliary = true;
+        } else {
+          if (staff.status === "REVOKED" && existingStaff.status !== "REVOKED") {
+            existingStaff.status = "REVOKED";
+            existingStaff.revokedAtMs = staff.revokedAtMs ?? nowMs;
+            existingStaff.revokeReason = staff.revokeReason;
+            hydratedAuxiliary = true;
+          }
+          if ((staff.minSessionIssuedAtMs ?? 0) > (existingStaff.minSessionIssuedAtMs ?? 0)) {
+            existingStaff.minSessionIssuedAtMs = staff.minSessionIssuedAtMs;
+            existingStaff.pinSalt = staff.pinSalt;
+            existingStaff.pinScryptHash = staff.pinScryptHash;
+            hydratedAuxiliary = true;
+          }
+          if ((staff.issuedCount ?? 0) > (existingStaff.issuedCount ?? 0)) {
+            existingStaff.issuedCount = staff.issuedCount;
+            hydratedAuxiliary = true;
           }
         }
       }
@@ -3967,7 +4682,7 @@ function hydrateRegistryFromVaultToken(vaultToken, nowMs = Date.now()) {
         }
       }
     }
-    if (hydratedTrials > 0 || hydratedEvents > 0) {
+    if (hydratedTrials > 0 || hydratedEvents > 0 || hydratedAuxiliary) {
       persistTrialStoreToDisk(nowMs);
     }
     return { hydratedTrials, hydratedEvents };
@@ -4159,11 +4874,11 @@ async function verifyFirebaseIdToken(token, expectedProjectId = resolveFirebaseP
   }
   let signatureValid = false;
   try {
-    const publicKey = crypto2.createPublicKey({
+    const publicKey = crypto3.createPublicKey({
       key: jwk,
       format: "jwk"
     });
-    const verifier = crypto2.createVerify("RSA-SHA256");
+    const verifier = crypto3.createVerify("RSA-SHA256");
     verifier.update(`${headerSeg}.${payloadSeg}`);
     verifier.end();
     signatureValid = verifier.verify(publicKey, decodeBase64UrlToBuffer(sigSeg));
@@ -4238,7 +4953,8 @@ async function verifyAnyAccessBearerToken(rawToken, deviceId = "") {
         valid: false,
         statusCode: check.statusCode || 401,
         code: check.code || "INVALID_TOKEN",
-        error: check.error || "Trial PIN session invalid."
+        error: check.error || "Trial PIN session invalid.",
+        replacedByDeviceLabel: check.replacedByDeviceLabel ?? null
       };
     }
     return {
@@ -4253,7 +4969,7 @@ async function verifyAnyAccessBearerToken(rawToken, deviceId = "") {
   }
   if (token.startsWith("vecl_admin_v1.")) {
     const adminCheck = verifyAdminSessionToken(token);
-    if (!adminCheck.valid) {
+    if (!adminCheck.valid || !adminCheck.payload) {
       return {
         valid: false,
         statusCode: 401,
@@ -4261,14 +4977,18 @@ async function verifyAnyAccessBearerToken(rawToken, deviceId = "") {
         error: adminCheck.error || "Admin session token invalid."
       };
     }
+    const role = adminCheck.payload.role ?? "SUPER_ADMIN";
     return {
       valid: true,
       authUser: {
-        uid: "pin-admin:master",
-        email: null,
+        uid: adminCheck.payload.staffId ? `staff:${adminCheck.payload.staffId}` : "pin-admin:master",
+        email: adminCheck.payload.email ?? null,
         emailVerified: true
       },
-      isPinAdmin: true
+      isPinAdmin: true,
+      staffRole: role,
+      staffId: adminCheck.payload.staffId ?? null,
+      staffDisplayName: adminCheck.payload.displayName ?? (role === "SUPER_ADMIN" ? "Super Admin" : role)
     };
   }
   try {
@@ -4318,7 +5038,8 @@ async function requireAuthOrTrialSession(req, res, next) {
     if (!verified.valid || !verified.authUser) {
       res.status(verified.statusCode || 401).json({
         error: verified.error || "Authentication required.",
-        code: verified.code || "INVALID_TOKEN"
+        code: verified.code || "INVALID_TOKEN",
+        ...verified.replacedByDeviceLabel ? { replacedByDeviceLabel: verified.replacedByDeviceLabel } : {}
       });
       return;
     }
@@ -4328,6 +5049,9 @@ async function requireAuthOrTrialSession(req, res, next) {
     }
     if (verified.isPinAdmin) {
       req.isPinAdmin = true;
+      req.staffRole = verified.staffRole;
+      req.staffId = verified.staffId ?? null;
+      req.staffDisplayName = verified.staffDisplayName;
     }
     next();
   } catch (err) {
@@ -4457,238 +5181,1013 @@ function maskUidForDiagnostics(uid) {
   return `${trimmed.slice(0, 4)}\u2026${trimmed.slice(-4)}`;
 }
 
-// src/lib/firebase-admin.ts
-var cachedAdminAuth = null;
-async function getAdminAuth() {
-  if (cachedAdminAuth) return cachedAdminAuth;
-  const [{ getApp, getApps, initializeApp }, { getAuth }] = await Promise.all([
-    import("firebase-admin/app"),
-    import("firebase-admin/auth")
-  ]);
-  const resolvedProjectId = resolveFirebaseProjectId() || process.env.GOOGLE_CLOUD_PROJECT || void 0;
-  const adminApp = getApps().length ? getApp() : initializeApp(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
-  cachedAdminAuth = getAuth(adminApp);
-  return cachedAdminAuth;
+// src/server/services/imagePayloadValidator.ts
+var ALLOWED_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+var MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+var MAX_DIMENSION_PX = 12e3;
+var MAX_PIXELS = 48e6;
+function readPngDimensions(buf) {
+  if (buf.length < 24) return null;
+  if (buf[0] !== 137 || buf[1] !== 80 || buf[2] !== 78 || buf[3] !== 71 || buf[4] !== 13 || buf[5] !== 10 || buf[6] !== 26 || buf[7] !== 10 || buf[12] !== 73 || buf[13] !== 72 || buf[14] !== 68 || buf[15] !== 82) {
+    return null;
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  return { width, height };
 }
-
-// src/middleware/auth.ts
-var requireAuth = async (req, res, next) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ error: "Unauthorized: Missing token" });
-  }
-  const token = authHeader.split("Bearer ")[1]?.trim();
-  if (!token) {
-    return res.status(401).json({ error: "Unauthorized: Missing token" });
-  }
-  try {
-    try {
-      const adminAuth = await getAdminAuth();
-      const decodedToken = await adminAuth.verifyIdToken(token);
-      if (decodedToken.email && decodedToken.email_verified !== true) {
-        return res.status(403).json({ error: "Forbidden: Verified email address required" });
-      }
-      req.user = decodedToken;
-      return next();
-    } catch (adminErr) {
-      const code = adminErr && typeof adminErr === "object" && "code" in adminErr ? String(adminErr.code) : "";
-      const isTerminalTokenRejection = code === "auth/id-token-expired" || code === "auth/id-token-revoked" || code === "auth/argument-error" || code === "auth/user-disabled";
-      if (isTerminalTokenRejection) {
-        throw adminErr;
-      }
-      const verified = await verifyFirebaseIdToken(token);
-      if (verified.email && verified.emailVerified !== true) {
-        return res.status(403).json({ error: "Forbidden: Verified email address required" });
-      }
-      req.user = {
-        uid: verified.uid,
-        email: verified.email ?? void 0,
-        email_verified: verified.emailVerified
-      };
-      return next();
+function readJpegDimensions(buf) {
+  if (buf.length < 4 || buf[0] !== 255 || buf[1] !== 216) return null;
+  let offset = 2;
+  while (offset + 3 < buf.length) {
+    if (buf[offset] !== 255) {
+      offset += 1;
+      continue;
     }
-  } catch (error) {
-    console.error("Error verifying Firebase ID token:", error);
-    return res.status(401).json({ error: "Unauthorized: Invalid token" });
+    while (offset + 1 < buf.length && buf[offset + 1] === 255) {
+      offset += 1;
+    }
+    if (offset + 1 >= buf.length) break;
+    const marker = buf[offset + 1];
+    if (marker >= 192 && marker <= 195 || marker >= 197 && marker <= 199 || marker >= 201 && marker <= 203 || marker >= 205 && marker <= 207) {
+      if (offset + 8 >= buf.length) return null;
+      const height = buf.readUInt16BE(offset + 5);
+      const width = buf.readUInt16BE(offset + 7);
+      return { width, height };
+    }
+    if (marker === 217 || marker === 218) break;
+    if (marker === 0 || marker === 1 || marker >= 208 && marker <= 216) {
+      offset += 2;
+      continue;
+    }
+    if (offset + 3 >= buf.length) break;
+    const segmentLen = buf.readUInt16BE(offset + 2);
+    if (segmentLen < 2) break;
+    offset += 2 + segmentLen;
+  }
+  return null;
+}
+function isWebpSignature(buf) {
+  return buf.length >= 16 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP";
+}
+function readWebpDimensions(buf) {
+  if (!isWebpSignature(buf) || buf.length < 30) return null;
+  const chunk = buf.toString("ascii", 12, 16);
+  if (chunk === "VP8X" && buf.length >= 30) {
+    const width = 1 + (buf[24] | buf[25] << 8 | buf[26] << 16);
+    const height = 1 + (buf[27] | buf[28] << 8 | buf[29] << 16);
+    return { width, height };
+  }
+  if (chunk === "VP8 " && buf.length >= 30 && buf[23] === 157 && buf[24] === 1 && buf[25] === 42) {
+    const width = buf.readUInt16LE(26) & 16383;
+    const height = buf.readUInt16LE(28) & 16383;
+    return { width, height };
+  }
+  if (chunk === "VP8L" && buf.length >= 25 && buf[20] === 47) {
+    const bits = buf.readUInt32LE(21);
+    const width = (bits & 16383) + 1;
+    const height = (bits >> 14 & 16383) + 1;
+    return { width, height };
+  }
+  return null;
+}
+function validateImagePayload(imageBase64, mimeType) {
+  const cleanMime = (mimeType || "image/jpeg").trim().toLowerCase();
+  if (!ALLOWED_MIME_TYPES.has(cleanMime)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Unsupported image MIME type "${cleanMime}". Allowed: JPEG, PNG, WebP.`
+    };
+  }
+  const stripped = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+(?:;[^;,]+)*;base64,/i, "").trim();
+  if (!stripped || stripped.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(stripped)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: "Invalid base64 image encoding."
+    };
+  }
+  const approxBytes = Math.ceil(stripped.length * 3 / 4);
+  if (approxBytes > MAX_IMAGE_BYTES) {
+    return {
+      ok: false,
+      statusCode: 413,
+      error: "Payload exceeds maximum 8MB size limit."
+    };
+  }
+  const buf = Buffer.from(stripped, "base64");
+  if (buf.length > MAX_IMAGE_BYTES) {
+    return {
+      ok: false,
+      statusCode: 413,
+      error: "Payload exceeds maximum 8MB size limit."
+    };
+  }
+  const pngDims = readPngDimensions(buf);
+  const isJpeg = buf.length >= 3 && buf[0] === 255 && buf[1] === 216 && buf[2] === 255;
+  const isWebp = isWebpSignature(buf);
+  if (!pngDims && !isJpeg && !isWebp) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: "Decoded image bytes do not match a valid JPEG, PNG, or WebP file."
+    };
+  }
+  const dims = pngDims ?? (isJpeg ? readJpegDimensions(buf) : readWebpDimensions(buf));
+  if (!dims) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: "IMAGE_DIMENSIONS_UNREADABLE: Unable to read image header dimensions."
+    };
+  }
+  if (dims.width <= 0 || dims.height <= 0 || dims.width > MAX_DIMENSION_PX || dims.height > MAX_DIMENSION_PX || dims.width * dims.height > MAX_PIXELS) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Image dimensions (${dims.width}\xD7${dims.height}) exceed safe processing limits.`
+    };
+  }
+  const normalizedMimeType = pngDims ? "image/png" : isWebp ? "image/webp" : "image/jpeg";
+  return {
+    ok: true,
+    normalizedMimeType,
+    byteLength: buf.length,
+    width: dims?.width ?? null,
+    height: dims?.height ?? null
+  };
+}
+
+// src/utils/provenanceEngine.ts
+function classifyProvenanceStatus(origin, requestedStatus) {
+  if (origin === "GEMINI_GROUNDED_SEARCH") {
+    return "AI_INFERRED";
+  }
+  if (origin === "OBDB_COMMUNITY_REPO" || origin === "THIRD_PARTY_WEB_REFERENCE") {
+    return "COMMUNITY_UNVERIFIED";
+  }
+  if (origin === "NHTSA_PUBLIC_API") {
+    return "OFFICIAL_GOVERNMENT";
+  }
+  if (origin === "TECHNICIAN_INPUT") {
+    return "USER_SUPPLIED";
+  }
+  if (origin === "SIMULATION_TRAINER") {
+    return "SIMULATION_ONLY";
+  }
+  if (origin === "LOCAL_OEM_GUIDE") {
+    return requestedStatus === "OFFICIAL_MANUFACTURER" ? "OFFICIAL_MANUFACTURER" : "OEM_VERIFIED";
+  }
+  if (origin === "LOCAL_RESTRICTED_METADATA") {
+    return requestedStatus === "OFFICIAL_MANUFACTURER" ? "OFFICIAL_MANUFACTURER" : "UNKNOWN";
+  }
+  return "UNKNOWN";
+}
+function buildProvenanceRecord(params) {
+  const verificationStatus = classifyProvenanceStatus(params.origin, params.requestedStatus);
+  return {
+    sourceName: params.sourceName,
+    sourceUrlOrRef: params.sourceUrlOrRef,
+    manufacturer: params.manufacturer,
+    applicableVehicle: params.applicableVehicle,
+    engineCode: params.engineCode,
+    ecuPartNumber: params.ecuPartNumber,
+    publicationOrRevision: params.publicationOrRevision,
+    verificationStatus,
+    dateRetrieved: params.dateRetrieved || (/* @__PURE__ */ new Date()).toISOString(),
+    confidenceOrUncertainty: params.confidenceOrUncertainty,
+    regionalApplicability: params.regionalApplicability.length > 0 ? params.regionalApplicability : ["GLOBAL"],
+    licenseNotice: params.licenseNotice
+  };
+}
+
+// src/server/services/nhtsaService.ts
+var NHTSA_US_COVERAGE_NOTE = "Official U.S. NHTSA vPIC & Safety Database (FMVSS). Non-US / PH / ASEAN / JDM / EU vehicles not sold in North America may return partial VIN attributes or 0 NHTSA recalls; 0 NHTSA recalls does NOT certify zero regional factory TSBs or campaigns.";
+var NHTSA_STALE_CACHE_WARNING = "STALE CACHE FALLBACK: Upstream NHTSA API is temporarily unreachable; displaying expired cached data. Never treat cached recall data as proof that a vehicle has no current recalls.";
+var VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
+var WMI_REGEX = /^[A-HJ-NPR-Z0-9]{3}$/;
+var MAX_CACHE_ENTRIES = 200;
+var MAX_TRANSIENT_RETRIES = 2;
+function resolveTimeoutMs() {
+  const envVal = Number(process.env.NHTSA_REQUEST_TIMEOUT_MS);
+  if (Number.isFinite(envVal) && envVal >= 1e3 && envVal <= 25e3) {
+    return envVal;
+  }
+  return 8e3;
+}
+function resolveCacheTtlMs() {
+  const envVal = Number(process.env.NHTSA_CACHE_TTL_MS);
+  if (Number.isFinite(envVal) && envVal >= 1e3 && envVal <= 864e5) {
+    return envVal;
+  }
+  return 15 * 6e4;
+}
+var vinCache = /* @__PURE__ */ new Map();
+var recallsCache = /* @__PURE__ */ new Map();
+var directoryCache = /* @__PURE__ */ new Map();
+var customFetchForTests = null;
+var retryBaseDelayMsForTests = null;
+function maskVin(vin) {
+  const clean = vin.trim().toUpperCase();
+  if (clean.length <= 6) return "***";
+  return `${clean.slice(0, 3)}********${clean.slice(-4)}`;
+}
+function pruneCache(map, now) {
+  if (map.size <= MAX_CACHE_ENTRIES) return;
+  for (const [k, v] of map.entries()) {
+    if (v.expiresAtMs <= now) {
+      map.delete(k);
+    }
+  }
+  while (map.size > MAX_CACHE_ENTRIES) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === void 0) break;
+    map.delete(firstKey);
+  }
+}
+function normalizeVin(rawVin) {
+  const clean = rawVin.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (clean.length !== 17) {
+    return {
+      ok: false,
+      error: "VIN must be exactly 17 alphanumeric characters (excluding spaces/dashes)."
+    };
+  }
+  if (!VIN_REGEX.test(clean)) {
+    return {
+      ok: false,
+      error: "Invalid VIN format: characters I, O, and Q are not permitted under ISO 3779."
+    };
+  }
+  return { ok: true, vin: clean };
+}
+var ISO3779_TRANSLITERATION = {
+  A: 1,
+  B: 2,
+  C: 3,
+  D: 4,
+  E: 5,
+  F: 6,
+  G: 7,
+  H: 8,
+  J: 1,
+  K: 2,
+  L: 3,
+  M: 4,
+  N: 5,
+  P: 7,
+  R: 9,
+  S: 2,
+  T: 3,
+  U: 4,
+  V: 5,
+  W: 6,
+  X: 7,
+  Y: 8,
+  Z: 9,
+  "0": 0,
+  "1": 1,
+  "2": 2,
+  "3": 3,
+  "4": 4,
+  "5": 5,
+  "6": 6,
+  "7": 7,
+  "8": 8,
+  "9": 9
+};
+var ISO3779_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+function computeIso3779CheckDigit(rawVin) {
+  const norm = normalizeVin(rawVin);
+  if (!norm.ok) return null;
+  let sum = 0;
+  for (let i = 0; i < 17; i++) {
+    const val = ISO3779_TRANSLITERATION[norm.vin[i]];
+    if (val === void 0) return null;
+    sum += val * ISO3779_WEIGHTS[i];
+  }
+  const rem = sum % 11;
+  const expected = rem === 10 ? "X" : String(rem);
+  const actual = norm.vin[8];
+  return {
+    valid: actual === expected,
+    expectedCheckDigit: expected,
+    actualCheckDigit: actual
+  };
+}
+function normalizeWmi(rawWmi) {
+  const clean = rawWmi.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!WMI_REGEX.test(clean)) {
+    return {
+      ok: false,
+      error: "WMI must be a valid 3-character alphanumeric identifier (excluding I, O, Q)."
+    };
+  }
+  return { ok: true, wmi: clean };
+}
+function cleanField(val) {
+  if (typeof val !== "string") return "";
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.toLowerCase() === "not applicable") return "";
+  return trimmed;
+}
+function parseNhtsaVinResult(vin, rawRow) {
+  const errorCode = cleanField(rawRow.ErrorCode) || "0";
+  const errorText = cleanField(rawRow.ErrorText);
+  const codeTokens = errorCode.split(",").map((t) => t.trim()).filter(Boolean);
+  const hasCheckDigitWarning = codeTokens.some((token) => token !== "0");
+  const checkDigit = computeIso3779CheckDigit(vin);
+  return {
+    vin,
+    wmi: vin.slice(0, 3),
+    make: cleanField(rawRow.Make),
+    model: cleanField(rawRow.Model),
+    modelYear: cleanField(rawRow.ModelYear),
+    series: cleanField(rawRow.Series),
+    trim: cleanField(rawRow.Trim),
+    bodyClass: cleanField(rawRow.BodyClass),
+    vehicleType: cleanField(rawRow.VehicleType),
+    driveType: cleanField(rawRow.DriveType),
+    fuelTypePrimary: cleanField(rawRow.FuelTypePrimary),
+    displacementL: cleanField(rawRow.DisplacementL),
+    engineCylinders: cleanField(rawRow.EngineCylinders),
+    engineModel: cleanField(rawRow.EngineModel),
+    engineHp: cleanField(rawRow.EngineHP),
+    transmissionStyle: cleanField(rawRow.TransmissionStyle),
+    plantCountry: cleanField(rawRow.PlantCountry),
+    manufacturer: cleanField(rawRow.Manufacturer),
+    errorCode,
+    errorText,
+    hasCheckDigitWarning,
+    localCheckDigitValid: checkDigit?.valid,
+    expectedCheckDigit: checkDigit?.expectedCheckDigit
+  };
+}
+function parseNhtsaWmiPayload(wmi, payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const results = payload.Results;
+  if (!Array.isArray(results) || results.length === 0) return null;
+  const row = results[0];
+  const manufacturerName = cleanField(row.Name) || cleanField(row.CommonName);
+  const make = cleanField(row.Make) || cleanField(row.CommonName);
+  const vehicleType = cleanField(row.VehicleType);
+  const country = cleanField(row.Country);
+  if (!manufacturerName && !make) return null;
+  return {
+    wmi,
+    manufacturerName,
+    make,
+    vehicleType,
+    country,
+    dateAvailableToPublic: cleanField(row.DateAvailableToPublic)
+  };
+}
+function parseNhtsaMakesPayload(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  const results = payload.Results;
+  if (!Array.isArray(results)) return [];
+  const unique = /* @__PURE__ */ new Set();
+  for (const item of results) {
+    if (!item || typeof item !== "object") continue;
+    const row = item;
+    const name = cleanField(row.Make_Name) || cleanField(row.MakeName) || cleanField(row.Make);
+    if (name) unique.add(name);
+    if (unique.size >= 150) break;
+  }
+  return Array.from(unique).sort((a, b) => a.localeCompare(b));
+}
+function parseNhtsaModelsPayload(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  const results = payload.Results;
+  if (!Array.isArray(results)) return [];
+  const unique = /* @__PURE__ */ new Set();
+  for (const item of results) {
+    if (!item || typeof item !== "object") continue;
+    const row = item;
+    const name = cleanField(row.Model_Name) || cleanField(row.ModelName) || cleanField(row.Model);
+    if (name) unique.add(name);
+    if (unique.size >= 150) break;
+  }
+  return Array.from(unique).sort((a, b) => a.localeCompare(b));
+}
+function parseNhtsaManufacturerDetailsPayload(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  const results = payload.Results;
+  if (!Array.isArray(results)) return [];
+  return results.slice(0, 15).map((item) => {
+    const row = item || {};
+    const rawTypes = Array.isArray(row.VehicleTypes) ? row.VehicleTypes : [];
+    const vehicleTypes = rawTypes.map((vt) => vt && typeof vt === "object" ? cleanField(vt.Name) : "").filter(Boolean);
+    return {
+      mfrId: String(row.Mfr_ID ?? ""),
+      mfrName: cleanField(row.Mfr_CommonName) || cleanField(row.Mfr_Name),
+      country: cleanField(row.Country),
+      vehicleTypes
+    };
+  });
+}
+function parseNhtsaRecallsPayload(payload) {
+  if (!payload || typeof payload !== "object") {
+    throw new NhtsaUpstreamError("Malformed NHTSA recalls response schema.", 502);
+  }
+  const results = payload.results;
+  if (results === void 0) {
+    return [];
+  }
+  if (!Array.isArray(results)) {
+    throw new NhtsaUpstreamError("Unexpected NHTSA recalls payload format.", 502);
+  }
+  return results.slice(0, 25).map((r) => {
+    const row = r && typeof r === "object" ? r : {};
+    return {
+      campaignNumber: cleanField(row.NHTSACampaignNumber) || "UNKNOWN",
+      component: cleanField(row.Component) || "Unspecified Component",
+      summary: cleanField(row.Summary),
+      consequence: cleanField(row.Consequence),
+      remedy: cleanField(row.Remedy),
+      reportReceivedDate: cleanField(row.ReportReceivedDate),
+      parkIt: Boolean(row.parkIt)
+    };
+  });
+}
+function parseNhtsaComplaintsPayload(payload) {
+  if (!payload || typeof payload !== "object") {
+    throw new NhtsaUpstreamError("Malformed NHTSA complaints response schema.", 502);
+  }
+  const record = payload;
+  if (record.results !== void 0 && !Array.isArray(record.results)) {
+    throw new NhtsaUpstreamError("Unexpected NHTSA complaints payload format.", 502);
+  }
+  const results = Array.isArray(record.results) ? record.results : [];
+  const totalCount = typeof record.count === "number" && Number.isFinite(record.count) ? record.count : results.length;
+  const items = results.slice(0, 15).map((c) => {
+    const row = c && typeof c === "object" ? c : {};
+    return {
+      odiNumber: String(row.odiNumber ?? ""),
+      components: cleanField(row.components) || "General",
+      summary: cleanField(row.summary).slice(0, 800),
+      dateOfIncident: cleanField(row.dateOfIncident),
+      crash: Boolean(row.crash),
+      fire: Boolean(row.fire)
+    };
+  });
+  return { items, totalCount };
+}
+var NhtsaUpstreamError = class extends Error {
+  constructor(message, statusCode, transient = false) {
+    super(message);
+    this.name = "NhtsaUpstreamError";
+    this.statusCode = statusCode;
+    this.transient = transient;
   }
 };
-
-// src/db/users.ts
-import { desc, eq } from "drizzle-orm";
-
-// src/db/index.ts
-import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
-
-// src/db/schema.ts
-var schema_exports = {};
-__export(schema_exports, {
-  diagnosticSessions: () => diagnosticSessions,
-  diagnosticSessionsRelations: () => diagnosticSessionsRelations,
-  users: () => users,
-  usersRelations: () => usersRelations
-});
-import { relations } from "drizzle-orm";
-import { integer, pgTable, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
-var users = pgTable("users", {
-  id: serial("id").primaryKey(),
-  uid: text("uid").notNull().unique(),
-  email: text("email").notNull(),
-  displayName: text("display_name"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at").defaultNow().notNull()
-});
-var diagnosticSessions = pgTable(
-  "diagnostic_sessions",
-  {
-    id: serial("id").primaryKey(),
-    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
-    sessionKey: text("session_key").notNull(),
-    vehicleMake: text("vehicle_make").notNull(),
-    vehicleModel: text("vehicle_model").notNull(),
-    vehicleYear: integer("vehicle_year"),
-    chassisCode: text("chassis_code"),
-    notes: text("notes"),
-    activeDtcs: text("active_dtcs"),
-    createdAt: timestamp("created_at").defaultNow().notNull(),
-    updatedAt: timestamp("updated_at").defaultNow().notNull()
-  },
-  (table) => [
-    uniqueIndex("diagnostic_sessions_user_session_idx").on(table.userId, table.sessionKey)
-  ]
-);
-var usersRelations = relations(users, ({ many }) => ({
-  diagnosticSessions: many(diagnosticSessions)
-}));
-var diagnosticSessionsRelations = relations(diagnosticSessions, ({ one }) => ({
-  author: one(users, {
-    fields: [diagnosticSessions.userId],
-    references: [users.id]
-  })
-}));
-
-// src/db/index.ts
-function resolveSslConfig() {
-  const mode = (process.env.SQL_SSL || process.env.PGSSLMODE || "").trim().toLowerCase();
-  if (!mode || mode === "disable" || mode === "false" || mode === "0") {
-    return void 0;
-  }
-  if (mode === "no-verify") {
-    return { rejectUnauthorized: false };
-  }
-  return { rejectUnauthorized: true };
+function sleep(ms) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
-var createPool = () => {
-  if (!global._postgresPool) {
-    const ssl = resolveSslConfig();
-    const parsedPort = Number(process.env.SQL_PORT || 5432);
-    const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 5432;
-    global._postgresPool = new Pool({
-      host: process.env.SQL_HOST,
-      port,
-      user: process.env.SQL_USER,
-      password: process.env.SQL_PASSWORD,
-      database: process.env.SQL_DB_NAME,
-      ...ssl ? { ssl } : {},
-      max: 10,
-      connectionTimeoutMillis: 15e3
-    });
-    global._postgresPool.on("error", (err) => {
-      console.error("Unexpected error on idle SQL pool client:", err);
-    });
-  }
-  return global._postgresPool;
-};
-function getDb() {
-  if (!global._drizzleDb) {
-    global._drizzleDb = drizzle(createPool(), { schema: schema_exports });
-  }
-  return global._drizzleDb;
-}
-var db = new Proxy({}, {
-  get(_target, prop, receiver) {
-    const instance = getDb();
-    const value = Reflect.get(instance, prop, receiver);
-    return typeof value === "function" ? value.bind(instance) : value;
-  }
-});
-
-// src/db/users.ts
-async function getOrCreateUser(uid, email, displayName) {
+async function fetchJsonOnce(url, timeoutMs) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const fetcher = customFetchForTests || ((u, init) => fetch(u, init));
   try {
-    const cleanEmail = (email || "").trim();
-    const cleanName = typeof displayName === "string" && displayName.trim() ? displayName.trim() : null;
-    const now = /* @__PURE__ */ new Date();
-    const result = await db.insert(users).values({
-      uid,
-      email: cleanEmail,
-      displayName: cleanName,
-      updatedAt: now
-    }).onConflictDoUpdate({
-      target: users.uid,
-      set: {
-        email: cleanEmail,
-        ...cleanName ? { displayName: cleanName } : {},
-        updatedAt: now
+    const res = await fetcher(url, {
+      method: "GET",
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "AutoElectricLabPro/1.0 (Diagnostic Reference)"
       }
-    }).returning();
-    return result[0];
-  } catch (error) {
-    console.error("Database user upsert failed:", error);
-    throw new Error("Database query failed. Please try again later.", { cause: error });
+    });
+    if (!res.ok) {
+      const transient = res.status === 429 || res.status >= 500;
+      const mappedStatus = res.status === 429 ? 429 : res.status >= 500 ? 502 : res.status;
+      throw new NhtsaUpstreamError(
+        `NHTSA API returned HTTP ${res.status}`,
+        mappedStatus,
+        transient
+      );
+    }
+    let parsed;
+    try {
+      parsed = await res.json();
+    } catch {
+      throw new NhtsaUpstreamError("NHTSA API returned malformed JSON.", 502, false);
+    }
+    if (!parsed || typeof parsed !== "object") {
+      throw new NhtsaUpstreamError("NHTSA API returned unexpected empty/non-object JSON.", 502, false);
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof NhtsaUpstreamError) throw err;
+    if (controller.signal.aborted || err instanceof Error && err.name === "AbortError") {
+      throw new NhtsaUpstreamError(
+        `NHTSA public API request timed out after ${Math.round(timeoutMs / 1e3)}s.`,
+        504,
+        true
+      );
+    }
+    console.error(
+      "[NHTSA] Upstream network failure:",
+      err instanceof Error ? err.message : String(err)
+    );
+    throw new NhtsaUpstreamError(
+      "NHTSA public API is temporarily unreachable. Please retry shortly.",
+      502,
+      true
+    );
+  } finally {
+    clearTimeout(timeout);
   }
 }
-async function listDiagnosticSessionsByUid(uid) {
-  try {
-    const rows = await db.select({
-      id: diagnosticSessions.id,
-      sessionKey: diagnosticSessions.sessionKey,
-      vehicleMake: diagnosticSessions.vehicleMake,
-      vehicleModel: diagnosticSessions.vehicleModel,
-      vehicleYear: diagnosticSessions.vehicleYear,
-      chassisCode: diagnosticSessions.chassisCode,
-      notes: diagnosticSessions.notes,
-      activeDtcs: diagnosticSessions.activeDtcs,
-      createdAt: diagnosticSessions.createdAt,
-      updatedAt: diagnosticSessions.updatedAt
-    }).from(diagnosticSessions).innerJoin(users, eq(diagnosticSessions.userId, users.id)).where(eq(users.uid, uid)).orderBy(desc(diagnosticSessions.updatedAt)).limit(100);
-    return rows;
-  } catch (error) {
-    console.error("Database diagnostic session list failed:", error);
-    throw new Error("Database query failed. Please try again later.", { cause: error });
-  }
-}
-async function upsertDiagnosticSessionForUid(uid, email, input) {
-  const userRecord = await getOrCreateUser(uid, email);
-  try {
-    const now = /* @__PURE__ */ new Date();
-    const result = await db.insert(diagnosticSessions).values({
-      userId: userRecord.id,
-      sessionKey: input.sessionKey.trim().slice(0, 128),
-      vehicleMake: input.vehicleMake.trim().slice(0, 64),
-      vehicleModel: input.vehicleModel.trim().slice(0, 80),
-      vehicleYear: typeof input.vehicleYear === "number" ? input.vehicleYear : null,
-      chassisCode: input.chassisCode ? input.chassisCode.trim().slice(0, 48) : null,
-      notes: input.notes ? input.notes.trim().slice(0, 2e3) : null,
-      activeDtcs: input.activeDtcs ? input.activeDtcs.trim().slice(0, 500) : null,
-      updatedAt: now
-    }).onConflictDoUpdate({
-      target: [diagnosticSessions.userId, diagnosticSessions.sessionKey],
-      set: {
-        vehicleMake: input.vehicleMake.trim().slice(0, 64),
-        vehicleModel: input.vehicleModel.trim().slice(0, 80),
-        vehicleYear: typeof input.vehicleYear === "number" ? input.vehicleYear : null,
-        chassisCode: input.chassisCode ? input.chassisCode.trim().slice(0, 48) : null,
-        notes: input.notes ? input.notes.trim().slice(0, 2e3) : null,
-        activeDtcs: input.activeDtcs ? input.activeDtcs.trim().slice(0, 500) : null,
-        updatedAt: now
+async function fetchJsonWithRetry(url) {
+  const timeoutMs = resolveTimeoutMs();
+  const baseDelay = retryBaseDelayMsForTests ?? 250;
+  let lastError = null;
+  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+    try {
+      return await fetchJsonOnce(url, timeoutMs);
+    } catch (err) {
+      const nhtsaErr = err instanceof NhtsaUpstreamError ? err : new NhtsaUpstreamError("NHTSA request failure.", 502, true);
+      lastError = nhtsaErr;
+      if (!nhtsaErr.transient || attempt === MAX_TRANSIENT_RETRIES) {
+        throw nhtsaErr;
       }
-    }).returning();
-    return result[0];
-  } catch (error) {
-    console.error("Database diagnostic session upsert failed:", error);
-    throw new Error("Database query failed. Please try again later.", { cause: error });
+      await sleep(baseDelay * (attempt + 1));
+    }
   }
+  throw lastError || new NhtsaUpstreamError("NHTSA upstream failure.", 502, true);
+}
+function buildNhtsaProvenance(params) {
+  return buildProvenanceRecord({
+    origin: "NHTSA_PUBLIC_API",
+    sourceName: params.sourceName,
+    sourceUrlOrRef: params.sourceUrlOrRef,
+    manufacturer: params.manufacturer || "Unknown / NHTSA vPIC",
+    applicableVehicle: params.applicableVehicle || "Unspecified Vehicle",
+    engineCode: params.engineCode || void 0,
+    publicationOrRevision: "NHTSA Public Data API (vPIC / Safety)",
+    dateRetrieved: params.dateRetrieved,
+    confidenceOrUncertainty: "OFFICIAL_GOVERNMENT \u2014 Authoritative for U.S. FMVSS recalls & WMI/VIN registry. Non-US/PH/ASEAN trims may not appear.",
+    regionalApplicability: ["NORTH_AMERICA"]
+  });
+}
+async function decodeVinViaNhtsa(rawVin, modelYear) {
+  const norm = normalizeVin(rawVin);
+  if (!norm.ok) {
+    throw new NhtsaUpstreamError(norm.error, 400);
+  }
+  const cleanYear = modelYear && /^\d{4}$/.test(modelYear.trim()) ? modelYear.trim() : "";
+  const cacheKey = `${norm.vin}:${cleanYear}`;
+  const now = Date.now();
+  const ttlMs = resolveCacheTtlMs();
+  const hit = vinCache.get(cacheKey);
+  if (hit && hit.expiresAtMs > now) {
+    return {
+      decoded: hit.value,
+      cached: true,
+      stale: false,
+      fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
+      expiresAt: new Date(hit.expiresAtMs).toISOString()
+    };
+  }
+  const url = `https://vpic.nhtsa.dot.gov/api/vehicles/decodevinvalues/${encodeURIComponent(norm.vin)}?format=json${cleanYear ? `&modelyear=${encodeURIComponent(cleanYear)}` : ""}`;
+  try {
+    const data = await fetchJsonWithRetry(url);
+    if (!Array.isArray(data.Results) || data.Results.length === 0) {
+      throw new NhtsaUpstreamError("NHTSA vPIC returned no VIN decode records.", 502);
+    }
+    const row = data.Results[0];
+    const decoded = parseNhtsaVinResult(norm.vin, row);
+    pruneCache(vinCache, now);
+    const expiresAtMs = now + ttlMs;
+    vinCache.set(cacheKey, { value: decoded, fetchedAtMs: now, expiresAtMs });
+    return {
+      decoded,
+      cached: false,
+      stale: false,
+      fetchedAt: new Date(now).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString()
+    };
+  } catch (err) {
+    if (hit && err instanceof NhtsaUpstreamError && err.transient) {
+      return {
+        decoded: hit.value,
+        cached: true,
+        stale: true,
+        fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
+        expiresAt: new Date(hit.expiresAtMs).toISOString()
+      };
+    }
+    throw err;
+  }
+}
+async function fetchNhtsaRecallsAndComplaints(make, model, modelYear) {
+  const cleanMake = make.trim().slice(0, 64);
+  const cleanModel = model.trim().slice(0, 80);
+  const cleanYear = modelYear.trim();
+  if (!cleanMake || !cleanModel || !/^\d{4}$/.test(cleanYear)) {
+    throw new NhtsaUpstreamError("Make, model, and a 4-digit modelYear are required.", 400);
+  }
+  const cacheKey = `${cleanMake.toLowerCase()}:${cleanModel.toLowerCase()}:${cleanYear}`;
+  const now = Date.now();
+  const ttlMs = resolveCacheTtlMs();
+  const hit = recallsCache.get(cacheKey);
+  if (hit && hit.expiresAtMs > now) {
+    return {
+      ...hit.value,
+      cached: true,
+      stale: false,
+      fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
+      expiresAt: new Date(hit.expiresAtMs).toISOString()
+    };
+  }
+  const recallsUrl = `https://api.nhtsa.gov/recalls/recallsByVehicle?make=${encodeURIComponent(cleanMake)}&model=${encodeURIComponent(cleanModel)}&modelYear=${encodeURIComponent(cleanYear)}`;
+  const complaintsUrl = `https://api.nhtsa.gov/complaints/complaintsByVehicle?make=${encodeURIComponent(cleanMake)}&model=${encodeURIComponent(cleanModel)}&modelYear=${encodeURIComponent(cleanYear)}`;
+  const [recallsSettled, complaintsSettled] = await Promise.allSettled([
+    fetchJsonWithRetry(recallsUrl),
+    fetchJsonWithRetry(complaintsUrl)
+  ]);
+  if (recallsSettled.status === "rejected" && complaintsSettled.status === "rejected") {
+    const err = recallsSettled.reason;
+    if (hit && err instanceof NhtsaUpstreamError && err.transient) {
+      return {
+        ...hit.value,
+        cached: true,
+        stale: true,
+        fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
+        expiresAt: new Date(hit.expiresAtMs).toISOString()
+      };
+    }
+    if (err instanceof NhtsaUpstreamError) throw err;
+    throw new NhtsaUpstreamError("Unable to reach NHTSA Recalls & Complaints API.", 502, true);
+  }
+  const recallsFailed = recallsSettled.status === "rejected";
+  const complaintsFailed = complaintsSettled.status === "rejected";
+  const recalls = !recallsFailed ? parseNhtsaRecallsPayload(recallsSettled.value) : hit?.value.recalls ?? [];
+  const parsedComplaints = !complaintsFailed ? parseNhtsaComplaintsPayload(complaintsSettled.value) : hit ? { items: hit.value.complaints, totalCount: hit.value.complaintCount } : { items: [], totalCount: 0 };
+  const entryValue = {
+    recalls,
+    complaints: parsedComplaints.items,
+    complaintCount: parsedComplaints.totalCount
+  };
+  if (recallsFailed || complaintsFailed) {
+    return {
+      ...entryValue,
+      cached: Boolean(hit && recallsFailed),
+      stale: true,
+      fetchedAt: new Date(hit && recallsFailed ? hit.fetchedAtMs : now).toISOString(),
+      expiresAt: new Date(now).toISOString()
+    };
+  }
+  pruneCache(recallsCache, now);
+  const expiresAtMs = now + ttlMs;
+  recallsCache.set(cacheKey, { value: entryValue, fetchedAtMs: now, expiresAtMs });
+  return {
+    ...entryValue,
+    cached: false,
+    stale: false,
+    fetchedAt: new Date(now).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString()
+  };
+}
+async function fetchVehicleMakesAndWmiViaNhtsa(params) {
+  const cleanWmi = params.wmi?.trim() || "";
+  const cleanMfr = params.manufacturer?.trim().slice(0, 80) || "";
+  const cleanMake = params.make?.trim().slice(0, 64) || "";
+  const cleanYear = params.year?.trim() || "";
+  if (cleanWmi) {
+    const wmiCheck = normalizeWmi(cleanWmi);
+    if (!wmiCheck.ok) {
+      throw new NhtsaUpstreamError(wmiCheck.error, 400);
+    }
+  }
+  if (cleanYear && !/^\d{4}$/.test(cleanYear)) {
+    throw new NhtsaUpstreamError("year must be a 4-digit year (YYYY).", 400);
+  }
+  const cacheKey = `${cleanWmi.toUpperCase()}|${cleanMfr.toLowerCase()}|${cleanMake.toLowerCase()}|${cleanYear}`;
+  const now = Date.now();
+  const ttlMs = resolveCacheTtlMs();
+  const hit = directoryCache.get(cacheKey);
+  if (hit && hit.expiresAtMs > now) {
+    const fetchedAt = new Date(hit.fetchedAtMs).toISOString();
+    const expiresAt = new Date(hit.expiresAtMs).toISOString();
+    return {
+      status: "SUCCESS",
+      source: "NHTSA_OFFICIAL_VPIC_API",
+      verificationStatus: "OFFICIAL_GOVERNMENT",
+      provenance: buildNhtsaProvenance({
+        sourceName: "NHTSA vPIC Vehicle Directory / WMI API",
+        sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
+        manufacturer: hit.value.wmiInfo?.manufacturerName || cleanMfr || cleanMake || "Multiple OEMs",
+        applicableVehicle: [cleanYear, cleanMake].filter(Boolean).join(" ") || "vPIC Vehicle Catalog",
+        dateRetrieved: fetchedAt
+      }),
+      regionalNote: NHTSA_US_COVERAGE_NOTE,
+      ...hit.value,
+      cached: true,
+      stale: false,
+      fetchedAt,
+      expiresAt,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  try {
+    let wmiInfo;
+    let makes = [];
+    let models = [];
+    let manufacturerDetails = [];
+    if (cleanWmi) {
+      const wmiNorm = normalizeWmi(cleanWmi);
+      if (wmiNorm.ok) {
+        const rawWmi = await fetchJsonWithRetry(
+          `https://vpic.nhtsa.dot.gov/api/vehicles/DecodeWMI/${encodeURIComponent(wmiNorm.wmi)}?format=json`
+        );
+        wmiInfo = parseNhtsaWmiPayload(wmiNorm.wmi, rawWmi) || void 0;
+      }
+    }
+    if (cleanMfr) {
+      const [mfrMakesRaw, mfrDetailsRaw] = await Promise.allSettled([
+        fetchJsonWithRetry(
+          `https://vpic.nhtsa.dot.gov/api/vehicles/GetMakeForManufacturer/${encodeURIComponent(cleanMfr)}?format=json`
+        ),
+        fetchJsonWithRetry(
+          `https://vpic.nhtsa.dot.gov/api/vehicles/GetManufacturerDetails/${encodeURIComponent(cleanMfr)}?format=json`
+        )
+      ]);
+      if (mfrMakesRaw.status === "fulfilled") {
+        makes = parseNhtsaMakesPayload(mfrMakesRaw.value);
+      }
+      if (mfrDetailsRaw.status === "fulfilled") {
+        manufacturerDetails = parseNhtsaManufacturerDetailsPayload(mfrDetailsRaw.value);
+      }
+    } else if (!cleanMake && !cleanWmi) {
+      const allMakesRaw = await fetchJsonWithRetry(
+        "https://vpic.nhtsa.dot.gov/api/vehicles/GetMakesForVehicleType/car?format=json"
+      );
+      makes = parseNhtsaMakesPayload(allMakesRaw);
+    }
+    if (cleanMake && cleanYear) {
+      const modelsRaw = await fetchJsonWithRetry(
+        `https://vpic.nhtsa.dot.gov/api/vehicles/GetModelsForMakeYear/make/${encodeURIComponent(cleanMake)}/modelyear/${encodeURIComponent(cleanYear)}?format=json`
+      );
+      models = parseNhtsaModelsPayload(modelsRaw);
+      if (!makes.includes(cleanMake)) {
+        makes = [cleanMake, ...makes];
+      }
+    } else if (cleanMake) {
+      const modelsRaw = await fetchJsonWithRetry(
+        `https://vpic.nhtsa.dot.gov/api/vehicles/GetModelsForMake/${encodeURIComponent(cleanMake)}?format=json`
+      );
+      models = parseNhtsaModelsPayload(modelsRaw);
+      if (!makes.includes(cleanMake)) {
+        makes = [cleanMake, ...makes];
+      }
+    }
+    const value = { wmiInfo, makes, models, manufacturerDetails };
+    pruneCache(directoryCache, now);
+    const expiresAtMs = now + ttlMs;
+    directoryCache.set(cacheKey, { value, fetchedAtMs: now, expiresAtMs });
+    const fetchedAt = new Date(now).toISOString();
+    const expiresAt = new Date(expiresAtMs).toISOString();
+    return {
+      status: "SUCCESS",
+      source: "NHTSA_OFFICIAL_VPIC_API",
+      verificationStatus: "OFFICIAL_GOVERNMENT",
+      provenance: buildNhtsaProvenance({
+        sourceName: "NHTSA vPIC Vehicle Directory / WMI API",
+        sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
+        manufacturer: wmiInfo?.manufacturerName || cleanMfr || cleanMake || "Multiple OEMs",
+        applicableVehicle: [cleanYear, cleanMake].filter(Boolean).join(" ") || "vPIC Vehicle Catalog",
+        dateRetrieved: fetchedAt
+      }),
+      regionalNote: NHTSA_US_COVERAGE_NOTE,
+      ...value,
+      cached: false,
+      stale: false,
+      fetchedAt,
+      expiresAt,
+      timestamp: fetchedAt
+    };
+  } catch (err) {
+    if (hit && err instanceof NhtsaUpstreamError && err.transient) {
+      const fetchedAt = new Date(hit.fetchedAtMs).toISOString();
+      const expiresAt = new Date(hit.expiresAtMs).toISOString();
+      return {
+        status: "SUCCESS",
+        source: "NHTSA_OFFICIAL_VPIC_API",
+        verificationStatus: "OFFICIAL_GOVERNMENT",
+        provenance: buildNhtsaProvenance({
+          sourceName: "NHTSA vPIC Vehicle Directory / WMI API",
+          sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
+          manufacturer: hit.value.wmiInfo?.manufacturerName || cleanMfr || cleanMake || "Multiple OEMs",
+          applicableVehicle: [cleanYear, cleanMake].filter(Boolean).join(" ") || "vPIC Vehicle Catalog",
+          dateRetrieved: fetchedAt
+        }),
+        regionalNote: NHTSA_US_COVERAGE_NOTE,
+        ...hit.value,
+        cached: true,
+        stale: true,
+        staleWarning: NHTSA_STALE_CACHE_WARNING,
+        fetchedAt,
+        expiresAt,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString()
+      };
+    }
+    throw err;
+  }
+}
+
+// src/server/routes/nhtsaVehicleRoutes.ts
+function registerNhtsaVehicleRoutes(app2, deps) {
+  const { requireAuthOrTrialSession: requireAuthOrTrialSession2, nhtsaRateGuard } = deps;
+  async function executeVinLookup(rawVin, modelYear, includeRecalls) {
+    const vinResult = await decodeVinViaNhtsa(rawVin, modelYear);
+    const decoded = vinResult.decoded;
+    let recalls = [];
+    let complaints = [];
+    let complaintCount = 0;
+    let recallsCached = false;
+    let recallsStale = false;
+    if (includeRecalls && decoded.make && decoded.model && /^\d{4}$/.test(decoded.modelYear)) {
+      try {
+        const recallRes = await fetchNhtsaRecallsAndComplaints(
+          decoded.make,
+          decoded.model,
+          decoded.modelYear
+        );
+        recalls = recallRes.recalls;
+        complaints = recallRes.complaints;
+        complaintCount = recallRes.complaintCount;
+        recallsCached = recallRes.cached;
+        recallsStale = recallRes.stale;
+      } catch (recallErr) {
+        console.warn(
+          `[NHTSA] Non-fatal recalls/complaints lookup failed after VIN decode (${maskVin(decoded.vin)}):`,
+          recallErr instanceof Error ? recallErr.message : "Upstream failure"
+        );
+      }
+    }
+    const anyStale = vinResult.stale || recallsStale;
+    return {
+      status: "SUCCESS",
+      source: "NHTSA_OFFICIAL_PUBLIC_API",
+      verificationStatus: "OFFICIAL_GOVERNMENT",
+      provenance: buildNhtsaProvenance({
+        sourceName: "NHTSA Official vPIC & Safety Recalls API",
+        sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
+        manufacturer: decoded.manufacturer || decoded.make || "NHTSA vPIC",
+        applicableVehicle: [decoded.modelYear, decoded.make, decoded.model].filter(Boolean).join(" ") || maskVin(decoded.vin),
+        engineCode: [decoded.engineModel, decoded.displacementL ? `${decoded.displacementL}L` : ""].filter(Boolean).join(" "),
+        dateRetrieved: vinResult.fetchedAt
+      }),
+      regionalNote: NHTSA_US_COVERAGE_NOTE,
+      decodedVin: decoded,
+      recalls,
+      complaints,
+      recallCount: recalls.length,
+      complaintCount,
+      cached: vinResult.cached || recallsCached,
+      stale: anyStale,
+      staleWarning: anyStale ? NHTSA_STALE_CACHE_WARNING : void 0,
+      fetchedAt: vinResult.fetchedAt,
+      expiresAt: vinResult.expiresAt,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  app2.get(
+    "/api/autoelectric/vin/:vin",
+    requireAuthOrTrialSession2,
+    nhtsaRateGuard,
+    async (req, res) => {
+      try {
+        const rawVin = typeof req.params.vin === "string" ? req.params.vin : "";
+        const modelYear = typeof req.query.year === "string" ? req.query.year : void 0;
+        const includeRecalls = req.query.includeRecalls !== "0";
+        return res.json(await executeVinLookup(rawVin, modelYear, includeRecalls));
+      } catch (err) {
+        if (err instanceof NhtsaUpstreamError) {
+          return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
+        }
+        const msg = err instanceof Error ? err.message : "NHTSA VIN lookup failed.";
+        console.error("[NHTSA] VIN decode error:", msg);
+        return res.status(502).json({
+          error: "Unable to reach the official NHTSA VIN service right now. Please try again shortly.",
+          code: "NHTSA_UPSTREAM_ERROR"
+        });
+      }
+    }
+  );
+  app2.get(
+    "/api/autoelectric/vehicle/decode-vin",
+    requireAuthOrTrialSession2,
+    nhtsaRateGuard,
+    async (req, res) => {
+      try {
+        const rawVin = typeof req.query.vin === "string" ? req.query.vin : "";
+        const modelYear = typeof req.query.year === "string" ? req.query.year : void 0;
+        const includeRecalls = req.query.includeRecalls !== "0";
+        return res.json(await executeVinLookup(rawVin, modelYear, includeRecalls));
+      } catch (err) {
+        if (err instanceof NhtsaUpstreamError) {
+          return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
+        }
+        const msg = err instanceof Error ? err.message : "NHTSA VIN lookup failed.";
+        console.error("[NHTSA] VIN decode error:", msg);
+        return res.status(502).json({
+          error: "Unable to reach the official NHTSA VIN service right now. Please try again shortly.",
+          code: "NHTSA_UPSTREAM_ERROR"
+        });
+      }
+    }
+  );
+  const handleVehicleRecallsOrComplaints = async (req, res, mode) => {
+    try {
+      const make = typeof req.query.make === "string" ? req.query.make : "";
+      const model = typeof req.query.model === "string" ? req.query.model : "";
+      const year = typeof req.query.year === "string" ? req.query.year : "";
+      const recallRes = await fetchNhtsaRecallsAndComplaints(make, model, year);
+      const recalls = mode === "COMPLAINTS_ONLY" ? [] : recallRes.recalls;
+      const complaints = mode === "RECALLS_ONLY" ? [] : recallRes.complaints;
+      const payload = {
+        status: "SUCCESS",
+        source: "NHTSA_OFFICIAL_PUBLIC_API",
+        verificationStatus: "OFFICIAL_GOVERNMENT",
+        provenance: buildNhtsaProvenance({
+          sourceName: "NHTSA Official Safety Recalls & ODI Complaints API",
+          sourceUrlOrRef: "https://api.nhtsa.gov/",
+          manufacturer: make.trim(),
+          applicableVehicle: `${year.trim()} ${make.trim()} ${model.trim()}`.trim(),
+          dateRetrieved: recallRes.fetchedAt
+        }),
+        regionalNote: NHTSA_US_COVERAGE_NOTE,
+        recalls,
+        complaints,
+        recallCount: recalls.length,
+        complaintCount: mode === "RECALLS_ONLY" ? 0 : recallRes.complaintCount,
+        cached: recallRes.cached,
+        stale: recallRes.stale,
+        staleWarning: recallRes.stale ? NHTSA_STALE_CACHE_WARNING : void 0,
+        fetchedAt: recallRes.fetchedAt,
+        expiresAt: recallRes.expiresAt,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      return res.json(payload);
+    } catch (err) {
+      if (err instanceof NhtsaUpstreamError) {
+        return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
+      }
+      const msg = err instanceof Error ? err.message : "NHTSA vehicle safety lookup failed.";
+      console.error("[NHTSA] Vehicle safety lookup error:", msg);
+      return res.status(502).json({
+        error: "Unable to reach the official NHTSA safety lookup service right now. Please try again shortly.",
+        code: "NHTSA_UPSTREAM_ERROR"
+      });
+    }
+  };
+  app2.get(
+    "/api/autoelectric/recalls",
+    requireAuthOrTrialSession2,
+    nhtsaRateGuard,
+    (req, res) => handleVehicleRecallsOrComplaints(req, res, "ALL")
+  );
+  app2.get(
+    "/api/autoelectric/vehicle/recalls",
+    requireAuthOrTrialSession2,
+    nhtsaRateGuard,
+    (req, res) => handleVehicleRecallsOrComplaints(req, res, "RECALLS_ONLY")
+  );
+  app2.get(
+    "/api/autoelectric/vehicle/complaints",
+    requireAuthOrTrialSession2,
+    nhtsaRateGuard,
+    (req, res) => handleVehicleRecallsOrComplaints(req, res, "COMPLAINTS_ONLY")
+  );
+  app2.get(
+    "/api/autoelectric/vehicle/makes",
+    requireAuthOrTrialSession2,
+    nhtsaRateGuard,
+    async (req, res) => {
+      try {
+        const result = await fetchVehicleMakesAndWmiViaNhtsa({
+          wmi: typeof req.query.wmi === "string" ? req.query.wmi : void 0,
+          manufacturer: typeof req.query.manufacturer === "string" ? req.query.manufacturer : void 0,
+          make: typeof req.query.make === "string" ? req.query.make : void 0,
+          year: typeof req.query.year === "string" ? req.query.year : void 0
+        });
+        return res.json(result);
+      } catch (err) {
+        if (err instanceof NhtsaUpstreamError) {
+          return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
+        }
+        const msg = err instanceof Error ? err.message : "NHTSA vehicle makes lookup failed.";
+        console.error("[NHTSA] Vehicle makes lookup error:", msg);
+        return res.status(502).json({
+          error: "Unable to reach the official NHTSA vehicle directory right now. Please try again shortly.",
+          code: "NHTSA_UPSTREAM_ERROR"
+        });
+      }
+    }
+  );
 }
 
 // src/services/automotiveKnowledgeService.ts
@@ -21252,830 +22751,518 @@ function listAdaptiveKnowledgeQueue() {
   };
 }
 
-// src/server/services/imagePayloadValidator.ts
-var ALLOWED_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
-var MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-var MAX_DIMENSION_PX = 12e3;
-var MAX_PIXELS = 48e6;
-function readPngDimensions(buf) {
-  if (buf.length < 24) return null;
-  if (buf[0] !== 137 || buf[1] !== 80 || buf[2] !== 78 || buf[3] !== 71 || buf[4] !== 13 || buf[5] !== 10 || buf[6] !== 26 || buf[7] !== 10 || buf[12] !== 73 || buf[13] !== 72 || buf[14] !== 68 || buf[15] !== 82) {
-    return null;
-  }
-  const width = buf.readUInt32BE(16);
-  const height = buf.readUInt32BE(20);
-  return { width, height };
-}
-function readJpegDimensions(buf) {
-  if (buf.length < 4 || buf[0] !== 255 || buf[1] !== 216) return null;
-  let offset = 2;
-  while (offset + 3 < buf.length) {
-    if (buf[offset] !== 255) {
-      offset += 1;
-      continue;
-    }
-    while (offset + 1 < buf.length && buf[offset + 1] === 255) {
-      offset += 1;
-    }
-    if (offset + 1 >= buf.length) break;
-    const marker = buf[offset + 1];
-    if (marker >= 192 && marker <= 195 || marker >= 197 && marker <= 199 || marker >= 201 && marker <= 203 || marker >= 205 && marker <= 207) {
-      if (offset + 8 >= buf.length) return null;
-      const height = buf.readUInt16BE(offset + 5);
-      const width = buf.readUInt16BE(offset + 7);
-      return { width, height };
-    }
-    if (marker === 217 || marker === 218) break;
-    if (marker === 0 || marker === 1 || marker >= 208 && marker <= 216) {
-      offset += 2;
-      continue;
-    }
-    if (offset + 3 >= buf.length) break;
-    const segmentLen = buf.readUInt16BE(offset + 2);
-    if (segmentLen < 2) break;
-    offset += 2 + segmentLen;
-  }
-  return null;
-}
-function isWebpSignature(buf) {
-  return buf.length >= 16 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP";
-}
-function readWebpDimensions(buf) {
-  if (!isWebpSignature(buf) || buf.length < 30) return null;
-  const chunk = buf.toString("ascii", 12, 16);
-  if (chunk === "VP8X" && buf.length >= 30) {
-    const width = 1 + (buf[24] | buf[25] << 8 | buf[26] << 16);
-    const height = 1 + (buf[27] | buf[28] << 8 | buf[29] << 16);
-    return { width, height };
-  }
-  if (chunk === "VP8 " && buf.length >= 30 && buf[23] === 157 && buf[24] === 1 && buf[25] === 42) {
-    const width = buf.readUInt16LE(26) & 16383;
-    const height = buf.readUInt16LE(28) & 16383;
-    return { width, height };
-  }
-  if (chunk === "VP8L" && buf.length >= 25 && buf[20] === 47) {
-    const bits = buf.readUInt32LE(21);
-    const width = (bits & 16383) + 1;
-    const height = (bits >> 14 & 16383) + 1;
-    return { width, height };
-  }
-  return null;
-}
-function validateImagePayload(imageBase64, mimeType) {
-  const cleanMime = (mimeType || "image/jpeg").trim().toLowerCase();
-  if (!ALLOWED_MIME_TYPES.has(cleanMime)) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: `Unsupported image MIME type "${cleanMime}". Allowed: JPEG, PNG, WebP.`
-    };
-  }
-  const stripped = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+(?:;[^;,]+)*;base64,/i, "").trim();
-  if (!stripped || stripped.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(stripped)) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: "Invalid base64 image encoding."
-    };
-  }
-  const approxBytes = Math.ceil(stripped.length * 3 / 4);
-  if (approxBytes > MAX_IMAGE_BYTES) {
-    return {
-      ok: false,
-      statusCode: 413,
-      error: "Payload exceeds maximum 8MB size limit."
-    };
-  }
-  const buf = Buffer.from(stripped, "base64");
-  if (buf.length > MAX_IMAGE_BYTES) {
-    return {
-      ok: false,
-      statusCode: 413,
-      error: "Payload exceeds maximum 8MB size limit."
-    };
-  }
-  const pngDims = readPngDimensions(buf);
-  const isJpeg = buf.length >= 3 && buf[0] === 255 && buf[1] === 216 && buf[2] === 255;
-  const isWebp = isWebpSignature(buf);
-  if (!pngDims && !isJpeg && !isWebp) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: "Decoded image bytes do not match a valid JPEG, PNG, or WebP file."
-    };
-  }
-  const dims = pngDims ?? (isJpeg ? readJpegDimensions(buf) : readWebpDimensions(buf));
-  if (!dims) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: "IMAGE_DIMENSIONS_UNREADABLE: Unable to read image header dimensions."
-    };
-  }
-  if (dims.width <= 0 || dims.height <= 0 || dims.width > MAX_DIMENSION_PX || dims.height > MAX_DIMENSION_PX || dims.width * dims.height > MAX_PIXELS) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: `Image dimensions (${dims.width}\xD7${dims.height}) exceed safe processing limits.`
-    };
-  }
-  const normalizedMimeType = pngDims ? "image/png" : isWebp ? "image/webp" : "image/jpeg";
-  return {
-    ok: true,
-    normalizedMimeType,
-    byteLength: buf.length,
-    width: dims?.width ?? null,
-    height: dims?.height ?? null
-  };
-}
-
-// src/utils/provenanceEngine.ts
-function classifyProvenanceStatus(origin, requestedStatus) {
-  if (origin === "GEMINI_GROUNDED_SEARCH") {
-    return "AI_INFERRED";
-  }
-  if (origin === "OBDB_COMMUNITY_REPO" || origin === "THIRD_PARTY_WEB_REFERENCE") {
-    return "COMMUNITY_UNVERIFIED";
-  }
-  if (origin === "NHTSA_PUBLIC_API") {
-    return "OFFICIAL_GOVERNMENT";
-  }
-  if (origin === "TECHNICIAN_INPUT") {
-    return "USER_SUPPLIED";
-  }
-  if (origin === "SIMULATION_TRAINER") {
-    return "SIMULATION_ONLY";
-  }
-  if (origin === "LOCAL_OEM_GUIDE") {
-    return requestedStatus === "OFFICIAL_MANUFACTURER" ? "OFFICIAL_MANUFACTURER" : "OEM_VERIFIED";
-  }
-  if (origin === "LOCAL_RESTRICTED_METADATA") {
-    return requestedStatus === "OFFICIAL_MANUFACTURER" ? "OFFICIAL_MANUFACTURER" : "UNKNOWN";
-  }
-  return "UNKNOWN";
-}
-function buildProvenanceRecord(params) {
-  const verificationStatus = classifyProvenanceStatus(params.origin, params.requestedStatus);
-  return {
-    sourceName: params.sourceName,
-    sourceUrlOrRef: params.sourceUrlOrRef,
-    manufacturer: params.manufacturer,
-    applicableVehicle: params.applicableVehicle,
-    engineCode: params.engineCode,
-    ecuPartNumber: params.ecuPartNumber,
-    publicationOrRevision: params.publicationOrRevision,
-    verificationStatus,
-    dateRetrieved: params.dateRetrieved || (/* @__PURE__ */ new Date()).toISOString(),
-    confidenceOrUncertainty: params.confidenceOrUncertainty,
-    regionalApplicability: params.regionalApplicability.length > 0 ? params.regionalApplicability : ["GLOBAL"],
-    licenseNotice: params.licenseNotice
-  };
-}
-
-// src/server/services/nhtsaService.ts
-var NHTSA_US_COVERAGE_NOTE = "Official U.S. NHTSA vPIC & Safety Database (FMVSS). Non-US / PH / ASEAN / JDM / EU vehicles not sold in North America may return partial VIN attributes or 0 NHTSA recalls; 0 NHTSA recalls does NOT certify zero regional factory TSBs or campaigns.";
-var NHTSA_STALE_CACHE_WARNING = "STALE CACHE FALLBACK: Upstream NHTSA API is temporarily unreachable; displaying expired cached data. Never treat cached recall data as proof that a vehicle has no current recalls.";
-var VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
-var WMI_REGEX = /^[A-HJ-NPR-Z0-9]{3}$/;
-var MAX_CACHE_ENTRIES = 200;
-var MAX_TRANSIENT_RETRIES = 2;
-function resolveTimeoutMs() {
-  const envVal = Number(process.env.NHTSA_REQUEST_TIMEOUT_MS);
-  if (Number.isFinite(envVal) && envVal >= 1e3 && envVal <= 25e3) {
-    return envVal;
-  }
-  return 8e3;
-}
-function resolveCacheTtlMs() {
-  const envVal = Number(process.env.NHTSA_CACHE_TTL_MS);
-  if (Number.isFinite(envVal) && envVal >= 1e3 && envVal <= 864e5) {
-    return envVal;
-  }
-  return 15 * 6e4;
-}
-var vinCache = /* @__PURE__ */ new Map();
-var recallsCache = /* @__PURE__ */ new Map();
-var directoryCache = /* @__PURE__ */ new Map();
-var customFetchForTests = null;
-var retryBaseDelayMsForTests = null;
-function maskVin(vin) {
-  const clean = vin.trim().toUpperCase();
-  if (clean.length <= 6) return "***";
-  return `${clean.slice(0, 3)}********${clean.slice(-4)}`;
-}
-function pruneCache(map, now) {
-  if (map.size <= MAX_CACHE_ENTRIES) return;
-  for (const [k, v] of map.entries()) {
-    if (v.expiresAtMs <= now) {
-      map.delete(k);
-    }
-  }
-  while (map.size > MAX_CACHE_ENTRIES) {
-    const firstKey = map.keys().next().value;
-    if (firstKey === void 0) break;
-    map.delete(firstKey);
-  }
-}
-function normalizeVin(rawVin) {
-  const clean = rawVin.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (clean.length !== 17) {
-    return {
-      ok: false,
-      error: "VIN must be exactly 17 alphanumeric characters (excluding spaces/dashes)."
-    };
-  }
-  if (!VIN_REGEX.test(clean)) {
-    return {
-      ok: false,
-      error: "Invalid VIN format: characters I, O, and Q are not permitted under ISO 3779."
-    };
-  }
-  return { ok: true, vin: clean };
-}
-var ISO3779_TRANSLITERATION = {
-  A: 1,
-  B: 2,
-  C: 3,
-  D: 4,
-  E: 5,
-  F: 6,
-  G: 7,
-  H: 8,
-  J: 1,
-  K: 2,
-  L: 3,
-  M: 4,
-  N: 5,
-  P: 7,
-  R: 9,
-  S: 2,
-  T: 3,
-  U: 4,
-  V: 5,
-  W: 6,
-  X: 7,
-  Y: 8,
-  Z: 9,
-  "0": 0,
-  "1": 1,
-  "2": 2,
-  "3": 3,
-  "4": 4,
-  "5": 5,
-  "6": 6,
-  "7": 7,
-  "8": 8,
-  "9": 9
-};
-var ISO3779_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
-function computeIso3779CheckDigit(rawVin) {
-  const norm = normalizeVin(rawVin);
-  if (!norm.ok) return null;
-  let sum = 0;
-  for (let i = 0; i < 17; i++) {
-    const val = ISO3779_TRANSLITERATION[norm.vin[i]];
-    if (val === void 0) return null;
-    sum += val * ISO3779_WEIGHTS[i];
-  }
-  const rem = sum % 11;
-  const expected = rem === 10 ? "X" : String(rem);
-  const actual = norm.vin[8];
-  return {
-    valid: actual === expected,
-    expectedCheckDigit: expected,
-    actualCheckDigit: actual
-  };
-}
-function normalizeWmi(rawWmi) {
-  const clean = rawWmi.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (!WMI_REGEX.test(clean)) {
-    return {
-      ok: false,
-      error: "WMI must be a valid 3-character alphanumeric identifier (excluding I, O, Q)."
-    };
-  }
-  return { ok: true, wmi: clean };
-}
-function cleanField(val) {
-  if (typeof val !== "string") return "";
-  const trimmed = val.trim();
-  if (!trimmed || trimmed.toLowerCase() === "not applicable") return "";
-  return trimmed;
-}
-function parseNhtsaVinResult(vin, rawRow) {
-  const errorCode = cleanField(rawRow.ErrorCode) || "0";
-  const errorText = cleanField(rawRow.ErrorText);
-  const codeTokens = errorCode.split(",").map((t) => t.trim()).filter(Boolean);
-  const hasCheckDigitWarning = codeTokens.some((token) => token !== "0");
-  const checkDigit = computeIso3779CheckDigit(vin);
-  return {
-    vin,
-    wmi: vin.slice(0, 3),
-    make: cleanField(rawRow.Make),
-    model: cleanField(rawRow.Model),
-    modelYear: cleanField(rawRow.ModelYear),
-    series: cleanField(rawRow.Series),
-    trim: cleanField(rawRow.Trim),
-    bodyClass: cleanField(rawRow.BodyClass),
-    vehicleType: cleanField(rawRow.VehicleType),
-    driveType: cleanField(rawRow.DriveType),
-    fuelTypePrimary: cleanField(rawRow.FuelTypePrimary),
-    displacementL: cleanField(rawRow.DisplacementL),
-    engineCylinders: cleanField(rawRow.EngineCylinders),
-    engineModel: cleanField(rawRow.EngineModel),
-    engineHp: cleanField(rawRow.EngineHP),
-    transmissionStyle: cleanField(rawRow.TransmissionStyle),
-    plantCountry: cleanField(rawRow.PlantCountry),
-    manufacturer: cleanField(rawRow.Manufacturer),
-    errorCode,
-    errorText,
-    hasCheckDigitWarning,
-    localCheckDigitValid: checkDigit?.valid,
-    expectedCheckDigit: checkDigit?.expectedCheckDigit
-  };
-}
-function parseNhtsaWmiPayload(wmi, payload) {
-  if (!payload || typeof payload !== "object") return null;
-  const results = payload.Results;
-  if (!Array.isArray(results) || results.length === 0) return null;
-  const row = results[0];
-  const manufacturerName = cleanField(row.Name) || cleanField(row.CommonName);
-  const make = cleanField(row.Make) || cleanField(row.CommonName);
-  const vehicleType = cleanField(row.VehicleType);
-  const country = cleanField(row.Country);
-  if (!manufacturerName && !make) return null;
-  return {
-    wmi,
-    manufacturerName,
-    make,
-    vehicleType,
-    country,
-    dateAvailableToPublic: cleanField(row.DateAvailableToPublic)
-  };
-}
-function parseNhtsaMakesPayload(payload) {
-  if (!payload || typeof payload !== "object") return [];
-  const results = payload.Results;
-  if (!Array.isArray(results)) return [];
-  const unique = /* @__PURE__ */ new Set();
-  for (const item of results) {
-    if (!item || typeof item !== "object") continue;
-    const row = item;
-    const name = cleanField(row.Make_Name) || cleanField(row.MakeName) || cleanField(row.Make);
-    if (name) unique.add(name);
-    if (unique.size >= 150) break;
-  }
-  return Array.from(unique).sort((a, b) => a.localeCompare(b));
-}
-function parseNhtsaModelsPayload(payload) {
-  if (!payload || typeof payload !== "object") return [];
-  const results = payload.Results;
-  if (!Array.isArray(results)) return [];
-  const unique = /* @__PURE__ */ new Set();
-  for (const item of results) {
-    if (!item || typeof item !== "object") continue;
-    const row = item;
-    const name = cleanField(row.Model_Name) || cleanField(row.ModelName) || cleanField(row.Model);
-    if (name) unique.add(name);
-    if (unique.size >= 150) break;
-  }
-  return Array.from(unique).sort((a, b) => a.localeCompare(b));
-}
-function parseNhtsaManufacturerDetailsPayload(payload) {
-  if (!payload || typeof payload !== "object") return [];
-  const results = payload.Results;
-  if (!Array.isArray(results)) return [];
-  return results.slice(0, 15).map((item) => {
-    const row = item || {};
-    const rawTypes = Array.isArray(row.VehicleTypes) ? row.VehicleTypes : [];
-    const vehicleTypes = rawTypes.map((vt) => vt && typeof vt === "object" ? cleanField(vt.Name) : "").filter(Boolean);
-    return {
-      mfrId: String(row.Mfr_ID ?? ""),
-      mfrName: cleanField(row.Mfr_CommonName) || cleanField(row.Mfr_Name),
-      country: cleanField(row.Country),
-      vehicleTypes
-    };
-  });
-}
-function parseNhtsaRecallsPayload(payload) {
-  if (!payload || typeof payload !== "object") {
-    throw new NhtsaUpstreamError("Malformed NHTSA recalls response schema.", 502);
-  }
-  const results = payload.results;
-  if (results === void 0) {
-    return [];
-  }
-  if (!Array.isArray(results)) {
-    throw new NhtsaUpstreamError("Unexpected NHTSA recalls payload format.", 502);
-  }
-  return results.slice(0, 25).map((r) => {
-    const row = r && typeof r === "object" ? r : {};
-    return {
-      campaignNumber: cleanField(row.NHTSACampaignNumber) || "UNKNOWN",
-      component: cleanField(row.Component) || "Unspecified Component",
-      summary: cleanField(row.Summary),
-      consequence: cleanField(row.Consequence),
-      remedy: cleanField(row.Remedy),
-      reportReceivedDate: cleanField(row.ReportReceivedDate),
-      parkIt: Boolean(row.parkIt)
-    };
-  });
-}
-function parseNhtsaComplaintsPayload(payload) {
-  if (!payload || typeof payload !== "object") {
-    throw new NhtsaUpstreamError("Malformed NHTSA complaints response schema.", 502);
-  }
-  const record = payload;
-  if (record.results !== void 0 && !Array.isArray(record.results)) {
-    throw new NhtsaUpstreamError("Unexpected NHTSA complaints payload format.", 502);
-  }
-  const results = Array.isArray(record.results) ? record.results : [];
-  const totalCount = typeof record.count === "number" && Number.isFinite(record.count) ? record.count : results.length;
-  const items = results.slice(0, 15).map((c) => {
-    const row = c && typeof c === "object" ? c : {};
-    return {
-      odiNumber: String(row.odiNumber ?? ""),
-      components: cleanField(row.components) || "General",
-      summary: cleanField(row.summary).slice(0, 800),
-      dateOfIncident: cleanField(row.dateOfIncident),
-      crash: Boolean(row.crash),
-      fire: Boolean(row.fire)
-    };
-  });
-  return { items, totalCount };
-}
-var NhtsaUpstreamError = class extends Error {
-  constructor(message, statusCode, transient = false) {
-    super(message);
-    this.name = "NhtsaUpstreamError";
-    this.statusCode = statusCode;
-    this.transient = transient;
-  }
-};
-function sleep(ms) {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-async function fetchJsonOnce(url, timeoutMs) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  const fetcher = customFetchForTests || ((u, init) => fetch(u, init));
-  try {
-    const res = await fetcher(url, {
-      method: "GET",
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "AutoElectricLabPro/1.0 (Diagnostic Reference)"
-      }
-    });
-    if (!res.ok) {
-      const transient = res.status === 429 || res.status >= 500;
-      const mappedStatus = res.status === 429 ? 429 : res.status >= 500 ? 502 : res.status;
-      throw new NhtsaUpstreamError(
-        `NHTSA API returned HTTP ${res.status}`,
-        mappedStatus,
-        transient
-      );
-    }
-    let parsed;
-    try {
-      parsed = await res.json();
-    } catch {
-      throw new NhtsaUpstreamError("NHTSA API returned malformed JSON.", 502, false);
-    }
-    if (!parsed || typeof parsed !== "object") {
-      throw new NhtsaUpstreamError("NHTSA API returned unexpected empty/non-object JSON.", 502, false);
-    }
-    return parsed;
-  } catch (err) {
-    if (err instanceof NhtsaUpstreamError) throw err;
-    if (controller.signal.aborted || err instanceof Error && err.name === "AbortError") {
-      throw new NhtsaUpstreamError(
-        `NHTSA public API request timed out after ${Math.round(timeoutMs / 1e3)}s.`,
-        504,
-        true
-      );
-    }
-    console.error(
-      "[NHTSA] Upstream network failure:",
-      err instanceof Error ? err.message : String(err)
-    );
-    throw new NhtsaUpstreamError(
-      "NHTSA public API is temporarily unreachable. Please retry shortly.",
-      502,
-      true
-    );
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-async function fetchJsonWithRetry(url) {
-  const timeoutMs = resolveTimeoutMs();
-  const baseDelay = retryBaseDelayMsForTests ?? 250;
-  let lastError = null;
-  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
-    try {
-      return await fetchJsonOnce(url, timeoutMs);
-    } catch (err) {
-      const nhtsaErr = err instanceof NhtsaUpstreamError ? err : new NhtsaUpstreamError("NHTSA request failure.", 502, true);
-      lastError = nhtsaErr;
-      if (!nhtsaErr.transient || attempt === MAX_TRANSIENT_RETRIES) {
-        throw nhtsaErr;
-      }
-      await sleep(baseDelay * (attempt + 1));
-    }
-  }
-  throw lastError || new NhtsaUpstreamError("NHTSA upstream failure.", 502, true);
-}
-function buildNhtsaProvenance(params) {
-  return buildProvenanceRecord({
-    origin: "NHTSA_PUBLIC_API",
-    sourceName: params.sourceName,
-    sourceUrlOrRef: params.sourceUrlOrRef,
-    manufacturer: params.manufacturer || "Unknown / NHTSA vPIC",
-    applicableVehicle: params.applicableVehicle || "Unspecified Vehicle",
-    engineCode: params.engineCode || void 0,
-    publicationOrRevision: "NHTSA Public Data API (vPIC / Safety)",
-    dateRetrieved: params.dateRetrieved,
-    confidenceOrUncertainty: "OFFICIAL_GOVERNMENT \u2014 Authoritative for U.S. FMVSS recalls & WMI/VIN registry. Non-US/PH/ASEAN trims may not appear.",
-    regionalApplicability: ["NORTH_AMERICA"]
-  });
-}
-async function decodeVinViaNhtsa(rawVin, modelYear) {
-  const norm = normalizeVin(rawVin);
-  if (!norm.ok) {
-    throw new NhtsaUpstreamError(norm.error, 400);
-  }
-  const cleanYear = modelYear && /^\d{4}$/.test(modelYear.trim()) ? modelYear.trim() : "";
-  const cacheKey = `${norm.vin}:${cleanYear}`;
-  const now = Date.now();
-  const ttlMs = resolveCacheTtlMs();
-  const hit = vinCache.get(cacheKey);
-  if (hit && hit.expiresAtMs > now) {
-    return {
-      decoded: hit.value,
-      cached: true,
-      stale: false,
-      fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
-      expiresAt: new Date(hit.expiresAtMs).toISOString()
-    };
-  }
-  const url = `https://vpic.nhtsa.dot.gov/api/vehicles/decodevinvalues/${encodeURIComponent(norm.vin)}?format=json${cleanYear ? `&modelyear=${encodeURIComponent(cleanYear)}` : ""}`;
-  try {
-    const data = await fetchJsonWithRetry(url);
-    if (!Array.isArray(data.Results) || data.Results.length === 0) {
-      throw new NhtsaUpstreamError("NHTSA vPIC returned no VIN decode records.", 502);
-    }
-    const row = data.Results[0];
-    const decoded = parseNhtsaVinResult(norm.vin, row);
-    pruneCache(vinCache, now);
-    const expiresAtMs = now + ttlMs;
-    vinCache.set(cacheKey, { value: decoded, fetchedAtMs: now, expiresAtMs });
-    return {
-      decoded,
-      cached: false,
-      stale: false,
-      fetchedAt: new Date(now).toISOString(),
-      expiresAt: new Date(expiresAtMs).toISOString()
-    };
-  } catch (err) {
-    if (hit && err instanceof NhtsaUpstreamError && err.transient) {
-      return {
-        decoded: hit.value,
-        cached: true,
-        stale: true,
-        fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
-        expiresAt: new Date(hit.expiresAtMs).toISOString()
-      };
-    }
-    throw err;
-  }
-}
-async function fetchNhtsaRecallsAndComplaints(make, model, modelYear) {
-  const cleanMake = make.trim().slice(0, 64);
-  const cleanModel = model.trim().slice(0, 80);
-  const cleanYear = modelYear.trim();
-  if (!cleanMake || !cleanModel || !/^\d{4}$/.test(cleanYear)) {
-    throw new NhtsaUpstreamError("Make, model, and a 4-digit modelYear are required.", 400);
-  }
-  const cacheKey = `${cleanMake.toLowerCase()}:${cleanModel.toLowerCase()}:${cleanYear}`;
-  const now = Date.now();
-  const ttlMs = resolveCacheTtlMs();
-  const hit = recallsCache.get(cacheKey);
-  if (hit && hit.expiresAtMs > now) {
-    return {
-      ...hit.value,
-      cached: true,
-      stale: false,
-      fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
-      expiresAt: new Date(hit.expiresAtMs).toISOString()
-    };
-  }
-  const recallsUrl = `https://api.nhtsa.gov/recalls/recallsByVehicle?make=${encodeURIComponent(cleanMake)}&model=${encodeURIComponent(cleanModel)}&modelYear=${encodeURIComponent(cleanYear)}`;
-  const complaintsUrl = `https://api.nhtsa.gov/complaints/complaintsByVehicle?make=${encodeURIComponent(cleanMake)}&model=${encodeURIComponent(cleanModel)}&modelYear=${encodeURIComponent(cleanYear)}`;
-  const [recallsSettled, complaintsSettled] = await Promise.allSettled([
-    fetchJsonWithRetry(recallsUrl),
-    fetchJsonWithRetry(complaintsUrl)
-  ]);
-  if (recallsSettled.status === "rejected" && complaintsSettled.status === "rejected") {
-    const err = recallsSettled.reason;
-    if (hit && err instanceof NhtsaUpstreamError && err.transient) {
-      return {
-        ...hit.value,
-        cached: true,
-        stale: true,
-        fetchedAt: new Date(hit.fetchedAtMs).toISOString(),
-        expiresAt: new Date(hit.expiresAtMs).toISOString()
-      };
-    }
-    if (err instanceof NhtsaUpstreamError) throw err;
-    throw new NhtsaUpstreamError("Unable to reach NHTSA Recalls & Complaints API.", 502, true);
-  }
-  const recallsFailed = recallsSettled.status === "rejected";
-  const complaintsFailed = complaintsSettled.status === "rejected";
-  const recalls = !recallsFailed ? parseNhtsaRecallsPayload(recallsSettled.value) : hit?.value.recalls ?? [];
-  const parsedComplaints = !complaintsFailed ? parseNhtsaComplaintsPayload(complaintsSettled.value) : hit ? { items: hit.value.complaints, totalCount: hit.value.complaintCount } : { items: [], totalCount: 0 };
-  const entryValue = {
-    recalls,
-    complaints: parsedComplaints.items,
-    complaintCount: parsedComplaints.totalCount
-  };
-  if (recallsFailed || complaintsFailed) {
-    return {
-      ...entryValue,
-      cached: Boolean(hit && recallsFailed),
-      stale: true,
-      fetchedAt: new Date(hit && recallsFailed ? hit.fetchedAtMs : now).toISOString(),
-      expiresAt: new Date(now).toISOString()
-    };
-  }
-  pruneCache(recallsCache, now);
-  const expiresAtMs = now + ttlMs;
-  recallsCache.set(cacheKey, { value: entryValue, fetchedAtMs: now, expiresAtMs });
-  return {
-    ...entryValue,
-    cached: false,
-    stale: false,
-    fetchedAt: new Date(now).toISOString(),
-    expiresAt: new Date(expiresAtMs).toISOString()
-  };
-}
-async function fetchVehicleMakesAndWmiViaNhtsa(params) {
-  const cleanWmi = params.wmi?.trim() || "";
-  const cleanMfr = params.manufacturer?.trim().slice(0, 80) || "";
-  const cleanMake = params.make?.trim().slice(0, 64) || "";
-  const cleanYear = params.year?.trim() || "";
-  if (cleanWmi) {
-    const wmiCheck = normalizeWmi(cleanWmi);
-    if (!wmiCheck.ok) {
-      throw new NhtsaUpstreamError(wmiCheck.error, 400);
-    }
-  }
-  if (cleanYear && !/^\d{4}$/.test(cleanYear)) {
-    throw new NhtsaUpstreamError("year must be a 4-digit year (YYYY).", 400);
-  }
-  const cacheKey = `${cleanWmi.toUpperCase()}|${cleanMfr.toLowerCase()}|${cleanMake.toLowerCase()}|${cleanYear}`;
-  const now = Date.now();
-  const ttlMs = resolveCacheTtlMs();
-  const hit = directoryCache.get(cacheKey);
-  if (hit && hit.expiresAtMs > now) {
-    const fetchedAt = new Date(hit.fetchedAtMs).toISOString();
-    const expiresAt = new Date(hit.expiresAtMs).toISOString();
-    return {
+// src/server/routes/adminAiControlRoutes.ts
+function registerAdminAiControlRoutes(app2, deps) {
+  const {
+    requirePinOrFirebaseAdmin,
+    requireAuthOrTrialSession: requireAuthOrTrialSession2,
+    smallJsonParser,
+    resolveAdminActor
+  } = deps;
+  app2.get("/api/autoelectric/admin/ai/overview", requirePinOrFirebaseAdmin, (_req, res) => {
+    const gateway = getGatewayUsageSnapshot();
+    const knowledgeQueue = listAdaptiveKnowledgeQueue();
+    const auditLog2 = getGatewayAuditLog();
+    return res.json({
       status: "SUCCESS",
-      source: "NHTSA_OFFICIAL_VPIC_API",
-      verificationStatus: "OFFICIAL_GOVERNMENT",
-      provenance: buildNhtsaProvenance({
-        sourceName: "NHTSA vPIC Vehicle Directory / WMI API",
-        sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
-        manufacturer: hit.value.wmiInfo?.manufacturerName || cleanMfr || cleanMake || "Multiple OEMs",
-        applicableVehicle: [cleanYear, cleanMake].filter(Boolean).join(" ") || "vPIC Vehicle Catalog",
-        dateRetrieved: fetchedAt
-      }),
-      regionalNote: NHTSA_US_COVERAGE_NOTE,
-      ...hit.value,
-      cached: true,
-      stale: false,
-      fetchedAt,
-      expiresAt,
+      gateway,
+      knowledgeAnalytics: {
+        totalCaptured: knowledgeQueue.all.length,
+        pendingReviewCount: knowledgeQueue.pendingReview.length,
+        conflictCount: knowledgeQueue.conflicts.length,
+        trustedCount: knowledgeQueue.trusted.length
+      },
+      knowledgeQueue,
+      auditLog: auditLog2,
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
-    };
+    });
+  });
+  app2.post(
+    "/api/autoelectric/admin/ai/allowlist",
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      const { modelId, enabled, freeTierEligibilityVerified, verificationNotes } = req.body || {};
+      const result = setFreeTierModelAllowlistState({
+        modelId: typeof modelId === "string" ? modelId : "",
+        enabled: Boolean(enabled),
+        freeTierEligibilityVerified: Boolean(freeTierEligibilityVerified),
+        verificationNotes: typeof verificationNotes === "string" ? verificationNotes : void 0,
+        actor: resolveAdminActor(req)
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({
+          error: result.error,
+          code: result.statusCode === 403 ? "ALLOWLIST_FORBIDDEN" : "INVALID_REQUEST"
+        });
+      }
+      return res.json({
+        status: "SUCCESS",
+        entry: result.entry,
+        gateway: getGatewayUsageSnapshot()
+      });
+    }
+  );
+  app2.post(
+    "/api/autoelectric/admin/ai/shutoff",
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      const { active, reason } = req.body || {};
+      setEmergencyCloudShutoff({
+        active: Boolean(active),
+        reason: typeof reason === "string" ? reason : void 0,
+        actor: resolveAdminActor(req)
+      });
+      return res.json({
+        status: "SUCCESS",
+        gateway: getGatewayUsageSnapshot()
+      });
+    }
+  );
+  app2.post(
+    "/api/autoelectric/admin/ai/quota",
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      const { dailyQuotaLimit: dailyQuotaLimit2, rpmLimit } = req.body || {};
+      setGatewayQuotaLimits({
+        dailyQuotaLimit: dailyQuotaLimit2 !== void 0 ? Number(dailyQuotaLimit2) : void 0,
+        rpmLimit: rpmLimit !== void 0 ? Number(rpmLimit) : void 0,
+        actor: resolveAdminActor(req)
+      });
+      return res.json({
+        status: "SUCCESS",
+        gateway: getGatewayUsageSnapshot()
+      });
+    }
+  );
+  app2.post(
+    "/api/autoelectric/admin/ai/credential-rotation",
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      const { note, intervalDays } = req.body || {};
+      const rotation = recordCredentialRotationAudit({
+        actor: resolveAdminActor(req),
+        note: typeof note === "string" ? note : "",
+        intervalDays: intervalDays !== void 0 ? Number(intervalDays) : void 0
+      });
+      return res.json({
+        status: "SUCCESS",
+        credentialRotation: rotation
+      });
+    }
+  );
+  app2.post(
+    "/api/autoelectric/admin/ai/knowledge/approve",
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      const { id, targetStatus, reviewNote } = req.body || {};
+      if (!id || typeof id !== "string") {
+        return res.status(400).json({ error: "Missing record id.", code: "INVALID_REQUEST" });
+      }
+      const status = targetStatus === "VERIFIED" ? "VERIFIED" : "TECHNICIAN_CONFIRMED";
+      const outcome = approveAdaptiveKnowledgeItem({
+        id,
+        targetStatus: status,
+        approverActor: resolveAdminActor(req),
+        approverRole: "ADMIN",
+        reviewNote: typeof reviewNote === "string" ? reviewNote : void 0
+      });
+      if (!outcome.ok) {
+        return res.status(404).json({ error: outcome.error, code: "RECORD_NOT_FOUND" });
+      }
+      recordAdminKnowledgeAuditEvent({
+        actor: resolveAdminActor(req),
+        action: "KNOWLEDGE_APPROVED",
+        targetId: id,
+        detail: `Approved adaptive knowledge record as ${status}.`
+      });
+      return res.json({
+        status: "SUCCESS",
+        item: outcome.item
+      });
+    }
+  );
+  app2.post(
+    "/api/autoelectric/admin/ai/knowledge/reject",
+    requirePinOrFirebaseAdmin,
+    smallJsonParser,
+    (req, res) => {
+      const { id, targetStatus, reason } = req.body || {};
+      if (!id || typeof id !== "string") {
+        return res.status(400).json({ error: "Missing record id.", code: "INVALID_REQUEST" });
+      }
+      const status = targetStatus === "SUPERSEDED" ? "SUPERSEDED" : "REJECTED";
+      const outcome = rejectOrSupersedeAdaptiveItem({
+        id,
+        targetStatus: status,
+        actor: resolveAdminActor(req),
+        reason: typeof reason === "string" ? reason : "Rejected by administrator."
+      });
+      if (!outcome.ok) {
+        return res.status(404).json({ error: outcome.error, code: "RECORD_NOT_FOUND" });
+      }
+      recordAdminKnowledgeAuditEvent({
+        actor: resolveAdminActor(req),
+        action: "KNOWLEDGE_REJECTED",
+        targetId: id,
+        detail: `Marked adaptive knowledge record as ${status}.`
+      });
+      return res.json({
+        status: "SUCCESS",
+        item: outcome.item
+      });
+    }
+  );
+  app2.get("/api/autoelectric/admin/ai/audit-log", requirePinOrFirebaseAdmin, (_req, res) => {
+    return res.json({
+      status: "SUCCESS",
+      auditLog: getGatewayAuditLog(),
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  app2.get(
+    "/api/autoelectric/ai/quota-status",
+    requireAuthOrTrialSession2,
+    (_req, res) => {
+      return res.json({
+        status: "SUCCESS",
+        pool: getFreeTierPoolSnapshot(),
+        voiceSdkCascade: resolveVoicePriorityModelCascade(),
+        quotaManager: getQuotaManagerSnapshot(),
+        checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
+  );
+}
+
+// src/lib/firebase-admin.ts
+var cachedAdminAuth = null;
+async function getAdminAuth() {
+  if (cachedAdminAuth) return cachedAdminAuth;
+  const [{ getApp, getApps, initializeApp }, { getAuth }] = await Promise.all([
+    import("firebase-admin/app"),
+    import("firebase-admin/auth")
+  ]);
+  const resolvedProjectId = resolveFirebaseProjectId() || process.env.GOOGLE_CLOUD_PROJECT || void 0;
+  const adminApp = getApps().length ? getApp() : initializeApp(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
+  cachedAdminAuth = getAuth(adminApp);
+  return cachedAdminAuth;
+}
+
+// src/middleware/auth.ts
+var requireAuth = async (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Unauthorized: Missing token" });
+  }
+  const token = authHeader.split("Bearer ")[1]?.trim();
+  if (!token) {
+    return res.status(401).json({ error: "Unauthorized: Missing token" });
   }
   try {
-    let wmiInfo;
-    let makes = [];
-    let models = [];
-    let manufacturerDetails = [];
-    if (cleanWmi) {
-      const wmiNorm = normalizeWmi(cleanWmi);
-      if (wmiNorm.ok) {
-        const rawWmi = await fetchJsonWithRetry(
-          `https://vpic.nhtsa.dot.gov/api/vehicles/DecodeWMI/${encodeURIComponent(wmiNorm.wmi)}?format=json`
-        );
-        wmiInfo = parseNhtsaWmiPayload(wmiNorm.wmi, rawWmi) || void 0;
+    try {
+      const adminAuth = await getAdminAuth();
+      const decodedToken = await adminAuth.verifyIdToken(token);
+      if (decodedToken.email && decodedToken.email_verified !== true) {
+        return res.status(403).json({ error: "Forbidden: Verified email address required" });
       }
-    }
-    if (cleanMfr) {
-      const [mfrMakesRaw, mfrDetailsRaw] = await Promise.allSettled([
-        fetchJsonWithRetry(
-          `https://vpic.nhtsa.dot.gov/api/vehicles/GetMakeForManufacturer/${encodeURIComponent(cleanMfr)}?format=json`
-        ),
-        fetchJsonWithRetry(
-          `https://vpic.nhtsa.dot.gov/api/vehicles/GetManufacturerDetails/${encodeURIComponent(cleanMfr)}?format=json`
-        )
-      ]);
-      if (mfrMakesRaw.status === "fulfilled") {
-        makes = parseNhtsaMakesPayload(mfrMakesRaw.value);
+      req.user = decodedToken;
+      return next();
+    } catch (adminErr) {
+      const code = adminErr && typeof adminErr === "object" && "code" in adminErr ? String(adminErr.code) : "";
+      const isTerminalTokenRejection = code === "auth/id-token-expired" || code === "auth/id-token-revoked" || code === "auth/argument-error" || code === "auth/user-disabled";
+      if (isTerminalTokenRejection) {
+        throw adminErr;
       }
-      if (mfrDetailsRaw.status === "fulfilled") {
-        manufacturerDetails = parseNhtsaManufacturerDetailsPayload(mfrDetailsRaw.value);
+      const verified = await verifyFirebaseIdToken(token);
+      if (verified.email && verified.emailVerified !== true) {
+        return res.status(403).json({ error: "Forbidden: Verified email address required" });
       }
-    } else if (!cleanMake && !cleanWmi) {
-      const allMakesRaw = await fetchJsonWithRetry(
-        "https://vpic.nhtsa.dot.gov/api/vehicles/GetMakesForVehicleType/car?format=json"
-      );
-      makes = parseNhtsaMakesPayload(allMakesRaw);
-    }
-    if (cleanMake && cleanYear) {
-      const modelsRaw = await fetchJsonWithRetry(
-        `https://vpic.nhtsa.dot.gov/api/vehicles/GetModelsForMakeYear/make/${encodeURIComponent(cleanMake)}/modelyear/${encodeURIComponent(cleanYear)}?format=json`
-      );
-      models = parseNhtsaModelsPayload(modelsRaw);
-      if (!makes.includes(cleanMake)) {
-        makes = [cleanMake, ...makes];
-      }
-    } else if (cleanMake) {
-      const modelsRaw = await fetchJsonWithRetry(
-        `https://vpic.nhtsa.dot.gov/api/vehicles/GetModelsForMake/${encodeURIComponent(cleanMake)}?format=json`
-      );
-      models = parseNhtsaModelsPayload(modelsRaw);
-      if (!makes.includes(cleanMake)) {
-        makes = [cleanMake, ...makes];
-      }
-    }
-    const value = { wmiInfo, makes, models, manufacturerDetails };
-    pruneCache(directoryCache, now);
-    const expiresAtMs = now + ttlMs;
-    directoryCache.set(cacheKey, { value, fetchedAtMs: now, expiresAtMs });
-    const fetchedAt = new Date(now).toISOString();
-    const expiresAt = new Date(expiresAtMs).toISOString();
-    return {
-      status: "SUCCESS",
-      source: "NHTSA_OFFICIAL_VPIC_API",
-      verificationStatus: "OFFICIAL_GOVERNMENT",
-      provenance: buildNhtsaProvenance({
-        sourceName: "NHTSA vPIC Vehicle Directory / WMI API",
-        sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
-        manufacturer: wmiInfo?.manufacturerName || cleanMfr || cleanMake || "Multiple OEMs",
-        applicableVehicle: [cleanYear, cleanMake].filter(Boolean).join(" ") || "vPIC Vehicle Catalog",
-        dateRetrieved: fetchedAt
-      }),
-      regionalNote: NHTSA_US_COVERAGE_NOTE,
-      ...value,
-      cached: false,
-      stale: false,
-      fetchedAt,
-      expiresAt,
-      timestamp: fetchedAt
-    };
-  } catch (err) {
-    if (hit && err instanceof NhtsaUpstreamError && err.transient) {
-      const fetchedAt = new Date(hit.fetchedAtMs).toISOString();
-      const expiresAt = new Date(hit.expiresAtMs).toISOString();
-      return {
-        status: "SUCCESS",
-        source: "NHTSA_OFFICIAL_VPIC_API",
-        verificationStatus: "OFFICIAL_GOVERNMENT",
-        provenance: buildNhtsaProvenance({
-          sourceName: "NHTSA vPIC Vehicle Directory / WMI API",
-          sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
-          manufacturer: hit.value.wmiInfo?.manufacturerName || cleanMfr || cleanMake || "Multiple OEMs",
-          applicableVehicle: [cleanYear, cleanMake].filter(Boolean).join(" ") || "vPIC Vehicle Catalog",
-          dateRetrieved: fetchedAt
-        }),
-        regionalNote: NHTSA_US_COVERAGE_NOTE,
-        ...hit.value,
-        cached: true,
-        stale: true,
-        staleWarning: NHTSA_STALE_CACHE_WARNING,
-        fetchedAt,
-        expiresAt,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
+      req.user = {
+        uid: verified.uid,
+        email: verified.email ?? void 0,
+        email_verified: verified.emailVerified
       };
+      return next();
     }
-    throw err;
+  } catch (error) {
+    console.error("Error verifying Firebase ID token:", error);
+    return res.status(401).json({ error: "Unauthorized: Invalid token" });
   }
+};
+
+// src/db/users.ts
+import { desc, eq } from "drizzle-orm";
+
+// src/db/index.ts
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+
+// src/db/schema.ts
+var schema_exports = {};
+__export(schema_exports, {
+  diagnosticSessions: () => diagnosticSessions,
+  diagnosticSessionsRelations: () => diagnosticSessionsRelations,
+  users: () => users,
+  usersRelations: () => usersRelations
+});
+import { relations } from "drizzle-orm";
+import { integer, pgTable, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+var users = pgTable("users", {
+  id: serial("id").primaryKey(),
+  uid: text("uid").notNull().unique(),
+  email: text("email").notNull(),
+  displayName: text("display_name"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull()
+});
+var diagnosticSessions = pgTable(
+  "diagnostic_sessions",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+    sessionKey: text("session_key").notNull(),
+    vehicleMake: text("vehicle_make").notNull(),
+    vehicleModel: text("vehicle_model").notNull(),
+    vehicleYear: integer("vehicle_year"),
+    chassisCode: text("chassis_code"),
+    notes: text("notes"),
+    activeDtcs: text("active_dtcs"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull()
+  },
+  (table) => [
+    uniqueIndex("diagnostic_sessions_user_session_idx").on(table.userId, table.sessionKey)
+  ]
+);
+var usersRelations = relations(users, ({ many }) => ({
+  diagnosticSessions: many(diagnosticSessions)
+}));
+var diagnosticSessionsRelations = relations(diagnosticSessions, ({ one }) => ({
+  author: one(users, {
+    fields: [diagnosticSessions.userId],
+    references: [users.id]
+  })
+}));
+
+// src/db/index.ts
+function resolveSslConfig() {
+  const mode = (process.env.SQL_SSL || process.env.PGSSLMODE || "").trim().toLowerCase();
+  if (!mode || mode === "disable" || mode === "false" || mode === "0") {
+    return void 0;
+  }
+  if (mode === "no-verify") {
+    return { rejectUnauthorized: false };
+  }
+  return { rejectUnauthorized: true };
+}
+var createPool = () => {
+  if (!global._postgresPool) {
+    const ssl = resolveSslConfig();
+    const parsedPort = Number(process.env.SQL_PORT || 5432);
+    const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 5432;
+    global._postgresPool = new Pool({
+      host: process.env.SQL_HOST,
+      port,
+      user: process.env.SQL_USER,
+      password: process.env.SQL_PASSWORD,
+      database: process.env.SQL_DB_NAME,
+      ...ssl ? { ssl } : {},
+      max: 10,
+      connectionTimeoutMillis: 15e3
+    });
+    global._postgresPool.on("error", (err) => {
+      console.error("Unexpected error on idle SQL pool client:", err);
+    });
+  }
+  return global._postgresPool;
+};
+function getDb() {
+  if (!global._drizzleDb) {
+    global._drizzleDb = drizzle(createPool(), { schema: schema_exports });
+  }
+  return global._drizzleDb;
+}
+var db = new Proxy({}, {
+  get(_target, prop, receiver) {
+    const instance = getDb();
+    const value = Reflect.get(instance, prop, receiver);
+    return typeof value === "function" ? value.bind(instance) : value;
+  }
+});
+
+// src/db/users.ts
+async function getOrCreateUser(uid, email, displayName) {
+  try {
+    const cleanEmail = (email || "").trim();
+    const cleanName = typeof displayName === "string" && displayName.trim() ? displayName.trim() : null;
+    const now = /* @__PURE__ */ new Date();
+    const result = await db.insert(users).values({
+      uid,
+      email: cleanEmail,
+      displayName: cleanName,
+      updatedAt: now
+    }).onConflictDoUpdate({
+      target: users.uid,
+      set: {
+        email: cleanEmail,
+        ...cleanName ? { displayName: cleanName } : {},
+        updatedAt: now
+      }
+    }).returning();
+    return result[0];
+  } catch (error) {
+    console.error("Database user upsert failed:", error);
+    throw new Error("Database query failed. Please try again later.", { cause: error });
+  }
+}
+async function listDiagnosticSessionsByUid(uid) {
+  try {
+    const rows = await db.select({
+      id: diagnosticSessions.id,
+      sessionKey: diagnosticSessions.sessionKey,
+      vehicleMake: diagnosticSessions.vehicleMake,
+      vehicleModel: diagnosticSessions.vehicleModel,
+      vehicleYear: diagnosticSessions.vehicleYear,
+      chassisCode: diagnosticSessions.chassisCode,
+      notes: diagnosticSessions.notes,
+      activeDtcs: diagnosticSessions.activeDtcs,
+      createdAt: diagnosticSessions.createdAt,
+      updatedAt: diagnosticSessions.updatedAt
+    }).from(diagnosticSessions).innerJoin(users, eq(diagnosticSessions.userId, users.id)).where(eq(users.uid, uid)).orderBy(desc(diagnosticSessions.updatedAt)).limit(100);
+    return rows;
+  } catch (error) {
+    console.error("Database diagnostic session list failed:", error);
+    throw new Error("Database query failed. Please try again later.", { cause: error });
+  }
+}
+async function upsertDiagnosticSessionForUid(uid, email, input) {
+  const userRecord = await getOrCreateUser(uid, email);
+  try {
+    const now = /* @__PURE__ */ new Date();
+    const result = await db.insert(diagnosticSessions).values({
+      userId: userRecord.id,
+      sessionKey: input.sessionKey.trim().slice(0, 128),
+      vehicleMake: input.vehicleMake.trim().slice(0, 64),
+      vehicleModel: input.vehicleModel.trim().slice(0, 80),
+      vehicleYear: typeof input.vehicleYear === "number" ? input.vehicleYear : null,
+      chassisCode: input.chassisCode ? input.chassisCode.trim().slice(0, 48) : null,
+      notes: input.notes ? input.notes.trim().slice(0, 2e3) : null,
+      activeDtcs: input.activeDtcs ? input.activeDtcs.trim().slice(0, 500) : null,
+      updatedAt: now
+    }).onConflictDoUpdate({
+      target: [diagnosticSessions.userId, diagnosticSessions.sessionKey],
+      set: {
+        vehicleMake: input.vehicleMake.trim().slice(0, 64),
+        vehicleModel: input.vehicleModel.trim().slice(0, 80),
+        vehicleYear: typeof input.vehicleYear === "number" ? input.vehicleYear : null,
+        chassisCode: input.chassisCode ? input.chassisCode.trim().slice(0, 48) : null,
+        notes: input.notes ? input.notes.trim().slice(0, 2e3) : null,
+        activeDtcs: input.activeDtcs ? input.activeDtcs.trim().slice(0, 500) : null,
+        updatedAt: now
+      }
+    }).returning();
+    return result[0];
+  } catch (error) {
+    console.error("Database diagnostic session upsert failed:", error);
+    throw new Error("Database query failed. Please try again later.", { cause: error });
+  }
+}
+
+// src/server/routes/cloudSqlRoutes.ts
+function registerCloudSqlRoutes(app2, deps) {
+  const { sqlRateGuard, smallJsonParser } = deps;
+  app2.get("/api/sql/me", requireAuth, sqlRateGuard, async (req, res) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ error: "Unauthorized: Missing user identity" });
+      }
+      const user = await getOrCreateUser(
+        uid,
+        req.user?.email || "",
+        typeof req.user?.name === "string" ? req.user.name : null
+      );
+      return res.json({ status: "SUCCESS", user });
+    } catch (error) {
+      console.error("[CloudSQL] Failed to sync user profile:", error);
+      return res.status(500).json({
+        error: "Failed to sync user profile.",
+        code: "SQL_USER_SYNC_FAILED"
+      });
+    }
+  });
+  app2.get("/api/sql/diagnostic-sessions", requireAuth, sqlRateGuard, async (req, res) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ error: "Unauthorized: Missing user identity" });
+      }
+      const sessions = await listDiagnosticSessionsByUid(uid);
+      return res.json({ status: "SUCCESS", sessions });
+    } catch (error) {
+      console.error("[CloudSQL] Failed to list diagnostic sessions:", error);
+      return res.status(500).json({
+        error: "Failed to load diagnostic sessions.",
+        code: "SQL_SESSIONS_LOAD_FAILED"
+      });
+    }
+  });
+  app2.post(
+    "/api/sql/diagnostic-sessions",
+    requireAuth,
+    sqlRateGuard,
+    smallJsonParser,
+    async (req, res) => {
+      try {
+        const uid = req.user?.uid;
+        if (!uid) {
+          return res.status(401).json({ error: "Unauthorized: Missing user identity" });
+        }
+        const sessionKey = typeof req.body?.sessionKey === "string" ? req.body.sessionKey.trim() : "";
+        const vehicleMake = typeof req.body?.vehicleMake === "string" ? req.body.vehicleMake.trim() : "";
+        const vehicleModel = typeof req.body?.vehicleModel === "string" ? req.body.vehicleModel.trim() : "";
+        if (!sessionKey || !vehicleMake || !vehicleModel) {
+          return res.status(400).json({
+            error: "sessionKey, vehicleMake, and vehicleModel are required.",
+            code: "INVALID_SESSION_PAYLOAD"
+          });
+        }
+        const rawYear = req.body?.vehicleYear;
+        const parsedYear = typeof rawYear === "number" && Number.isInteger(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? rawYear : null;
+        const record = await upsertDiagnosticSessionForUid(uid, req.user?.email || "", {
+          sessionKey,
+          vehicleMake,
+          vehicleModel,
+          vehicleYear: parsedYear,
+          chassisCode: typeof req.body?.chassisCode === "string" ? req.body.chassisCode : null,
+          notes: typeof req.body?.notes === "string" ? req.body.notes : null,
+          activeDtcs: typeof req.body?.activeDtcs === "string" ? req.body.activeDtcs : null
+        });
+        return res.json({ status: "SUCCESS", session: record });
+      } catch (error) {
+        console.error("[CloudSQL] Failed to save diagnostic session:", error);
+        return res.status(500).json({
+          error: "Failed to save diagnostic session.",
+          code: "SQL_SESSION_SAVE_FAILED"
+        });
+      }
+    }
+  );
 }
 
 // src/server/services/licenseService.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 import fs3 from "node:fs";
 import os2 from "node:os";
 import path4 from "node:path";
 
 // src/server/services/adminMasterPinService.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 var MASTER_ADMIN_ACTOR_UID = "master-pin-admin:env";
 var MIN_ENV_ADMIN_PIN_LENGTH_STRICT2 = 10;
 var MIN_ENV_ADMIN_PIN_LENGTH_DEV = 4;
@@ -22084,7 +23271,7 @@ var IP_FAILURE_WINDOW_MS = 5 * 60 * 1e3;
 var IP_FAILURE_MAX_ATTEMPTS = 8;
 var GLOBAL_FAILURE_WINDOW_MS = 15 * 60 * 1e3;
 var GLOBAL_FAILURE_MAX_ATTEMPTS = 40;
-var PROCESS_FINGERPRINT_KEY = crypto3.randomBytes(32);
+var PROCESS_FINGERPRINT_KEY = crypto4.randomBytes(32);
 var PROOF_BRAND = /* @__PURE__ */ Symbol("vecl:master-admin-env-proof");
 var validMasterAdminProofs = /* @__PURE__ */ new WeakSet();
 var ipFailureBuckets = /* @__PURE__ */ new Map();
@@ -22092,7 +23279,7 @@ var globalFailureTimestamps = [];
 var cachedEnvRecord = null;
 var warnedWeakEnvAdminPin2 = false;
 function computeEnvFingerprint(envPin) {
-  return crypto3.createHmac("sha256", PROCESS_FINGERPRINT_KEY).update(envPin, "utf8").digest("hex");
+  return crypto4.createHmac("sha256", PROCESS_FINGERPRINT_KEY).update(envPin, "utf8").digest("hex");
 }
 var INVISIBLE_PIN_CHARS_REGEX2 = /[\u200B-\u200D\uFEFF]/g;
 function classifyPinFormat(value) {
@@ -22108,7 +23295,7 @@ function normalizeNumericPin(value) {
   return value.replace(/[\s-]+/g, "");
 }
 function deriveMasterPinScrypt(domain, pinValue, saltHex) {
-  return crypto3.scryptSync(`vecl:master-admin:v1:${domain}:${pinValue}`, saltHex, 32);
+  return crypto4.scryptSync(`vecl:master-admin:v1:${domain}:${pinValue}`, saltHex, 32);
 }
 function emitMasterPinAuthTrace(trace) {
   console.info("[MasterAdminPinAuthTrace]", JSON.stringify(trace));
@@ -22194,7 +23381,7 @@ function getOrBuildHashedEnvRecord(nowMs) {
       }
     };
   }
-  const salt = crypto3.randomBytes(16).toString("hex");
+  const salt = crypto4.randomBytes(16).toString("hex");
   const rawScryptHash = deriveMasterPinScrypt("raw", envPin, salt);
   let normalizedNumericScryptHash = null;
   if (isNumericFormattedPin(envPin)) {
@@ -22290,7 +23477,7 @@ function isValidMasterAdminProof(value) {
 }
 function verifyMasterAdminPinAgainstEnvHash(rawPin, options) {
   const startedMs = Date.now();
-  const traceId = `mpin_${crypto3.randomBytes(4).toString("hex")}`;
+  const traceId = `mpin_${crypto4.randomBytes(4).toString("hex")}`;
   const nowMs = options?.nowMs ?? startedMs;
   const ipKey = (options?.ipKey || "unknown").trim() || "unknown";
   const source = options?.source || "direct";
@@ -22385,7 +23572,7 @@ function verifyMasterAdminPinAgainstEnvHash(rawPin, options) {
   }
   const { record } = envCheck;
   const candidateRawHash = deriveMasterPinScrypt("raw", trimmed, record.salt);
-  const rawHashMatched = candidateRawHash.length === record.rawScryptHash.length && crypto3.timingSafeEqual(candidateRawHash, record.rawScryptHash);
+  const rawHashMatched = candidateRawHash.length === record.rawScryptHash.length && crypto4.timingSafeEqual(candidateRawHash, record.rawScryptHash);
   let normalizedHashCompareRan = false;
   let normalizedHashMatched = false;
   if (!rawHashMatched && record.normalizedNumericScryptHash && isNumericFormattedPin(trimmed)) {
@@ -22393,7 +23580,7 @@ function verifyMasterAdminPinAgainstEnvHash(rawPin, options) {
     if (normalized.length >= MIN_ENV_ADMIN_PIN_LENGTH_DEV) {
       normalizedHashCompareRan = true;
       const candidateNumHash = deriveMasterPinScrypt("num", normalized, record.salt);
-      normalizedHashMatched = candidateNumHash.length === record.normalizedNumericScryptHash.length && crypto3.timingSafeEqual(candidateNumHash, record.normalizedNumericScryptHash);
+      normalizedHashMatched = candidateNumHash.length === record.normalizedNumericScryptHash.length && crypto4.timingSafeEqual(candidateNumHash, record.normalizedNumericScryptHash);
     }
   }
   const matched = rawHashMatched || normalizedHashMatched;
@@ -22588,15 +23775,15 @@ function getHmacSecret2() {
       }
     }
     fs3.mkdirSync(path4.dirname(keyPath), { recursive: true });
-    const generated = crypto4.randomBytes(32).toString("hex");
-    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto4.randomBytes(6).toString("hex")}.tmp`;
+    const generated = crypto5.randomBytes(32).toString("hex");
+    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
     fs3.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
     fs3.renameSync(tmpKeyPath, keyPath);
     cachedGeneratedHmacSecret = generated;
     return generated;
   } catch {
     if (!cachedGeneratedHmacSecret) {
-      cachedGeneratedHmacSecret = crypto4.randomBytes(32).toString("hex");
+      cachedGeneratedHmacSecret = crypto5.randomBytes(32).toString("hex");
     }
     return cachedGeneratedHmacSecret;
   }
@@ -22612,7 +23799,7 @@ function persistLicenseStoreToDisk() {
       activeLicenseIdByUid: Object.fromEntries(activeLicenseIdByUid.entries()),
       verifiedAdminUids: Array.from(verifiedAdminUids.values())
     };
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto4.randomBytes(6).toString("hex")}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
     fs3.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -22705,7 +23892,7 @@ function isValidLicenseCodeFormat(code) {
 }
 function hashLicenseCode(rawCode) {
   const normalized = normalizeLicenseCode(rawCode);
-  return crypto4.createHash("sha256").update(`vecl:license:v1:${normalized}`).digest("hex");
+  return crypto5.createHash("sha256").update(`vecl:license:v1:${normalized}`).digest("hex");
 }
 function maskLicenseCode(rawCode) {
   const normalized = normalizeLicenseCode(rawCode);
@@ -22717,7 +23904,7 @@ function generatePlainLicenseCode() {
   const segments = ["VECL"];
   for (let s = 0; s < 3; s++) {
     let seg = "";
-    const bytes = crypto4.randomBytes(4);
+    const bytes = crypto5.randomBytes(4);
     for (let i = 0; i < 4; i++) {
       seg += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
     }
@@ -22766,7 +23953,7 @@ function createLicenseCodeRecord(params) {
     plainCode = generatePlainLicenseCode();
     codeHash = hashLicenseCode(plainCode);
   }
-  const licenseId = `lic_${crypto4.randomBytes(8).toString("hex")}`;
+  const licenseId = `lic_${crypto5.randomBytes(8).toString("hex")}`;
   const record = {
     licenseId,
     codeHash,
@@ -22795,7 +23982,7 @@ function createLicenseCodeRecord(params) {
 }
 function signOfflineLeaseToken(payload) {
   const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto4.createHmac("sha256", getHmacSecret2()).update(payloadB64).digest("base64url");
+  const sig = crypto5.createHmac("sha256", getHmacSecret2()).update(payloadB64).digest("base64url");
   return `${payloadB64}.${sig}`;
 }
 function checkRedeemRateLimit(key, nowMs = Date.now()) {
@@ -23083,7 +24270,7 @@ function requireActiveLicense(req, res, next) {
 }
 
 // src/server/services/offlineLicenseCrypto.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 import fs4 from "node:fs";
 import os3 from "node:os";
 import path5 from "node:path";
@@ -23139,7 +24326,7 @@ function persistLedgerToDisk() {
       updatedAtMs: Date.now(),
       issuedLedger: issuedLedger.slice(0, 200)
     };
-    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
+    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
     fs4.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -23155,8 +24342,8 @@ function parseP256PrivateKeyFromEnv(envJwkRaw) {
     if (!parsedPrivate || typeof parsedPrivate !== "object" || Array.isArray(parsedPrivate)) {
       throw new Error("NOT_AN_OBJECT");
     }
-    const privateKey = crypto5.createPrivateKey({ key: parsedPrivate, format: "jwk" });
-    const publicKey = crypto5.createPublicKey(privateKey);
+    const privateKey = crypto6.createPrivateKey({ key: parsedPrivate, format: "jwk" });
+    const publicKey = crypto6.createPublicKey(privateKey);
     const publicKeyJwk = publicKey.export({ format: "jwk" });
     if (privateKey.asymmetricKeyType !== "ec" || publicKeyJwk.crv !== "P-256") {
       throw new Error("UNSUPPORTED_CURVE");
@@ -23188,22 +24375,22 @@ function getOrInitializeServerSigningKeys() {
   try {
     if (fs4.existsSync(keyFilePath)) {
       const storedJwk = JSON.parse(fs4.readFileSync(keyFilePath, "utf8"));
-      const privateKey2 = crypto5.createPrivateKey({ key: storedJwk, format: "jwk" });
-      const publicKey2 = crypto5.createPublicKey(privateKey2);
+      const privateKey2 = crypto6.createPrivateKey({ key: storedJwk, format: "jwk" });
+      const publicKey2 = crypto6.createPublicKey(privateKey2);
       const publicKeyJwk2 = publicKey2.export({ format: "jwk" });
       cachedServerKeys = { privateKey: privateKey2, publicKeyJwk: publicKeyJwk2 };
       return cachedServerKeys;
     }
   } catch {
   }
-  const { privateKey, publicKey } = crypto5.generateKeyPairSync("ec", {
+  const { privateKey, publicKey } = crypto6.generateKeyPairSync("ec", {
     namedCurve: "prime256v1"
   });
   const publicKeyJwk = publicKey.export({ format: "jwk" });
   try {
     const privateKeyJwk = privateKey.export({ format: "jwk" });
     fs4.mkdirSync(path5.dirname(keyFilePath), { recursive: true });
-    const tmpKeyPath = `${keyFilePath}.${process.pid}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
+    const tmpKeyPath = `${keyFilePath}.${process.pid}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
     fs4.writeFileSync(tmpKeyPath, JSON.stringify(privateKeyJwk), {
       encoding: "utf8",
       mode: 384
@@ -23220,7 +24407,7 @@ function base64UrlEncode(buf) {
 }
 function generateReadableSegment(length = 4) {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto5.randomBytes(length);
+  const bytes = crypto6.randomBytes(length);
   let out = "";
   for (let i = 0; i < length; i++) {
     out += alphabet[bytes[i] % alphabet.length];
@@ -23255,7 +24442,7 @@ function generateSignedOfflineLicense(params) {
     technicianNote: cleanNote
   };
   const payloadB64 = base64UrlEncode(JSON.stringify(payload));
-  const sigBuf = crypto5.sign("sha256", Buffer.from(payloadB64, "utf8"), {
+  const sigBuf = crypto6.sign("sha256", Buffer.from(payloadB64, "utf8"), {
     key: privateKey,
     dsaEncoding: "ieee-p1363"
   });
@@ -23279,7 +24466,7 @@ function labReportSigningInput(sha256Hash, signedAtMs) {
   return `${LAB_REPORT_SIGNATURE_DOMAIN}|${sha256Hash.toLowerCase()}|${signedAtMs}`;
 }
 function computeKeyId(publicKeyJwk) {
-  return crypto5.createHash("sha256").update(`${publicKeyJwk.crv}|${publicKeyJwk.x}|${publicKeyJwk.y}`).digest("hex").slice(0, 16);
+  return crypto6.createHash("sha256").update(`${publicKeyJwk.crv}|${publicKeyJwk.x}|${publicKeyJwk.y}`).digest("hex").slice(0, 16);
 }
 function signLabReportHash(sha256Hash, nowMs = Date.now()) {
   if (!/^[a-f0-9]{64}$/i.test(sha256Hash)) {
@@ -23287,7 +24474,7 @@ function signLabReportHash(sha256Hash, nowMs = Date.now()) {
   }
   const { privateKey, publicKeyJwk } = getOrInitializeServerSigningKeys();
   const normalized = sha256Hash.toLowerCase();
-  const sigBuf = crypto5.sign("sha256", Buffer.from(labReportSigningInput(normalized, nowMs), "utf8"), {
+  const sigBuf = crypto6.sign("sha256", Buffer.from(labReportSigningInput(normalized, nowMs), "utf8"), {
     key: privateKey,
     dsaEncoding: "ieee-p1363"
   });
@@ -24943,38 +26130,56 @@ function createAutoelectricApiApp() {
       const authHeader = req.headers.authorization;
       if (!authHeader || typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
         return res.status(401).json({
-          error: "Administrator authentication required. Unlock with the Master Admin PIN.",
+          error: "Staff or Master Admin authentication required.",
           code: "AUTH_REQUIRED"
         });
       }
       const token = authHeader.slice("Bearer ".length).trim();
       if (!token) {
         return res.status(401).json({
-          error: "Administrator authentication required. Unlock with the Master Admin PIN.",
+          error: "Staff or Master Admin authentication required.",
           code: "AUTH_REQUIRED"
         });
       }
       if (token.startsWith("vecl_admin_v1.")) {
         const check = verifyAdminSessionToken(token);
-        if (!check.valid) {
+        if (!check.valid || !check.payload) {
           const status = check.code === "LICENSE_HMAC_SECRET_MISSING_OR_WEAK" ? 503 : 401;
           return res.status(status).json({
-            error: check.error || "Admin session token invalid or expired.",
+            error: check.error || "Staff or Admin session token invalid or expired.",
             code: check.code || "INVALID_TOKEN"
           });
         }
+        const role = check.payload.role ?? "SUPER_ADMIN";
+        const displayName = check.payload.displayName || (role === "SUPER_ADMIN" ? "Super Admin" : role);
         req.isPinAdmin = true;
-        req.authUser = { uid: "pin-admin:master", email: null, emailVerified: true };
+        req.staffRole = role;
+        req.staffId = check.payload.staffId ?? null;
+        req.staffDisplayName = displayName;
+        req.authUser = {
+          uid: check.payload.staffId ? `staff:${check.payload.staffId}` : "pin-admin:master",
+          email: check.payload.email ?? null,
+          emailVerified: true
+        };
         next();
         return;
       }
       return res.status(401).json({
-        error: "Master Admin PIN authentication is required for administrator endpoints.",
+        error: "Valid Staff or Master Admin session authentication is required.",
         code: "INVALID_TOKEN"
       });
     } catch (err) {
       return next(err);
     }
+  };
+  const requireSuperAdmin = (req, res, next) => {
+    if (req.staffRole !== "SUPER_ADMIN") {
+      return res.status(403).json({
+        error: "Super Admin authorization is required for this governance action.",
+        code: "SUPER_ADMIN_REQUIRED"
+      });
+    }
+    return next();
   };
   const TRIAL_SESSION_COOKIE_NAME = "vecl_trial_session";
   const readCookieValue = (req, name) => {
@@ -25009,23 +26214,25 @@ function createAutoelectricApiApp() {
   };
   const setTrialSessionCookie = (req, res, token, expiresAtMs) => {
     const maxAgeSec = expiresAtMs ? Math.max(60, Math.min(365 * 24 * 3600, Math.floor((expiresAtMs - Date.now()) / 1e3))) : 3600;
-    const secureAttr = isHttpsRequest(req) ? "; Secure" : "";
+    const https = isHttpsRequest(req);
+    const cookiePolicy = https ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax";
     res.setHeader(
       "Set-Cookie",
-      `${TRIAL_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api/autoelectric/trial; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secureAttr}`
+      `${TRIAL_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/api/autoelectric/trial; HttpOnly; ${cookiePolicy}; Max-Age=${maxAgeSec}`
     );
   };
   const clearTrialSessionCookie = (req, res) => {
-    const secureAttr = isHttpsRequest(req) ? "; Secure" : "";
+    const https = isHttpsRequest(req);
+    const cookiePolicy = https ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax";
     res.setHeader(
       "Set-Cookie",
-      `${TRIAL_SESSION_COOKIE_NAME}=; Path=/api/autoelectric/trial; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`
+      `${TRIAL_SESSION_COOKIE_NAME}=; Path=/api/autoelectric/trial; HttpOnly; ${cookiePolicy}; Max-Age=0`
     );
   };
   const trialStatusIpBuckets = /* @__PURE__ */ new Map();
   app2.get("/api/autoelectric/trial/status", (req, res) => {
     const ipKey = `trial-status:${req.ip || req.socket.remoteAddress || "unknown"}`;
-    const rateCheck = checkBucket(trialStatusIpBuckets, ipKey, 30, Date.now());
+    const rateCheck = checkBucket(trialStatusIpBuckets, ipKey, 90, Date.now());
     if (!rateCheck.allowed) {
       res.setHeader("Retry-After", String(rateCheck.retryAfterSec));
       return res.status(429).json({
@@ -25038,6 +26245,7 @@ function createAutoelectricApiApp() {
     const headerBearer = typeof authHeader === "string" && authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : void 0;
     const cookieToken = readCookieValue(req, TRIAL_SESSION_COOKIE_NAME);
     const candidateToken = headerBearer || cookieToken;
+    const deviceTrialEligibility = getDeviceTrialEligibility(deviceId);
     if (!candidateToken || !candidateToken.startsWith("vecl_trial_v1.")) {
       if (cookieToken) {
         clearTrialSessionCookie(req, res);
@@ -25048,6 +26256,8 @@ function createAutoelectricApiApp() {
         hasAccess: false,
         trial: null,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility,
         serverNowMs: Date.now()
       });
     }
@@ -25056,6 +26266,18 @@ function createAutoelectricApiApp() {
       if (cookieToken) {
         clearTrialSessionCookie(req, res);
       }
+      if (status.accessState === "SESSION_REPLACED") {
+        return res.json({
+          status: "SUCCESS",
+          accessState: "SESSION_REPLACED",
+          hasAccess: false,
+          trial: null,
+          trialToken: null,
+          replacedByDeviceLabel: status.replacedByDeviceLabel ?? null,
+          deviceTrialEligibility: status.deviceTrialEligibility,
+          serverNowMs: status.serverNowMs
+        });
+      }
       const safeAccessState = status.accessState === "TRIAL_REVOKED" || status.accessState === "TRIAL_EXPIRED" ? status.accessState : "UNLICENSED";
       return res.json({
         status: "SUCCESS",
@@ -25063,6 +26285,8 @@ function createAutoelectricApiApp() {
         hasAccess: false,
         trial: safeAccessState === "UNLICENSED" ? null : status.trial,
         trialToken: null,
+        replacedByDeviceLabel: null,
+        deviceTrialEligibility: status.deviceTrialEligibility,
         serverNowMs: status.serverNowMs
       });
     }
@@ -25108,7 +26332,7 @@ function createAutoelectricApiApp() {
     try {
       if (!pin || typeof pin !== "string") {
         return res.status(400).json({
-          error: "Enter a valid 8-digit numeric trial PIN (XXXX-XXXX).",
+          error: "Enter a valid 8-digit numeric access PIN (XXXX-XXXX).",
           code: "INVALID_PIN_FORMAT"
         });
       }
@@ -25121,6 +26345,7 @@ function createAutoelectricApiApp() {
       return res.json({
         status: "SUCCESS",
         newlyActivated: result.newlyActivated,
+        tookOverFromLabel: result.tookOverFromLabel,
         trial: result.record,
         trialToken: result.trialToken,
         serverNowMs: result.serverNowMs
@@ -25130,38 +26355,38 @@ function createAutoelectricApiApp() {
       const map = {
         INVALID_PIN_FORMAT: {
           http: 400,
-          message: "Trial PIN must be exactly 8 numeric digits (XXXX-XXXX)."
+          message: "Access PIN must be exactly 8 numeric digits (XXXX-XXXX)."
         },
         DEVICE_ID_REQUIRED: {
           http: 400,
-          message: "Workstation device identifier is required for single-device trial binding."
+          message: "Workstation device identifier is required for session binding."
         },
         PIN_NOT_FOUND: {
           http: 404,
-          message: "Trial PIN not recognized. Verify the 8-digit PIN with your administrator."
+          message: "Access PIN not recognized. Verify the 8-digit PIN with your Super Admin, Admin, or Professor."
         },
         TRIAL_REVOKED: {
           http: 403,
-          message: "This trial PIN has been revoked by the administrator."
+          message: "This access PIN has been revoked by an administrator."
         },
         UNUSED_TRIAL_EXPIRED: {
           http: 403,
-          message: "This unused trial PIN has passed its pickup expiration window."
+          message: "This unused access PIN has passed its pickup expiration window."
         },
         TRIAL_EXPIRED: {
           http: 403,
-          message: "Your trial PIN has expired. AI tools and local exports are locked. Enter a new 8-digit Trial PIN."
+          message: "Your access PIN has expired. AI tools and local exports are locked. Enter a new 8-digit PIN."
         },
         DEVICE_LIMIT_REACHED: {
           http: 403,
-          message: "Single-device limit reached. This 8-digit trial PIN is already bound to another workstation."
+          message: "Single-device trial limit reached. Self-service 4-hour trials are locked to their original device. Ask a Super Admin, Admin, or Professor for a switchable account pass."
         },
         REDEMPTION_IN_PROGRESS: {
           http: 409,
-          message: "Trial activation is already in progress. Please wait a moment."
+          message: "Access activation is already in progress. Please wait a moment."
         }
       };
-      const mapped = map[code] || { http: 400, message: "Unable to activate trial PIN." };
+      const mapped = map[code] || { http: 400, message: "Unable to activate access PIN." };
       return res.status(mapped.http).json({ error: mapped.message, code });
     }
   });
@@ -25169,7 +26394,7 @@ function createAutoelectricApiApp() {
     const { technicianName, bayLabel, deviceId, durationHours } = req.body || {};
     if (durationHours !== void 0 && durationHours !== null && durationHours !== 4) {
       return res.status(403).json({
-        error: "Self-service trial registration is strictly limited to 4 hours. Extended durations require Master Admin issuance.",
+        error: "Self-service free trial registration is strictly limited to 4 hours. Longer durations require a Super Admin, Admin, or Professor.",
         code: "DURATION_NOT_PERMITTED"
       });
     }
@@ -25209,25 +26434,46 @@ function createAutoelectricApiApp() {
         trialToken: result.trialToken,
         plainPin: result.plainPin,
         formattedPin: result.formattedPin,
+        deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId),
         serverNowMs: result.serverNowMs
       });
     } catch (err) {
-      const code = err instanceof Error ? err.message : "TRIAL_REGISTRATION_FAILED";
+      const rawCode = err instanceof Error ? err.message : "TRIAL_REGISTRATION_FAILED";
+      if (rawCode === "DEVICE_TRIAL_ALREADY_USED") {
+        return res.status(403).json({
+          error: "This device has already used its one-time 4-hour free trial. Enter an 8-digit access PIN issued by a Super Admin, Admin, or Professor to continue.",
+          code: "DEVICE_TRIAL_ALREADY_USED",
+          deviceTrialEligibility: getDeviceTrialEligibility(resolvedDeviceId)
+        });
+      }
       const map = {
         DEVICE_ID_REQUIRED: {
           http: 400,
-          message: "Workstation device identifier is required for single-device trial binding."
+          message: "Workstation device identifier is required for single-device trial binding.",
+          code: "DEVICE_ID_REQUIRED"
         },
         REDEMPTION_IN_PROGRESS: {
           http: 409,
-          message: "Trial registration is currently in progress. Please wait a moment."
+          message: "Trial registration is currently in progress. Please wait a moment.",
+          code: "REDEMPTION_IN_PROGRESS"
         }
       };
-      const mapped = map[code] || {
-        http: 400,
-        message: err instanceof Error ? err.message : "Unable to complete trial registration."
-      };
-      return res.status(mapped.http).json({ error: mapped.message, code });
+      if (rawCode.startsWith("LICENSE_HMAC_SECRET_MISSING_OR_WEAK")) {
+        console.error("[TrialRegister] Trial signing secret misconfigured in strict mode.");
+        return res.status(503).json({
+          error: "Trial registration is temporarily unavailable due to server configuration.",
+          code: "SERVICE_UNAVAILABLE"
+        });
+      }
+      const mapped = map[rawCode];
+      if (!mapped) {
+        console.error("[TrialRegister] Unexpected registration error:", rawCode);
+        return res.status(400).json({
+          error: "Unable to complete trial registration.",
+          code: "TRIAL_REGISTRATION_FAILED"
+        });
+      }
+      return res.status(mapped.http).json({ error: mapped.message, code: mapped.code });
     }
   });
   app2.get("/api/autoelectric/trial/admin/config", (_req, res) => {
@@ -25296,7 +26542,7 @@ function createAutoelectricApiApp() {
     if (!rate.allowed) {
       res.setHeader("Retry-After", String(rate.retryAfterSec || 60));
       return res.status(429).json({
-        error: `Too many Master Admin PIN attempts. Retry in ${rate.retryAfterSec}s.`,
+        error: `Too many Staff or Master Admin PIN attempts. Retry in ${rate.retryAfterSec}s.`,
         code: "ADMIN_RATE_LIMITED"
       });
     }
@@ -25304,15 +26550,19 @@ function createAutoelectricApiApp() {
       const { masterPin } = req.body || {};
       if (!masterPin || typeof masterPin !== "string") {
         return res.status(400).json({
-          error: "Enter your Master Admin PIN.",
+          error: "Enter your Master Admin, Admin, or Professor PIN.",
           code: "INVALID_MASTER_PIN"
         });
       }
-      const session = verifyMasterAdminPinAndIssueToken(masterPin);
+      const session = verifyStaffOrMasterPinAndIssueToken(masterPin);
       return res.json({
         status: "SUCCESS",
         adminToken: session.adminToken,
-        expiresAtMs: session.expiresAtMs
+        expiresAtMs: session.expiresAtMs,
+        role: session.role,
+        staffId: session.staffId,
+        displayName: session.displayName,
+        email: session.email
       });
     } catch (err) {
       const code = err instanceof Error ? err.message : "INVALID_MASTER_PIN";
@@ -25336,14 +26586,55 @@ function createAutoelectricApiApp() {
         });
       }
       return res.status(401).json({
-        error: "Incorrect Master Admin PIN.",
+        error: "Incorrect Master Admin or Staff Issuer PIN.",
         code: "INVALID_MASTER_PIN"
       });
     }
   });
   app2.post(
+    "/api/autoelectric/trial/admin/google-login",
+    requireFirebaseAuth,
+    (req, res) => {
+      const user = req.authUser;
+      const session = issueStaffSessionForVerifiedFirebaseUser(user);
+      if (!session) {
+        return res.status(403).json({
+          error: "This Google account is not assigned as a Super Admin, Admin, or Professor. Ask the Super Admin to assign your email in the Console.",
+          code: "NOT_ASSIGNED_STAFF"
+        });
+      }
+      return res.json({
+        status: "SUCCESS",
+        adminToken: session.adminToken,
+        expiresAtMs: session.expiresAtMs,
+        role: session.role,
+        staffId: session.staffId,
+        displayName: session.displayName,
+        email: session.email
+      });
+    }
+  );
+  app2.get(
+    "/api/autoelectric/trial/admin/me",
+    requirePinOrFirebaseAdmin,
+    (req, res) => {
+      const role = req.staffRole ?? "SUPER_ADMIN";
+      return res.json({
+        status: "SUCCESS",
+        role,
+        staffId: req.staffId ?? null,
+        displayName: req.staffDisplayName || (role === "SUPER_ADMIN" ? "Super Admin" : role),
+        email: req.authUser?.email ?? null,
+        canManageStaff: role === "SUPER_ADMIN",
+        canResetDeviceTrialMarks: role === "SUPER_ADMIN",
+        canIssueExtendedAccounts: true
+      });
+    }
+  );
+  app2.post(
     "/api/autoelectric/trial/admin/change-pin",
     requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
     smallJsonParser,
     (req, res) => {
       const rateKey = `admin-change-pin:${req.ip || "unknown"}`;
@@ -25406,6 +26697,7 @@ function createAutoelectricApiApp() {
   app2.post(
     "/api/autoelectric/trial/admin/revoke-all-sessions",
     requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
     (_req, res) => {
       const result = revokeAllAdminSessionTokens();
       return res.json({
@@ -25415,17 +26707,26 @@ function createAutoelectricApiApp() {
     }
   );
   const resolveAdminActor = (req) => {
-    if (req.isPinAdmin) return "Master Admin";
-    return "Admin";
+    const role = req.staffRole ?? "SUPER_ADMIN";
+    const name = req.staffDisplayName || (role === "SUPER_ADMIN" ? "Super Admin" : role);
+    if (role === "SUPER_ADMIN") return name;
+    return `${role === "PROFESSOR" ? "Professor" : "Admin"} (${name})`;
   };
   app2.get("/api/autoelectric/trial/admin/list", requirePinOrFirebaseAdmin, (req, res) => {
     hydrateAdminTrialRegistryFromRequest(req);
     const snapshot = getAdminTrialAuditSnapshot();
+    const isSuperAdmin = req.staffRole === "SUPER_ADMIN";
     return res.json({
       status: "SUCCESS",
+      role: req.staffRole ?? "SUPER_ADMIN",
+      displayName: req.staffDisplayName ?? "Super Admin",
       trials: snapshot.trials,
       auditLog: snapshot.auditLog,
       summary: snapshot.summary,
+      ...isSuperAdmin ? {
+        staffIssuers: listStaffIssuerAccounts(),
+        claimedFreeTrialDevices: listClaimedFreeTrialDevices()
+      } : {},
       registryVaultToken: exportEncryptedRegistryVault(),
       serverNowMs: snapshot.serverNowMs
     });
@@ -25441,13 +26742,194 @@ function createAutoelectricApiApp() {
         hydrateRegistryFromVaultToken(registryVaultToken.trim());
       }
       const snapshot = getAdminTrialAuditSnapshot();
+      const isSuperAdmin = req.staffRole === "SUPER_ADMIN";
       return res.json({
         status: "SUCCESS",
+        role: req.staffRole ?? "SUPER_ADMIN",
+        displayName: req.staffDisplayName ?? "Super Admin",
         trials: snapshot.trials,
         auditLog: snapshot.auditLog,
         summary: snapshot.summary,
+        ...isSuperAdmin ? {
+          staffIssuers: listStaffIssuerAccounts(),
+          claimedFreeTrialDevices: listClaimedFreeTrialDevices()
+        } : {},
         registryVaultToken: exportEncryptedRegistryVault(),
         serverNowMs: snapshot.serverNowMs
+      });
+    }
+  );
+  app2.get(
+    "/api/autoelectric/trial/admin/staff",
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    (req, res) => {
+      hydrateAdminTrialRegistryFromRequest(req);
+      return res.json({
+        status: "SUCCESS",
+        staffIssuers: listStaffIssuerAccounts(),
+        registryVaultToken: exportEncryptedRegistryVault()
+      });
+    }
+  );
+  app2.post(
+    "/api/autoelectric/trial/admin/staff/create",
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req, res) => {
+      try {
+        hydrateAdminTrialRegistryFromRequest(req);
+        const { displayName, role, email, customPin } = req.body || {};
+        if (role !== "ADMIN" && role !== "PROFESSOR") {
+          return res.status(400).json({
+            error: "Role must be either ADMIN or PROFESSOR.",
+            code: "INVALID_STAFF_ROLE"
+          });
+        }
+        const created = createStaffIssuerAccount({
+          displayName: typeof displayName === "string" ? displayName : "",
+          role,
+          email: typeof email === "string" ? email : null,
+          customPin: typeof customPin === "string" ? customPin : void 0,
+          actor: resolveAdminActor(req)
+        });
+        return res.status(201).json({
+          status: "SUCCESS",
+          staff: created.staff,
+          plainStaffPin: created.plainStaffPin,
+          formattedStaffPin: created.formattedStaffPin,
+          staffIssuers: listStaffIssuerAccounts(),
+          registryVaultToken: exportEncryptedRegistryVault()
+        });
+      } catch (err) {
+        const code = err instanceof Error ? err.message : "STAFF_CREATE_FAILED";
+        const map = {
+          INVALID_STAFF_NAME: {
+            http: 400,
+            message: "Enter a display name of at least 2 characters."
+          },
+          INVALID_STAFF_ROLE: {
+            http: 400,
+            message: "Role must be either ADMIN or PROFESSOR."
+          },
+          INVALID_STAFF_EMAIL: {
+            http: 400,
+            message: "Enter a valid email address or leave email blank."
+          },
+          STAFF_EMAIL_ALREADY_ASSIGNED: {
+            http: 409,
+            message: "That email address is already assigned to an active staff account."
+          },
+          INVALID_STAFF_PIN_FORMAT: {
+            http: 400,
+            message: "Custom Staff PIN must be 6\u201312 non-trivial numeric digits."
+          }
+        };
+        const mapped = map[code] || { http: 400, message: "Unable to create staff issuer account." };
+        return res.status(mapped.http).json({ error: mapped.message, code });
+      }
+    }
+  );
+  app2.post(
+    "/api/autoelectric/trial/admin/staff/rotate-pin",
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req, res) => {
+      try {
+        hydrateAdminTrialRegistryFromRequest(req);
+        const { staffId, customPin } = req.body || {};
+        if (!staffId || typeof staffId !== "string") {
+          return res.status(400).json({ error: "Missing staffId.", code: "INVALID_REQUEST" });
+        }
+        const rotated = rotateStaffIssuerPin({
+          staffId,
+          customPin: typeof customPin === "string" ? customPin : void 0,
+          actor: resolveAdminActor(req)
+        });
+        return res.json({
+          status: "SUCCESS",
+          staff: rotated.staff,
+          plainStaffPin: rotated.plainStaffPin,
+          formattedStaffPin: rotated.formattedStaffPin,
+          staffIssuers: listStaffIssuerAccounts(),
+          registryVaultToken: exportEncryptedRegistryVault()
+        });
+      } catch (err) {
+        const code = err instanceof Error ? err.message : "STAFF_ROTATE_FAILED";
+        const status = code === "STAFF_NOT_FOUND" ? 404 : 400;
+        const message = code === "STAFF_NOT_FOUND" ? "Staff account not found." : code === "INVALID_STAFF_PIN_FORMAT" ? "Custom Staff PIN must be 6\u201312 non-trivial numeric digits." : "Unable to rotate staff PIN.";
+        return res.status(status).json({ error: message, code });
+      }
+    }
+  );
+  app2.post(
+    "/api/autoelectric/trial/admin/staff/revoke",
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req, res) => {
+      try {
+        hydrateAdminTrialRegistryFromRequest(req);
+        const { staffId, revoked, reason } = req.body || {};
+        if (!staffId || typeof staffId !== "string") {
+          return res.status(400).json({ error: "Missing staffId.", code: "INVALID_REQUEST" });
+        }
+        const updated = setStaffIssuerRevocation({
+          staffId,
+          revoked: revoked !== false,
+          reason: typeof reason === "string" ? reason : void 0,
+          actor: resolveAdminActor(req)
+        });
+        return res.json({
+          status: "SUCCESS",
+          staff: updated,
+          staffIssuers: listStaffIssuerAccounts(),
+          registryVaultToken: exportEncryptedRegistryVault()
+        });
+      } catch (err) {
+        const code = err instanceof Error ? err.message : "STAFF_REVOKE_FAILED";
+        return res.status(code === "STAFF_NOT_FOUND" ? 404 : 400).json({ error: code === "STAFF_NOT_FOUND" ? "Staff account not found." : "Unable to update staff status.", code });
+      }
+    }
+  );
+  app2.get(
+    "/api/autoelectric/trial/admin/claimed-devices",
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    (req, res) => {
+      hydrateAdminTrialRegistryFromRequest(req);
+      return res.json({
+        status: "SUCCESS",
+        claimedFreeTrialDevices: listClaimedFreeTrialDevices(),
+        registryVaultToken: exportEncryptedRegistryVault()
+      });
+    }
+  );
+  app2.post(
+    "/api/autoelectric/trial/admin/claimed-devices/reset",
+    requirePinOrFirebaseAdmin,
+    requireSuperAdmin,
+    smallJsonParser,
+    (req, res) => {
+      hydrateAdminTrialRegistryFromRequest(req);
+      const { deviceIdHash } = req.body || {};
+      if (!deviceIdHash || typeof deviceIdHash !== "string") {
+        return res.status(400).json({ error: "Missing deviceIdHash.", code: "INVALID_REQUEST" });
+      }
+      const result = resetClaimedFreeTrialDevice(deviceIdHash, resolveAdminActor(req));
+      if (!result.removed) {
+        return res.status(404).json({
+          error: "Marked free-trial device record not found.",
+          code: "DEVICE_MARK_NOT_FOUND"
+        });
+      }
+      return res.json({
+        status: "SUCCESS",
+        removed: true,
+        claimedFreeTrialDevices: listClaimedFreeTrialDevices(),
+        registryVaultToken: exportEncryptedRegistryVault()
       });
     }
   );
@@ -25459,11 +26941,18 @@ function createAutoelectricApiApp() {
       try {
         hydrateAdminTrialRegistryFromRequest(req);
         const { durationHours, unusedExpiryHours, notes } = req.body || {};
+        const role = req.staffRole ?? "SUPER_ADMIN";
+        const actor = resolveAdminActor(req);
         const created = createTrialPinRecord({
           durationHours: Number(durationHours),
           unusedExpiryHours: unusedExpiryHours !== void 0 ? Number(unusedExpiryHours) : void 0,
           notes: typeof notes === "string" ? notes : "",
-          actor: resolveAdminActor(req)
+          actor,
+          accountOrigin: "STAFF_ISSUED",
+          issuedByRole: role,
+          issuedByActor: actor,
+          staffId: req.staffId ?? null,
+          allowDeviceSwitch: true
         });
         return res.status(201).json({
           status: "SUCCESS",
@@ -25473,7 +26962,7 @@ function createAutoelectricApiApp() {
           registryVaultToken: exportEncryptedRegistryVault()
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to generate trial PIN.";
+        const msg = err instanceof Error ? err.message : "Failed to generate access PIN.";
         return res.status(400).json({ error: msg, code: "INVALID_TRIAL_PARAMETERS" });
       }
     }
@@ -25501,8 +26990,12 @@ function createAutoelectricApiApp() {
           registryVaultToken: exportEncryptedRegistryVault()
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to update trial status.";
-        return res.status(msg === "TRIAL_NOT_FOUND" ? 404 : 400).json({ error: msg, code: msg });
+        const msg = err instanceof Error ? err.message : "TRIAL_REVOKE_FAILED";
+        if (msg === "TRIAL_NOT_FOUND") {
+          return res.status(404).json({ error: "Trial PIN record not found.", code: "TRIAL_NOT_FOUND" });
+        }
+        console.error("[TrialAdmin] Failed to update trial revocation status:", msg);
+        return res.status(400).json({ error: "Failed to update trial status.", code: "TRIAL_REVOKE_FAILED" });
       }
     }
   );
@@ -25524,8 +27017,12 @@ function createAutoelectricApiApp() {
           registryVaultToken: exportEncryptedRegistryVault()
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to reset device binding.";
-        return res.status(msg === "TRIAL_NOT_FOUND" ? 404 : 400).json({ error: msg, code: msg });
+        const msg = err instanceof Error ? err.message : "TRIAL_RESET_DEVICE_FAILED";
+        if (msg === "TRIAL_NOT_FOUND") {
+          return res.status(404).json({ error: "Trial PIN record not found.", code: "TRIAL_NOT_FOUND" });
+        }
+        console.error("[TrialAdmin] Failed to reset trial device binding:", msg);
+        return res.status(400).json({ error: "Failed to reset device binding.", code: "TRIAL_RESET_DEVICE_FAILED" });
       }
     }
   );
@@ -26906,194 +28403,10 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       }
     }
   );
-  async function executeVinLookup(rawVin, modelYear, includeRecalls) {
-    const vinResult = await decodeVinViaNhtsa(rawVin, modelYear);
-    const decoded = vinResult.decoded;
-    let recalls = [];
-    let complaints = [];
-    let complaintCount = 0;
-    let recallsCached = false;
-    let recallsStale = false;
-    if (includeRecalls && decoded.make && decoded.model && /^\d{4}$/.test(decoded.modelYear)) {
-      try {
-        const recallRes = await fetchNhtsaRecallsAndComplaints(
-          decoded.make,
-          decoded.model,
-          decoded.modelYear
-        );
-        recalls = recallRes.recalls;
-        complaints = recallRes.complaints;
-        complaintCount = recallRes.complaintCount;
-        recallsCached = recallRes.cached;
-        recallsStale = recallRes.stale;
-      } catch (recallErr) {
-        console.warn(
-          `[NHTSA] Non-fatal recalls/complaints lookup failed after VIN decode (${maskVin(decoded.vin)}):`,
-          recallErr instanceof Error ? recallErr.message : "Upstream failure"
-        );
-      }
-    }
-    const anyStale = vinResult.stale || recallsStale;
-    return {
-      status: "SUCCESS",
-      source: "NHTSA_OFFICIAL_PUBLIC_API",
-      verificationStatus: "OFFICIAL_GOVERNMENT",
-      provenance: buildNhtsaProvenance({
-        sourceName: "NHTSA Official vPIC & Safety Recalls API",
-        sourceUrlOrRef: "https://vpic.nhtsa.dot.gov/api/",
-        manufacturer: decoded.manufacturer || decoded.make || "NHTSA vPIC",
-        applicableVehicle: [decoded.modelYear, decoded.make, decoded.model].filter(Boolean).join(" ") || maskVin(decoded.vin),
-        engineCode: [decoded.engineModel, decoded.displacementL ? `${decoded.displacementL}L` : ""].filter(Boolean).join(" "),
-        dateRetrieved: vinResult.fetchedAt
-      }),
-      regionalNote: NHTSA_US_COVERAGE_NOTE,
-      decodedVin: decoded,
-      recalls,
-      complaints,
-      recallCount: recalls.length,
-      complaintCount,
-      cached: vinResult.cached || recallsCached,
-      stale: anyStale,
-      staleWarning: anyStale ? NHTSA_STALE_CACHE_WARNING : void 0,
-      fetchedAt: vinResult.fetchedAt,
-      expiresAt: vinResult.expiresAt,
-      timestamp: (/* @__PURE__ */ new Date()).toISOString()
-    };
-  }
-  app2.get(
-    "/api/autoelectric/vin/:vin",
+  registerNhtsaVehicleRoutes(app2, {
     requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    async (req, res) => {
-      try {
-        const rawVin = typeof req.params.vin === "string" ? req.params.vin : "";
-        const modelYear = typeof req.query.year === "string" ? req.query.year : void 0;
-        const includeRecalls = req.query.includeRecalls !== "0";
-        return res.json(await executeVinLookup(rawVin, modelYear, includeRecalls));
-      } catch (err) {
-        if (err instanceof NhtsaUpstreamError) {
-          return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
-        }
-        const msg = err instanceof Error ? err.message : "NHTSA VIN lookup failed.";
-        console.error("[NHTSA] VIN decode error:", msg);
-        return res.status(502).json({
-          error: "Unable to reach the official NHTSA VIN service right now. Please try again shortly.",
-          code: "NHTSA_UPSTREAM_ERROR"
-        });
-      }
-    }
-  );
-  app2.get(
-    "/api/autoelectric/vehicle/decode-vin",
-    requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    async (req, res) => {
-      try {
-        const rawVin = typeof req.query.vin === "string" ? req.query.vin : "";
-        const modelYear = typeof req.query.year === "string" ? req.query.year : void 0;
-        const includeRecalls = req.query.includeRecalls !== "0";
-        return res.json(await executeVinLookup(rawVin, modelYear, includeRecalls));
-      } catch (err) {
-        if (err instanceof NhtsaUpstreamError) {
-          return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
-        }
-        const msg = err instanceof Error ? err.message : "NHTSA VIN lookup failed.";
-        console.error("[NHTSA] VIN decode error:", msg);
-        return res.status(502).json({
-          error: "Unable to reach the official NHTSA VIN service right now. Please try again shortly.",
-          code: "NHTSA_UPSTREAM_ERROR"
-        });
-      }
-    }
-  );
-  const handleVehicleRecallsOrComplaints = async (req, res, mode) => {
-    try {
-      const make = typeof req.query.make === "string" ? req.query.make : "";
-      const model = typeof req.query.model === "string" ? req.query.model : "";
-      const year = typeof req.query.year === "string" ? req.query.year : "";
-      const recallRes = await fetchNhtsaRecallsAndComplaints(make, model, year);
-      const recalls = mode === "COMPLAINTS_ONLY" ? [] : recallRes.recalls;
-      const complaints = mode === "RECALLS_ONLY" ? [] : recallRes.complaints;
-      const payload = {
-        status: "SUCCESS",
-        source: "NHTSA_OFFICIAL_PUBLIC_API",
-        verificationStatus: "OFFICIAL_GOVERNMENT",
-        provenance: buildNhtsaProvenance({
-          sourceName: "NHTSA Official Safety Recalls & ODI Complaints API",
-          sourceUrlOrRef: "https://api.nhtsa.gov/",
-          manufacturer: make.trim(),
-          applicableVehicle: `${year.trim()} ${make.trim()} ${model.trim()}`.trim(),
-          dateRetrieved: recallRes.fetchedAt
-        }),
-        regionalNote: NHTSA_US_COVERAGE_NOTE,
-        recalls,
-        complaints,
-        recallCount: recalls.length,
-        complaintCount: mode === "RECALLS_ONLY" ? 0 : recallRes.complaintCount,
-        cached: recallRes.cached,
-        stale: recallRes.stale,
-        staleWarning: recallRes.stale ? NHTSA_STALE_CACHE_WARNING : void 0,
-        fetchedAt: recallRes.fetchedAt,
-        expiresAt: recallRes.expiresAt,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      return res.json(payload);
-    } catch (err) {
-      if (err instanceof NhtsaUpstreamError) {
-        return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
-      }
-      const msg = err instanceof Error ? err.message : "NHTSA vehicle safety lookup failed.";
-      console.error("[NHTSA] Vehicle safety lookup error:", msg);
-      return res.status(502).json({
-        error: "Unable to reach the official NHTSA safety lookup service right now. Please try again shortly.",
-        code: "NHTSA_UPSTREAM_ERROR"
-      });
-    }
-  };
-  app2.get(
-    "/api/autoelectric/recalls",
-    requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    (req, res) => handleVehicleRecallsOrComplaints(req, res, "ALL")
-  );
-  app2.get(
-    "/api/autoelectric/vehicle/recalls",
-    requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    (req, res) => handleVehicleRecallsOrComplaints(req, res, "RECALLS_ONLY")
-  );
-  app2.get(
-    "/api/autoelectric/vehicle/complaints",
-    requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    (req, res) => handleVehicleRecallsOrComplaints(req, res, "COMPLAINTS_ONLY")
-  );
-  app2.get(
-    "/api/autoelectric/vehicle/makes",
-    requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    async (req, res) => {
-      try {
-        const result = await fetchVehicleMakesAndWmiViaNhtsa({
-          wmi: typeof req.query.wmi === "string" ? req.query.wmi : void 0,
-          manufacturer: typeof req.query.manufacturer === "string" ? req.query.manufacturer : void 0,
-          make: typeof req.query.make === "string" ? req.query.make : void 0,
-          year: typeof req.query.year === "string" ? req.query.year : void 0
-        });
-        return res.json(result);
-      } catch (err) {
-        if (err instanceof NhtsaUpstreamError) {
-          return res.status(err.statusCode).json({ error: err.message, code: "NHTSA_ERROR" });
-        }
-        const msg = err instanceof Error ? err.message : "NHTSA vehicle makes lookup failed.";
-        console.error("[NHTSA] Vehicle makes lookup error:", msg);
-        return res.status(502).json({
-          error: "Unable to reach the official NHTSA vehicle directory right now. Please try again shortly.",
-          code: "NHTSA_UPSTREAM_ERROR"
-        });
-      }
-    }
-  );
+    nhtsaRateGuard
+  });
   app2.get("/api/health", (_req, res) => {
     res.json({
       status: "ONLINE",
@@ -27169,184 +28482,12 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       }
     }
   );
-  app2.get("/api/autoelectric/admin/ai/overview", requirePinOrFirebaseAdmin, (_req, res) => {
-    const gateway = getGatewayUsageSnapshot();
-    const knowledgeQueue = listAdaptiveKnowledgeQueue();
-    const auditLog2 = getGatewayAuditLog();
-    return res.json({
-      status: "SUCCESS",
-      gateway,
-      knowledgeAnalytics: {
-        totalCaptured: knowledgeQueue.all.length,
-        pendingReviewCount: knowledgeQueue.pendingReview.length,
-        conflictCount: knowledgeQueue.conflicts.length,
-        trustedCount: knowledgeQueue.trusted.length
-      },
-      knowledgeQueue,
-      auditLog: auditLog2,
-      timestamp: (/* @__PURE__ */ new Date()).toISOString()
-    });
-  });
-  app2.post(
-    "/api/autoelectric/admin/ai/allowlist",
+  registerAdminAiControlRoutes(app2, {
     requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req, res) => {
-      const { modelId, enabled, freeTierEligibilityVerified, verificationNotes } = req.body || {};
-      const result = setFreeTierModelAllowlistState({
-        modelId: typeof modelId === "string" ? modelId : "",
-        enabled: Boolean(enabled),
-        freeTierEligibilityVerified: Boolean(freeTierEligibilityVerified),
-        verificationNotes: typeof verificationNotes === "string" ? verificationNotes : void 0,
-        actor: resolveAdminActor(req)
-      });
-      if (!result.ok) {
-        return res.status(result.statusCode).json({
-          error: result.error,
-          code: result.statusCode === 403 ? "ALLOWLIST_FORBIDDEN" : "INVALID_REQUEST"
-        });
-      }
-      return res.json({
-        status: "SUCCESS",
-        entry: result.entry,
-        gateway: getGatewayUsageSnapshot()
-      });
-    }
-  );
-  app2.post(
-    "/api/autoelectric/admin/ai/shutoff",
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req, res) => {
-      const { active, reason } = req.body || {};
-      setEmergencyCloudShutoff({
-        active: Boolean(active),
-        reason: typeof reason === "string" ? reason : void 0,
-        actor: resolveAdminActor(req)
-      });
-      return res.json({
-        status: "SUCCESS",
-        gateway: getGatewayUsageSnapshot()
-      });
-    }
-  );
-  app2.post(
-    "/api/autoelectric/admin/ai/quota",
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req, res) => {
-      const { dailyQuotaLimit: dailyQuotaLimit2, rpmLimit } = req.body || {};
-      setGatewayQuotaLimits({
-        dailyQuotaLimit: dailyQuotaLimit2 !== void 0 ? Number(dailyQuotaLimit2) : void 0,
-        rpmLimit: rpmLimit !== void 0 ? Number(rpmLimit) : void 0,
-        actor: resolveAdminActor(req)
-      });
-      return res.json({
-        status: "SUCCESS",
-        gateway: getGatewayUsageSnapshot()
-      });
-    }
-  );
-  app2.post(
-    "/api/autoelectric/admin/ai/credential-rotation",
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req, res) => {
-      const { note, intervalDays } = req.body || {};
-      const rotation = recordCredentialRotationAudit({
-        actor: resolveAdminActor(req),
-        note: typeof note === "string" ? note : "",
-        intervalDays: intervalDays !== void 0 ? Number(intervalDays) : void 0
-      });
-      return res.json({
-        status: "SUCCESS",
-        credentialRotation: rotation
-      });
-    }
-  );
-  app2.post(
-    "/api/autoelectric/admin/ai/knowledge/approve",
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req, res) => {
-      const { id, targetStatus, reviewNote } = req.body || {};
-      if (!id || typeof id !== "string") {
-        return res.status(400).json({ error: "Missing record id.", code: "INVALID_REQUEST" });
-      }
-      const status = targetStatus === "VERIFIED" ? "VERIFIED" : "TECHNICIAN_CONFIRMED";
-      const outcome = approveAdaptiveKnowledgeItem({
-        id,
-        targetStatus: status,
-        approverActor: resolveAdminActor(req),
-        approverRole: "ADMIN",
-        reviewNote: typeof reviewNote === "string" ? reviewNote : void 0
-      });
-      if (!outcome.ok) {
-        return res.status(404).json({ error: outcome.error, code: "RECORD_NOT_FOUND" });
-      }
-      recordAdminKnowledgeAuditEvent({
-        actor: resolveAdminActor(req),
-        action: "KNOWLEDGE_APPROVED",
-        targetId: id,
-        detail: `Approved adaptive knowledge record as ${status}.`
-      });
-      return res.json({
-        status: "SUCCESS",
-        item: outcome.item
-      });
-    }
-  );
-  app2.post(
-    "/api/autoelectric/admin/ai/knowledge/reject",
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req, res) => {
-      const { id, targetStatus, reason } = req.body || {};
-      if (!id || typeof id !== "string") {
-        return res.status(400).json({ error: "Missing record id.", code: "INVALID_REQUEST" });
-      }
-      const status = targetStatus === "SUPERSEDED" ? "SUPERSEDED" : "REJECTED";
-      const outcome = rejectOrSupersedeAdaptiveItem({
-        id,
-        targetStatus: status,
-        actor: resolveAdminActor(req),
-        reason: typeof reason === "string" ? reason : "Rejected by administrator."
-      });
-      if (!outcome.ok) {
-        return res.status(404).json({ error: outcome.error, code: "RECORD_NOT_FOUND" });
-      }
-      recordAdminKnowledgeAuditEvent({
-        actor: resolveAdminActor(req),
-        action: "KNOWLEDGE_REJECTED",
-        targetId: id,
-        detail: `Marked adaptive knowledge record as ${status}.`
-      });
-      return res.json({
-        status: "SUCCESS",
-        item: outcome.item
-      });
-    }
-  );
-  app2.get("/api/autoelectric/admin/ai/audit-log", requirePinOrFirebaseAdmin, (_req, res) => {
-    return res.json({
-      status: "SUCCESS",
-      auditLog: getGatewayAuditLog(),
-      timestamp: (/* @__PURE__ */ new Date()).toISOString()
-    });
-  });
-  app2.get(
-    "/api/autoelectric/ai/quota-status",
     requireAuthOrTrialSession,
-    (_req, res) => {
-      return res.json({
-        status: "SUCCESS",
-        pool: getFreeTierPoolSnapshot(),
-        voiceSdkCascade: resolveVoicePriorityModelCascade(),
-        quotaManager: getQuotaManagerSnapshot(),
-        checkedAt: (/* @__PURE__ */ new Date()).toISOString()
-      });
-    }
-  );
+    smallJsonParser,
+    resolveAdminActor
+  });
   app2.get(
     "/api/autoelectric/diagnostics/connection-health",
     requireAuthOrTrialSession,
@@ -27577,83 +28718,10 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       });
     }
   });
-  app2.get("/api/sql/me", requireAuth, sqlRateGuard, async (req, res) => {
-    try {
-      const uid = req.user?.uid;
-      if (!uid) {
-        return res.status(401).json({ error: "Unauthorized: Missing user identity" });
-      }
-      const user = await getOrCreateUser(
-        uid,
-        req.user?.email || "",
-        typeof req.user?.name === "string" ? req.user.name : null
-      );
-      return res.json({ status: "SUCCESS", user });
-    } catch (error) {
-      console.error("[CloudSQL] Failed to sync user profile:", error);
-      return res.status(500).json({
-        error: "Failed to sync user profile.",
-        code: "SQL_USER_SYNC_FAILED"
-      });
-    }
-  });
-  app2.get("/api/sql/diagnostic-sessions", requireAuth, sqlRateGuard, async (req, res) => {
-    try {
-      const uid = req.user?.uid;
-      if (!uid) {
-        return res.status(401).json({ error: "Unauthorized: Missing user identity" });
-      }
-      const sessions = await listDiagnosticSessionsByUid(uid);
-      return res.json({ status: "SUCCESS", sessions });
-    } catch (error) {
-      console.error("[CloudSQL] Failed to list diagnostic sessions:", error);
-      return res.status(500).json({
-        error: "Failed to load diagnostic sessions.",
-        code: "SQL_SESSIONS_LOAD_FAILED"
-      });
-    }
-  });
-  app2.post(
-    "/api/sql/diagnostic-sessions",
-    requireAuth,
+  registerCloudSqlRoutes(app2, {
     sqlRateGuard,
-    smallJsonParser,
-    async (req, res) => {
-      try {
-        const uid = req.user?.uid;
-        if (!uid) {
-          return res.status(401).json({ error: "Unauthorized: Missing user identity" });
-        }
-        const sessionKey = typeof req.body?.sessionKey === "string" ? req.body.sessionKey.trim() : "";
-        const vehicleMake = typeof req.body?.vehicleMake === "string" ? req.body.vehicleMake.trim() : "";
-        const vehicleModel = typeof req.body?.vehicleModel === "string" ? req.body.vehicleModel.trim() : "";
-        if (!sessionKey || !vehicleMake || !vehicleModel) {
-          return res.status(400).json({
-            error: "sessionKey, vehicleMake, and vehicleModel are required.",
-            code: "INVALID_SESSION_PAYLOAD"
-          });
-        }
-        const rawYear = req.body?.vehicleYear;
-        const parsedYear = typeof rawYear === "number" && Number.isInteger(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? rawYear : null;
-        const record = await upsertDiagnosticSessionForUid(uid, req.user?.email || "", {
-          sessionKey,
-          vehicleMake,
-          vehicleModel,
-          vehicleYear: parsedYear,
-          chassisCode: typeof req.body?.chassisCode === "string" ? req.body.chassisCode : null,
-          notes: typeof req.body?.notes === "string" ? req.body.notes : null,
-          activeDtcs: typeof req.body?.activeDtcs === "string" ? req.body.activeDtcs : null
-        });
-        return res.json({ status: "SUCCESS", session: record });
-      } catch (error) {
-        console.error("[CloudSQL] Failed to save diagnostic session:", error);
-        return res.status(500).json({
-          error: "Failed to save diagnostic session.",
-          code: "SQL_SESSION_SAVE_FAILED"
-        });
-      }
-    }
-  );
+    smallJsonParser
+  });
   app2.use("/api", (req, res) => {
     const safePath = String(req.path || "").replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 120);
     res.status(404).json({

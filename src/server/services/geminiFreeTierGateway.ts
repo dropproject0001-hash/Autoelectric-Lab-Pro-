@@ -181,7 +181,14 @@ function getCachedGatewayClient(apiKey: string): GoogleGenAI {
       const oldestKey = gatewayClientCache.keys().next().value;
       if (oldestKey) gatewayClientCache.delete(oldestKey);
     }
-    client = new GoogleGenAI({ apiKey });
+    client = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
     gatewayClientCache.set(apiKey, client);
   }
   return client;

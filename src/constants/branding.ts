@@ -15,20 +15,20 @@ export const RAMTI_SUBTITLE_INLINE =
 
 // Primary Dark Industrial RAMTi Carbon/Metallic Crest & Official Emblem Assets
 export const APP_RAMTI_CREST_SRC = '/assets/images/ramti_metallic_emblem.webp';
-export const APP_LOGO_SRC = '/assets/aistudio/1795727293849_0b38d1ff.jpg';
-export const APP_ICON_SRC = '/assets/aistudio/1795727293849_0b38d1ff.jpg';
+export const APP_LOGO_SRC = '/assets/images/ramti_metallic_emblem.webp';
+export const APP_ICON_SRC = '/assets/images/ramti_metallic_emblem.webp';
 export const APP_OFFICIAL_EMBLEM_SRC =
-  '/assets/aistudio/1795727293849_0b38d1ff.jpg';
+  '/assets/images/ramti_metallic_emblem.webp';
 export const APP_INDUSTRIAL_BACKDROP_SRC =
-  '/assets/aistudio/1795699079803_96e28eb3.jpg';
+  '/assets/images/1795389975182_9c2108ec.jpg';
 export const APP_BRANDING_GUIDE_SRC =
-  '/assets/aistudio/1795699079803_96e28eb3.jpg';
+  '/assets/images/1795389975182_9c2108ec.jpg';
 export const APP_MODULE_ICONS_SHEET_SRC =
-  '/assets/aistudio/1795699079803_96e28eb3.jpg';
+  '/assets/images/1795389975182_9c2108ec.jpg';
 export const APP_ACADEMY_BANNER_SRC =
-  '/assets/aistudio/1795699079803_96e28eb3.jpg';
+  '/assets/images/1795389975182_9c2108ec.jpg';
 export const APP_STUDIO_CARDS_SHEET_SRC =
-  '/assets/aistudio/1795699079803_96e28eb3.jpg';
+  '/assets/images/1795389975182_9c2108ec.jpg';
 
 // Preserved Workshop & Legacy Brand Assets
 export const APP_HERO_BANNER_SRC =

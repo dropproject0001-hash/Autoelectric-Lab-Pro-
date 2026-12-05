@@ -12,6 +12,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import {
+  computePinLookupHash,
+  computeStatelessPinHmacTag,
+  constantTimeHexEquals,
+  constantTimeUtf8DigestEquals,
+  derivePinScryptDigest,
+  formatTrialPin,
+  hashDeviceIdentifier,
+  isTrivialPinSequence,
+  isValidTrialPinFormat,
+  maskDeviceIdentifier,
+  normalizeTrialPin,
+  sanitizeAuditActor,
+} from './trialPinCrypto';
+
+export { formatTrialPin, isValidTrialPinFormat, normalizeTrialPin };
 
 export type TrialDurationHours = 3 | 4 | 5 | 6 | 720 | 2160 | 4320 | 8760;
 export type TrialPinStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
@@ -270,24 +286,6 @@ let cachedDerivedPinSecret: string | null = null;
 let warnedPinDerivedHmacSecret = false;
 const PIN_DERIVATION_FINGERPRINT_KEY = crypto.randomBytes(32);
 let isTrialStoreLoaded = false;
-
-function hashDeviceIdentifier(deviceId: string): string {
-  return crypto.createHash('sha256').update(`vecl:dev:v1:${deviceId.trim()}`).digest('hex');
-}
-
-function maskDeviceIdentifier(deviceId: string | null | undefined): string | null {
-  const clean = (deviceId || '').trim();
-  if (!clean) return null;
-  if (clean.length <= 6) {
-    return `dev_•••${clean.slice(-2)}`;
-  }
-  return `dev_•••${clean.slice(-4)}`;
-}
-
-function sanitizeAuditActor(actor: string | undefined, fallback = 'Master Admin'): string {
-  const clean = (actor || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
-  return clean || fallback;
-}
 
 function appendAuditEvent(params: {
   eventType: TrialAuditEventType;
@@ -799,59 +797,6 @@ function assertEnvAdminPinStrength(envPin: string): void {
       `[TrialPin] VECL_ADMIN_MASTER_PIN is shorter than ${MIN_ENV_ADMIN_PIN_LENGTH_STRICT} characters; this is rejected when strict production secrets are enabled.`
     );
   }
-}
-
-export function normalizeTrialPin(rawPin: string): string {
-  return rawPin.replace(/[\s-]+/g, '').trim();
-}
-
-export function formatTrialPin(digits: string): string {
-  const norm = normalizeTrialPin(digits);
-  if (norm.length !== 8) return norm;
-  return `${norm.slice(0, 4)}-${norm.slice(4, 8)}`;
-}
-
-export function isValidTrialPinFormat(rawPin: string): boolean {
-  return /^\d{8}$/.test(normalizeTrialPin(rawPin));
-}
-
-function computePinLookupHash(normalizedPin: string): string {
-  return crypto.createHash('sha256').update(`vecl:trial-lookup:v1:${normalizedPin}`).digest('hex');
-}
-
-function derivePinScryptDigest(normalizedPin: string, saltHex: string): string {
-  return crypto.scryptSync(`vecl:trial:v1:${normalizedPin}`, saltHex, 32).toString('hex');
-}
-
-function constantTimeHexEquals(aHex: string, bHex: string): boolean {
-  if (!aHex || !bHex || aHex.length !== bHex.length) return false;
-  const aBuf = Buffer.from(aHex, 'hex');
-  const bBuf = Buffer.from(bHex, 'hex');
-  if (aBuf.length !== bBuf.length) return false;
-  return crypto.timingSafeEqual(aBuf, bBuf);
-}
-
-function constantTimeUtf8DigestEquals(a: string, b: string): boolean {
-  const aDigest = crypto.createHash('sha256').update(a, 'utf8').digest();
-  const bDigest = crypto.createHash('sha256').update(b, 'utf8').digest();
-  return crypto.timingSafeEqual(aDigest, bDigest);
-}
-
-function isTrivialPinSequence(pin: string): boolean {
-  if (/^(\d)\1{7}$/.test(pin)) return true;
-  if (pin === '12345678' || pin === '87654321' || pin === '01234567' || pin === '98765432') {
-    return true;
-  }
-  return false;
-}
-
-function computeStatelessPinHmacTag(prefix4: string, secret: string): string {
-  const digest = crypto
-    .createHmac('sha256', secret)
-    .update(`vecl:stateless-trial-pin:v1:${prefix4}`, 'utf8')
-    .digest();
-  const num = digest.readUInt32BE(0) % 10000;
-  return String(num).padStart(4, '0');
 }
 
 export function generatePlainTrialPin(durationHours: TrialDurationHours = 4): string {

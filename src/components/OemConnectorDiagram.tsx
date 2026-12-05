@@ -3,10 +3,15 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import React, { useMemo, useState } from 'react';
-import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Download, Moon, Printer, RotateCcw, Search, Sun, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { BenchPinoutInfo, EcuBrandProfile } from './ecuPinoutData';
 import { MultimeterState } from '../types/ecu';
+import {
+  printSvgViaHiddenFrame,
+  triggerSvgDownload,
+  useSchematicTheme,
+} from './harness/schematicCadEngine';
 
 interface OemConnectorDiagramProps {
   brand: EcuBrandProfile;
@@ -526,7 +531,7 @@ function formatCalloutLabel(pin: BenchPinoutInfo): string {
   return `${pin.pinCode || pin.pinNumber} ${shortLabel} (${abbreviateWireColor(pin.wireColor)})`;
 }
 
-const CATEGORY_FILL: Record<BenchPinoutInfo['category'], string> = {
+const LIGHT_CATEGORY_FILL: Record<BenchPinoutInfo['category'], string> = {
   power: '#fee2e2',
   ground: '#e2e8f0',
   communication: '#d1fae5',
@@ -535,14 +540,37 @@ const CATEGORY_FILL: Record<BenchPinoutInfo['category'], string> = {
   boot: '#ede9fe',
 };
 
-const CATEGORY_STROKE: Record<BenchPinoutInfo['category'], string> = {
-  power: '#dc2626',
-  ground: '#475569',
-  communication: '#059669',
-  sensor_in: '#16a34a',
-  actuator_out: '#2563eb',
-  boot: '#7c3aed',
+const DARK_CATEGORY_FILL: Record<BenchPinoutInfo['category'], string> = {
+  power: '#3a141c',
+  ground: '#1b2434',
+  communication: '#0b2d29',
+  sensor_in: '#0c2920',
+  actuator_out: '#0e2240',
+  boot: '#251742',
 };
+
+const CATEGORY_STROKE: Record<BenchPinoutInfo['category'], string> = {
+  power: '#ef4444',
+  ground: '#64748b',
+  communication: '#10b981',
+  sensor_in: '#22c55e',
+  actuator_out: '#3b82f6',
+  boot: '#8b5cf6',
+};
+
+function inferSwatchHexFromWireColorText(wireColor: string): string {
+  const c = wireColor.toLowerCase();
+  if (c.includes('red')) return '#ef4444';
+  if (c.includes('yellow')) return '#eab308';
+  if (c.includes('orange')) return '#f97316';
+  if (c.includes('green')) return '#22c55e';
+  if (c.includes('blue')) return '#3b82f6';
+  if (c.includes('violet') || c.includes('purple')) return '#a855f7';
+  if (c.includes('brown')) return '#92400e';
+  if (c.includes('black')) return '#1e293b';
+  if (c.includes('white')) return '#f8fafc';
+  return '#94a3b8';
+}
 
 export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
   brand,
@@ -553,11 +581,62 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
   nodeVoltages,
   onSelectPin,
 }) => {
+  const { themeMode, palette, toggleThemeMode } = useSchematicTheme();
+  const isLight = themeMode === 'LIGHT_PAPER';
+  const categoryFill = isLight ? LIGHT_CATEGORY_FILL : DARK_CATEGORY_FILL;
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const pinchStateRef = useRef<{ dist: number; zoom: number } | null>(null);
   const [zoom, setZoom] = useState<number>(1);
+  const [cavityQuery, setCavityQuery] = useState<string>('');
+  const [isMobileSearchOpen, setIsMobileSearchOpen] = useState<boolean>(false);
   const [hoveredCavity, setHoveredCavity] = useState<{
     cavity: CavityRect;
     pin?: BenchPinoutInfo;
   } | null>(null);
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStateRef.current = { dist: Math.max(10, Math.hypot(dx, dy)), zoom };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchStateRef.current) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const scale = Math.hypot(dx, dy) / pinchStateRef.current.dist;
+      setZoom(Math.max(0.8, Math.min(2.5, Number((pinchStateRef.current.zoom * scale).toFixed(2)))));
+    }
+  };
+
+  const handleTouchEnd = () => {
+    pinchStateRef.current = null;
+  };
+
+  const normalizedQuery = cavityQuery.trim().toLowerCase();
+
+  const serializeCurrentSvg = () => {
+    if (!svgRef.current) return '';
+    const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    return new XMLSerializer().serializeToString(clone);
+  };
+
+  const handleDownloadConnectorSvg = () => {
+    const markup = serializeCurrentSvg();
+    if (!markup) return;
+    triggerSvgDownload(markup, `${brand.id}-oem-connector-${themeMode.toLowerCase()}.svg`);
+  };
+
+  const handlePrintConnectorSvg = () => {
+    const markup = serializeCurrentSvg();
+    if (!markup) return;
+    printSvgViaHiddenFrame(markup, `${brand.brandName} — ${brand.modelName} OEM Connector Pinout`);
+  };
 
   const layout = useMemo(() => buildConnectorLayout(brand.id), [brand.id]);
 
@@ -612,23 +691,45 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
   }, [hoveredCavity, nodeVoltages]);
 
   return (
-    <div className="relative min-h-[250px] sm:min-h-[300px] h-72 sm:h-80 lg:h-auto lg:flex-1 bg-[#e5e7eb] rounded-[2px] overflow-hidden border border-[#2b313c] flex flex-col shrink-0">
+    <div
+      data-testid="oem-connector-cad-diagram"
+      data-connector-theme={themeMode}
+      style={{
+        backgroundColor: palette.sheetBg,
+        borderColor: palette.panelBorderStrong,
+      }}
+      className="relative min-h-[260px] sm:min-h-[310px] h-72 sm:h-80 lg:h-auto lg:flex-1 rounded-[3px] overflow-hidden border flex flex-col shrink-0"
+    >
       {/* Top Toolbar strip */}
-      <div className="flex items-center justify-between px-2 sm:px-2.5 py-1 bg-[#141820] border-b border-[#2b313c] text-[10px] text-slate-300 shrink-0 gap-1.5">
+      <div
+        style={{
+          backgroundColor: palette.panelHeaderBg,
+          borderColor: palette.panelBorder,
+          color: palette.textPrimary,
+        }}
+        className="flex flex-wrap items-center justify-between px-2 sm:px-2.5 py-1 border-b text-[10px] font-mono shrink-0 gap-1.5"
+      >
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-          <span className="px-1.5 py-0.5 rounded-[2px] bg-[#0c0f14] border border-amber-500/45 font-bold text-amber-300 whitespace-nowrap shrink-0 text-[9.5px] sm:text-[10px]">
+          <span
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: palette.accentAmber,
+              color: palette.accentAmber,
+            }}
+            className="px-1.5 py-0.5 rounded-[2px] border font-bold whitespace-nowrap shrink-0 text-[9.5px] sm:text-[10px]"
+          >
             OEM HARNESS CAD
           </span>
-          <span className="truncate text-slate-400">
+          <span className="truncate" style={{ color: palette.textSecondary }}>
             {hoveredCavity ? (
               hoveredCavity.pin ? (
                 <>
-                  <strong className="text-amber-300">
+                  <strong style={{ color: palette.accentAmber }}>
                     {hoveredCavity.pin.pinCode || `#${hoveredCavity.pin.pinNumber}`}{' '}
                     {hoveredCavity.pin.label}
                   </strong>{' '}
                   · {hoveredCavity.pin.signalName} ({hoveredCavity.pin.wireColor}) ·{' '}
-                  <strong className="text-[#4ade80]">
+                  <strong className="tabular-nums" style={{ color: palette.accentEmerald }}>
                     {hoveredVoltage !== null ? `${hoveredVoltage.toFixed(2)}V` : ''}
                   </strong>
                 </>
@@ -638,27 +739,141 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                 </span>
               )
             ) : (
-              'Tap or click any numbered cavity or wire callout to inspect pinout'
+              'Click any numbered cavity or wire callout to inspect OEM terminal pinout'
             )}
           </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {/* Mobile Search Toggle */}
+          <button
+            type="button"
+            onClick={() => setIsMobileSearchOpen((v) => !v)}
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: isMobileSearchOpen || cavityQuery ? palette.accentAmber : palette.panelBorder,
+              color: isMobileSearchOpen || cavityQuery ? palette.accentAmber : palette.textSecondary,
+            }}
+            className="sm:hidden p-1 border rounded-[2px] cursor-pointer"
+            aria-label="Toggle cavity search"
+            title="Search connector cavities"
+          >
+            <Search className="w-3 h-3" />
+          </button>
+
+          {/* Quick Cavity Search (Desktop/Tablet inline) */}
+          <div
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: palette.panelBorder,
+            }}
+            className="hidden sm:flex items-center border rounded-[2px] px-1.5 py-0.5"
+          >
+            <Search className="w-2.5 h-2.5 mr-1 shrink-0" style={{ color: palette.textMuted }} />
+            <input
+              type="text"
+              value={cavityQuery}
+              onChange={(e) => setCavityQuery(e.target.value)}
+              placeholder="Pin / signal..."
+              aria-label="Filter connector cavities"
+              style={{ color: palette.textPrimary }}
+              className="w-20 bg-transparent text-[9.5px] font-mono focus:outline-none"
+            />
+            {cavityQuery && (
+              <button
+                type="button"
+                onClick={() => setCavityQuery('')}
+                style={{ color: palette.textMuted }}
+                className="cursor-pointer"
+                aria-label="Clear cavity search"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleThemeMode}
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: palette.panelBorder,
+              color: palette.textPrimary,
+            }}
+            className="px-1.5 py-1 border rounded-[2px] text-[9.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Switch Dark OEM CAD / Light Manual Paper"
+          >
+            {isLight ? (
+              <>
+                <Moon className="w-3 h-3" style={{ color: palette.accentCyan }} />
+                <span className="hidden md:inline">Dark</span>
+              </>
+            ) : (
+              <>
+                <Sun className="w-3 h-3" style={{ color: palette.accentAmber }} />
+                <span className="hidden md:inline">Paper</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadConnectorSvg}
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: palette.panelBorder,
+              color: palette.textSecondary,
+            }}
+            className="p-1 border rounded-[2px] cursor-pointer"
+            title="Download Connector CAD SVG"
+            aria-label="Download Connector SVG"
+          >
+            <Download className="w-3 h-3" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrintConnectorSvg}
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: palette.panelBorder,
+              color: palette.textSecondary,
+            }}
+            className="p-1 border rounded-[2px] cursor-pointer"
+            title="Print Connector Pinout Sheet"
+            aria-label="Print Connector Pinout"
+          >
+            <Printer className="w-3 h-3" />
+          </button>
+
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(0.85, Number((z - 0.25).toFixed(2))))}
-            className="hw-btn p-1 rounded-[2px] text-slate-200 cursor-pointer"
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: palette.panelBorder,
+              color: palette.textPrimary,
+            }}
+            className="p-1 border rounded-[2px] cursor-pointer"
             title="Zoom Out"
           >
             <ZoomOut className="w-3 h-3" />
           </button>
-          <span className="px-1 font-bold tabular-nums text-[10px] text-[#4ade80]">
+          <span
+            className="px-1 font-bold tabular-nums text-[10px]"
+            style={{ color: palette.accentEmerald }}
+          >
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(2.25, Number((z + 0.25).toFixed(2))))}
-            className="hw-btn p-1 rounded-[2px] text-slate-200 cursor-pointer"
+            style={{
+              backgroundColor: palette.wellBg,
+              borderColor: palette.panelBorder,
+              color: palette.textPrimary,
+            }}
+            className="p-1 border rounded-[2px] cursor-pointer"
             title="Zoom In"
           >
             <ZoomIn className="w-3 h-3" />
@@ -667,7 +882,12 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
             <button
               type="button"
               onClick={() => setZoom(1)}
-              className="hw-btn p-1 rounded-[2px] text-slate-200 cursor-pointer"
+              style={{
+                backgroundColor: palette.wellBg,
+                borderColor: palette.panelBorder,
+                color: palette.textPrimary,
+              }}
+              className="p-1 border rounded-[2px] cursor-pointer"
               title="Reset Zoom"
             >
               <RotateCcw className="w-3 h-3" />
@@ -676,37 +896,100 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
         </div>
       </div>
 
-      {/* Scrollable Technical Diagram Canvas */}
-      <div className="flex-1 overflow-auto flex items-center justify-start sm:justify-center p-1">
-        <svg
-          viewBox={`0 0 ${layout.width} ${layout.height}`}
-          style={{
-            width: `${zoom * 100}%`,
-            minWidth: `${Math.round(540 * zoom)}px`,
-            height: zoom === 1 ? '100%' : 'auto',
-            minHeight: '100%',
-          }}
-          className="select-none"
+      {/* Expandable Mobile Cavity Search Strip */}
+      {isMobileSearchOpen && (
+        <div
+          style={{ backgroundColor: palette.wellBg, borderColor: palette.panelBorder }}
+          className="sm:hidden flex items-center gap-2 px-2.5 py-1.5 border-b shrink-0"
         >
+          <Search className="w-3.5 h-3.5 shrink-0" style={{ color: palette.textMuted }} />
+          <input
+            type="text"
+            value={cavityQuery}
+            onChange={(e) => setCavityQuery(e.target.value)}
+            placeholder="Filter cavity pin #, label, or wire color..."
+            aria-label="Filter connector cavities mobile"
+            style={{ color: palette.textPrimary }}
+            className="flex-1 min-w-0 bg-transparent text-[11px] font-mono focus:outline-none"
+          />
+          {cavityQuery && (
+            <button
+              type="button"
+              onClick={() => setCavityQuery('')}
+              style={{ color: palette.textMuted }}
+              className="p-0.5 cursor-pointer"
+              aria-label="Clear cavity search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Scrollable Centered Technical Diagram Canvas with Pinch-Zoom */}
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        style={{ backgroundColor: palette.stageBg }}
+        className="flex-1 min-h-0 overflow-auto touch-pan-x touch-pan-y"
+      >
+        <div className="min-w-full min-h-full flex items-center justify-center p-1.5 sm:p-2">
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${layout.width} ${layout.height}`}
+            preserveAspectRatio="xMidYMid meet"
+            style={{
+              width: `${zoom * 100}%`,
+              minWidth: zoom > 1 ? `${Math.round(540 * zoom)}px` : undefined,
+              height: zoom === 1 ? '100%' : 'auto',
+              maxHeight: zoom === 1 ? '100%' : undefined,
+            }}
+            className="select-none block"
+          >
+          <defs>
+            <pattern
+              id={`oemConnectorGrid-${themeMode}`}
+              width="20"
+              height="20"
+              patternUnits="userSpaceOnUse"
+            >
+              <path
+                d="M 20 0 L 0 0 0 20"
+                fill="none"
+                stroke={palette.gridMinor}
+                strokeWidth="0.6"
+              />
+            </pattern>
+          </defs>
+
           {/* Technical Drawing Outer Plate */}
           <rect
             x="4"
             y="4"
             width={layout.width - 8}
             height={layout.height - 8}
-            rx="4"
-            fill="#eceef1"
-            stroke="#334155"
+            rx="3"
+            fill={palette.sheetBg}
+            stroke={palette.sheetBorder}
             strokeWidth="1.5"
           />
+          <rect
+            x="6"
+            y="6"
+            width={layout.width - 12}
+            height={layout.height - 12}
+            fill={`url(#oemConnectorGrid-${themeMode})`}
+          />
 
-          {/* Top Callout Wire Leaders */}
+          {/* Top Callout Wire Leaders with Color Swatches */}
           {callouts.top.map(({ cav, pin, labelX }) => {
             const isSelected =
               activePinDetail.pinNumber === pin.pinNumber && activePinDetail.plug === pin.plug;
             const cx = cav.x + cav.w / 2;
             const cy = cav.y;
-            const stemColor = isSelected ? '#d97706' : '#334155';
+            const stemColor = isSelected ? palette.accentAmber : palette.textMuted;
+            const swatch = inferSwatchHexFromWireColorText(pin.wireColor);
 
             return (
               <g
@@ -722,15 +1005,23 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                   stroke={stemColor}
                   strokeWidth={isSelected ? 1.8 : 0.9}
                 />
+                <circle
+                  cx={labelX}
+                  cy={132}
+                  r={3.2}
+                  fill={swatch}
+                  stroke={palette.wireCasingStroke}
+                  strokeWidth="0.8"
+                />
                 <circle cx={cx} cy={cy} r={2} fill={stemColor} />
                 <text
                   x={labelX}
-                  y={128}
-                  transform={`rotate(-90 ${labelX} 128)`}
-                  fontSize="8.5"
+                  y={124}
+                  transform={`rotate(-90 ${labelX} 124)`}
+                  fontSize="8.3"
                   fontFamily="monospace"
                   fontWeight="bold"
-                  fill={isSelected ? '#b45309' : '#0f172a'}
+                  fill={isSelected ? palette.accentAmber : palette.textPrimary}
                   textAnchor="start"
                 >
                   {formatCalloutLabel(pin)}
@@ -739,13 +1030,14 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
             );
           })}
 
-          {/* Bottom Callout Wire Leaders */}
+          {/* Bottom Callout Wire Leaders with Color Swatches */}
           {callouts.bottom.map(({ cav, pin, labelX }) => {
             const isSelected =
               activePinDetail.pinNumber === pin.pinNumber && activePinDetail.plug === pin.plug;
             const cx = cav.x + cav.w / 2;
             const cy = cav.y + cav.h;
-            const stemColor = isSelected ? '#d97706' : '#334155';
+            const stemColor = isSelected ? palette.accentAmber : palette.textMuted;
+            const swatch = inferSwatchHexFromWireColorText(pin.wireColor);
 
             return (
               <g
@@ -761,15 +1053,23 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                   stroke={stemColor}
                   strokeWidth={isSelected ? 1.8 : 0.9}
                 />
+                <circle
+                  cx={labelX}
+                  cy={340}
+                  r={3.2}
+                  fill={swatch}
+                  stroke={palette.wireCasingStroke}
+                  strokeWidth="0.8"
+                />
                 <circle cx={cx} cy={cy} r={2} fill={stemColor} />
                 <text
                   x={labelX}
-                  y={344}
-                  transform={`rotate(-90 ${labelX} 344)`}
-                  fontSize="8.5"
+                  y={348}
+                  transform={`rotate(-90 ${labelX} 348)`}
+                  fontSize="8.3"
                   fontFamily="monospace"
                   fontWeight="bold"
-                  fill={isSelected ? '#b45309' : '#0f172a'}
+                  fill={isSelected ? palette.accentAmber : palette.textPrimary}
                   textAnchor="end"
                 >
                   {formatCalloutLabel(pin)}
@@ -778,12 +1078,11 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
             );
           })}
 
-          {/* Connector Double-Walled Housings & Alignment Lugs */}
+          {/* Connector Double-Walled Housings & Polarization Key Lugs */}
           {layout.shrouds.map((sh, idx) => {
             const dimmed = selectedPlugFilter !== 'ALL' && selectedPlugFilter !== sh.plugId;
             return (
-              <g key={`${sh.plugId}-${idx}`} opacity={dimmed ? 0.38 : 1}>
-                {/* Alignment Key Lugs */}
+              <g key={`${sh.plugId}-${idx}`} opacity={dimmed ? 0.35 : 1}>
                 {sh.notchTop && (
                   <>
                     <rect
@@ -792,8 +1091,8 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                       width="24"
                       height="8"
                       rx="1.5"
-                      fill="#f8fafc"
-                      stroke="#1e293b"
+                      fill={palette.panelHeaderBg}
+                      stroke={palette.panelBorderStrong}
                       strokeWidth="1.5"
                     />
                     <rect
@@ -802,8 +1101,8 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                       width="24"
                       height="8"
                       rx="1.5"
-                      fill="#f8fafc"
-                      stroke="#1e293b"
+                      fill={palette.panelHeaderBg}
+                      stroke={palette.panelBorderStrong}
                       strokeWidth="1.5"
                     />
                   </>
@@ -816,8 +1115,8 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                       width="24"
                       height="8"
                       rx="1.5"
-                      fill="#f8fafc"
-                      stroke="#1e293b"
+                      fill={palette.panelHeaderBg}
+                      stroke={palette.panelBorderStrong}
                       strokeWidth="1.5"
                     />
                     <rect
@@ -826,42 +1125,42 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                       width="24"
                       height="8"
                       rx="1.5"
-                      fill="#f8fafc"
-                      stroke="#1e293b"
+                      fill={palette.panelHeaderBg}
+                      stroke={palette.panelBorderStrong}
                       strokeWidth="1.5"
                     />
                   </>
                 )}
-                {/* Outer shroud */}
+                {/* Outer molded shroud */}
                 <rect
                   x={sh.x}
                   y={sh.y}
                   width={sh.w}
                   height={sh.h}
-                  rx="8"
-                  fill="#f8fafc"
-                  stroke="#0f172a"
+                  rx="7"
+                  fill={palette.panelBg}
+                  stroke={palette.panelBorderStrong}
                   strokeWidth="2"
                 />
-                {/* Inner shroud wall */}
+                {/* Inner recessed cavity wall */}
                 <rect
                   x={sh.x + 5}
                   y={sh.y + 5}
                   width={sh.w - 10}
                   height={sh.h - 10}
-                  rx="5"
-                  fill="#f1f5f9"
-                  stroke="#334155"
-                  strokeWidth="1.2"
+                  rx="4"
+                  fill={palette.wellBg}
+                  stroke={palette.panelBorder}
+                  strokeWidth="1.1"
                 />
-                {/* Chamber label inside top margin */}
+                {/* Chamber designation label */}
                 <text
                   x={sh.x + sh.w / 2}
                   y={sh.y + sh.h + 18}
-                  fontSize="7.5"
+                  fontSize="7.8"
                   fontFamily="monospace"
                   fontWeight="bold"
-                  fill="#475569"
+                  fill={palette.textSecondary}
                   textAnchor="middle"
                 >
                   {sh.title}
@@ -870,12 +1169,23 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
             );
           })}
 
-          {/* Individual Pin Cavities */}
+          {/* Individual Pin Cavities with Terminal Contact Slot Geometry */}
           {layout.cavities.map((cav) => {
             const pin = pinMap.get(cav.key);
             const isMapped = Boolean(pin);
+            const matchesSearch =
+              !normalizedQuery ||
+              cav.displayText.toLowerCase().includes(normalizedQuery) ||
+              Boolean(
+                pin &&
+                  `${pin.pinCode ?? ''} ${pin.pinNumber} ${pin.label} ${pin.signalName} ${pin.wireColor}`
+                    .toLowerCase()
+                    .includes(normalizedQuery)
+              );
+
             const dimmed =
-              selectedPlugFilter !== 'ALL' && selectedPlugFilter !== cav.plugId;
+              (selectedPlugFilter !== 'ALL' && selectedPlugFilter !== cav.plugId) ||
+              (normalizedQuery.length > 0 && !matchesSearch);
 
             const isSelected =
               Boolean(pin) &&
@@ -889,20 +1199,29 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
               Boolean(pin?.associatedSimPinId) &&
               multimeter.blackProbe.attachedToPinId === pin!.associatedSimPinId;
 
-            let fill = '#ffffff';
-            let stroke = '#334155';
+            const liveVolt =
+              pin?.associatedSimPinId && nodeVoltages[pin.associatedSimPinId] !== undefined
+                ? nodeVoltages[pin.associatedSimPinId]
+                : null;
+
+            let fill = palette.panelBg;
+            let stroke = palette.panelBorder;
             let strokeWidth = 0.9;
-            let textColor = '#334155';
+            let textColor = palette.textMuted;
 
             if (isMapped && pin && showOverlayMarkers) {
-              fill = CATEGORY_FILL[pin.category];
+              fill = categoryFill[pin.category];
               stroke = CATEGORY_STROKE[pin.category];
               strokeWidth = 1.3;
-              textColor = '#0f172a';
+              textColor = palette.textPrimary;
+            }
+            if (normalizedQuery.length > 0 && matchesSearch) {
+              stroke = palette.accentCyan;
+              strokeWidth = 1.8;
             }
             if (isSelected) {
               fill = '#f59e0b';
-              stroke = '#0f172a';
+              stroke = isLight ? '#0f172a' : '#ffffff';
               strokeWidth = 2;
               textColor = '#0f172a';
             }
@@ -910,7 +1229,7 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
             return (
               <g
                 key={cav.key}
-                opacity={dimmed ? 0.35 : 1}
+                opacity={dimmed ? 0.28 : 1}
                 onClick={() => {
                   if (pin) onSelectPin(pin);
                 }}
@@ -928,10 +1247,22 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                   stroke={stroke}
                   strokeWidth={strokeWidth}
                 />
+                {/* Recessed Terminal Blade Contact Line for High-Current Power Blades */}
+                {cav.isPowerBlade && (
+                  <line
+                    x1={cav.x + 3}
+                    y1={cav.y + cav.h - 3.5}
+                    x2={cav.x + cav.w - 3}
+                    y2={cav.y + cav.h - 3.5}
+                    stroke={isSelected ? '#0f172a' : stroke}
+                    strokeWidth="1.3"
+                    opacity="0.7"
+                  />
+                )}
                 <text
                   x={cav.x + cav.w / 2}
-                  y={cav.y + cav.h / 2 + 2.6}
-                  fontSize={cav.isPowerBlade ? '8' : cav.displayText.length >= 3 ? '6.6' : '7.4'}
+                  y={cav.y + cav.h / 2 + (cav.isPowerBlade ? 1.4 : 2.6)}
+                  fontSize={cav.isPowerBlade ? '7.8' : cav.displayText.length >= 3 ? '6.5' : '7.3'}
                   fontFamily="monospace"
                   fontWeight={isMapped || isSelected ? 'bold' : 'normal'}
                   fill={textColor}
@@ -939,6 +1270,16 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
                 >
                   {cav.displayText}
                 </text>
+
+                {/* Live Energized Corner Micro-Dot on Mapped Active Pins */}
+                {liveVolt !== null && liveVolt > 0.4 && !isSelected && (
+                  <circle
+                    cx={cav.x + cav.w - 2.5}
+                    cy={cav.y + cav.h - 2.5}
+                    r="1.7"
+                    fill={liveVolt > 10 ? '#f59e0b' : '#22c55e'}
+                  />
+                )}
 
                 {/* Probe Attachment Markers directly on the Cavity */}
                 {isRedProbe && (
@@ -965,14 +1306,30 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
             );
           })}
 
-          {/* H.S. (Harness Side) OEM Symbol Box like Image #2 */}
+          {/* H.S. (Harness Side) OEM Symbol Box */}
           <g transform={`translate(${layout.orientationBadgeX}, ${layout.orientationBadgeY})`}>
-            <rect x="0" y="0" width="48" height="48" fill="#ffffff" stroke="#0f172a" strokeWidth="1.5" />
-            <polygon points="0,48 48,0 48,48" fill="#0f172a" />
-            <rect x="6" y="6" width="20" height="12" fill="none" stroke="#0f172a" strokeWidth="1.2" />
-            <line x1="10" y1="18" x2="10" y2="23" stroke="#0f172a" strokeWidth="1.2" />
-            <line x1="16" y1="18" x2="16" y2="23" stroke="#0f172a" strokeWidth="1.2" />
-            <line x1="22" y1="18" x2="22" y2="23" stroke="#0f172a" strokeWidth="1.2" />
+            <rect
+              x="0"
+              y="0"
+              width="48"
+              height="48"
+              fill={palette.panelBg}
+              stroke={palette.panelBorderStrong}
+              strokeWidth="1.5"
+            />
+            <polygon points="0,48 48,0 48,48" fill={palette.panelBorderStrong} />
+            <rect
+              x="6"
+              y="6"
+              width="20"
+              height="12"
+              fill="none"
+              stroke={palette.textPrimary}
+              strokeWidth="1.2"
+            />
+            <line x1="10" y1="18" x2="10" y2="23" stroke={palette.textPrimary} strokeWidth="1.2" />
+            <line x1="16" y1="18" x2="16" y2="23" stroke={palette.textPrimary} strokeWidth="1.2" />
+            <line x1="22" y1="18" x2="22" y2="23" stroke={palette.textPrimary} strokeWidth="1.2" />
             <text
               x="33"
               y="39"
@@ -985,38 +1342,70 @@ export const OemConnectorDiagram: React.FC<OemConnectorDiagramProps> = ({
               H.S.
             </text>
           </g>
-        </svg>
+          </svg>
+        </div>
       </div>
 
       {/* Bottom Color Key Legend */}
-      <div className="px-2.5 py-1 bg-[#141820] border-t border-[#2b313c] flex flex-wrap items-center justify-between gap-2 text-[9.5px] text-slate-300 shrink-0">
+      <div
+        style={{
+          backgroundColor: palette.panelHeaderBg,
+          borderColor: palette.panelBorder,
+          color: palette.textSecondary,
+        }}
+        className="px-2.5 py-1 border-t flex flex-wrap items-center justify-between gap-2 text-[9.5px] font-mono shrink-0"
+      >
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-[1px] bg-[#fee2e2] border border-[#dc2626] inline-block" />
+            <span
+              className="w-2.5 h-2.5 rounded-[1px] border inline-block"
+              style={{ backgroundColor: categoryFill.power, borderColor: CATEGORY_STROKE.power }}
+            />
             Power
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-[1px] bg-[#e2e8f0] border border-[#475569] inline-block" />
+            <span
+              className="w-2.5 h-2.5 rounded-[1px] border inline-block"
+              style={{ backgroundColor: categoryFill.ground, borderColor: CATEGORY_STROKE.ground }}
+            />
             Ground
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-[1px] bg-[#d1fae5] border border-[#059669] inline-block" />
+            <span
+              className="w-2.5 h-2.5 rounded-[1px] border inline-block"
+              style={{
+                backgroundColor: categoryFill.communication,
+                borderColor: CATEGORY_STROKE.communication,
+              }}
+            />
             CAN / K-Line
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-[1px] bg-[#dcfce7] border border-[#16a34a] inline-block" />
+            <span
+              className="w-2.5 h-2.5 rounded-[1px] border inline-block"
+              style={{
+                backgroundColor: categoryFill.sensor_in,
+                borderColor: CATEGORY_STROKE.sensor_in,
+              }}
+            />
             Sensor
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-[1px] bg-[#dbeafe] border border-[#2563eb] inline-block" />
+            <span
+              className="w-2.5 h-2.5 rounded-[1px] border inline-block"
+              style={{
+                backgroundColor: categoryFill.actuator_out,
+                borderColor: CATEGORY_STROKE.actuator_out,
+              }}
+            />
             Actuator
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-[1px] bg-[#f59e0b] border border-white inline-block" />
+            <span className="w-2.5 h-2.5 rounded-[1px] bg-[#f59e0b] border border-slate-900 inline-block" />
             Selected
           </span>
         </div>
-        <span className="text-slate-400">H.S. = Harness Side (Terminal View)</span>
+        <span style={{ color: palette.textMuted }}>H.S. = Harness Side (Terminal View)</span>
       </div>
     </div>
   );

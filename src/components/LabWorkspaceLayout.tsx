@@ -2632,7 +2632,10 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
                             benchViewportMode === "SPLIT" ? "flex-[0.92]" : "flex-1"
                           }`}
                         >
-                          <WiringCanvas {...canvasProps} />
+                          <WiringCanvas
+                            {...canvasProps}
+                            onOpenFullView={() => onNavigateTab("WIRING_DIAGRAM")}
+                          />
                         </div>
                       )}
                     </div>
@@ -2692,7 +2695,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
             aria-label="Expanded harness wiring canvas"
             className={`${fullPaneClass} flex-col`}
           >
-            <WiringCanvas {...canvasProps} expandedDiagnosticsByDefault />
+            <WiringCanvas {...canvasProps} isFullView expandedDiagnosticsByDefault />
           </section>
         )}
         {activeTab === "THREE_D_TWIN" && (
@@ -2857,7 +2860,10 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
               aria-label="Harness wiring canvas"
               className={`flex min-w-0 flex-1 flex-col overflow-hidden ${isShortContainer ? "min-h-[220px] sm:min-h-[260px]" : "min-h-[340px] sm:min-h-[360px]"}`}
             >
-              <WiringCanvas {...canvasProps} />
+              <WiringCanvas
+                {...canvasProps}
+                onOpenFullView={() => onNavigateTab("WIRING_DIAGRAM")}
+              />
             </section>
           </section>
         )}

@@ -22,18 +22,12 @@ import {
   maskUidForDiagnostics,
   probePostgresConnection,
 } from './services/connectionHealthService';
-import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
-import {
-  getOrCreateUser,
-  listDiagnosticSessionsByUid,
-  upsertDiagnosticSessionForUid,
-} from '../db/users.ts';
+import type { AuthRequest } from '../middleware/auth.ts';
 import { classifyGeminiError } from './services/geminiErrorClassifier';
 import {
   GEMINI_SDK_STANDARD_FALLBACK_MODELS,
   getFreeTierPoolSnapshot,
   getGeminiClientForApiKey,
-  getQuotaManagerSnapshot,
   hasConfiguredGeminiKeys,
   recordRouteAttemptStart,
   recordRouteFailure,
@@ -47,32 +41,13 @@ import { scrubSensitiveDataForCloud } from '../services/ai/privacyFilter';
 import {
   executeFreeTierGatewayPrompt,
   getEmergencyCloudShutoffReason,
-  getGatewayAuditLog,
   getGatewayUsageSnapshot,
   isEmergencyCloudShutoffActive,
-  recordAdminKnowledgeAuditEvent,
-  recordCredentialRotationAudit,
-  setEmergencyCloudShutoff,
-  setFreeTierModelAllowlistState,
-  setGatewayQuotaLimits,
 } from './services/geminiFreeTierGateway';
-import {
-  approveAdaptiveKnowledgeItem,
-  listAdaptiveKnowledgeQueue,
-  rejectOrSupersedeAdaptiveItem,
-} from '../services/ai/adaptiveKnowledgeEngine';
 import { validateImagePayload } from './services/imagePayloadValidator';
-import {
-  buildNhtsaProvenance,
-  decodeVinViaNhtsa,
-  fetchNhtsaRecallsAndComplaints,
-  fetchVehicleMakesAndWmiViaNhtsa,
-  maskVin,
-  NHTSA_STALE_CACHE_WARNING,
-  NHTSA_US_COVERAGE_NOTE,
-  NhtsaUpstreamError,
-  NhtsaVehicleLookupResponse,
-} from './services/nhtsaService';
+import { registerNhtsaVehicleRoutes } from './routes/nhtsaVehicleRoutes';
+import { registerAdminAiControlRoutes } from './routes/adminAiControlRoutes';
+import { registerCloudSqlRoutes } from './routes/cloudSqlRoutes';
 import {
   checkRedeemRateLimit,
   createLicenseCodeRecord,
@@ -3418,209 +3393,10 @@ Execute Google Search Grounding to retrieve ${
   );
 
   // Official NHTSA vPIC VIN Decoder, WMI/Makes Directory & Safety Recalls/Complaints Lookup
-  async function executeVinLookup(
-    rawVin: string,
-    modelYear: string | undefined,
-    includeRecalls: boolean
-  ): Promise<NhtsaVehicleLookupResponse> {
-    const vinResult = await decodeVinViaNhtsa(rawVin, modelYear);
-    const decoded = vinResult.decoded;
-
-    let recalls: NhtsaVehicleLookupResponse['recalls'] = [];
-    let complaints: NhtsaVehicleLookupResponse['complaints'] = [];
-    let complaintCount = 0;
-    let recallsCached = false;
-    let recallsStale = false;
-
-    if (includeRecalls && decoded.make && decoded.model && /^\d{4}$/.test(decoded.modelYear)) {
-      try {
-        const recallRes = await fetchNhtsaRecallsAndComplaints(
-          decoded.make,
-          decoded.model,
-          decoded.modelYear
-        );
-        recalls = recallRes.recalls;
-        complaints = recallRes.complaints;
-        complaintCount = recallRes.complaintCount;
-        recallsCached = recallRes.cached;
-        recallsStale = recallRes.stale;
-      } catch (recallErr) {
-        console.warn(
-          `[NHTSA] Non-fatal recalls/complaints lookup failed after VIN decode (${maskVin(decoded.vin)}):`,
-          recallErr instanceof Error ? recallErr.message : 'Upstream failure'
-        );
-      }
-    }
-
-    const anyStale = vinResult.stale || recallsStale;
-    return {
-      status: 'SUCCESS',
-      source: 'NHTSA_OFFICIAL_PUBLIC_API',
-      verificationStatus: 'OFFICIAL_GOVERNMENT',
-      provenance: buildNhtsaProvenance({
-        sourceName: 'NHTSA Official vPIC & Safety Recalls API',
-        sourceUrlOrRef: 'https://vpic.nhtsa.dot.gov/api/',
-        manufacturer: decoded.manufacturer || decoded.make || 'NHTSA vPIC',
-        applicableVehicle:
-          [decoded.modelYear, decoded.make, decoded.model].filter(Boolean).join(' ') ||
-          maskVin(decoded.vin),
-        engineCode: [decoded.engineModel, decoded.displacementL ? `${decoded.displacementL}L` : '']
-          .filter(Boolean)
-          .join(' '),
-        dateRetrieved: vinResult.fetchedAt,
-      }),
-      regionalNote: NHTSA_US_COVERAGE_NOTE,
-      decodedVin: decoded,
-      recalls,
-      complaints,
-      recallCount: recalls.length,
-      complaintCount,
-      cached: vinResult.cached || recallsCached,
-      stale: anyStale,
-      staleWarning: anyStale ? NHTSA_STALE_CACHE_WARNING : undefined,
-      fetchedAt: vinResult.fetchedAt,
-      expiresAt: vinResult.expiresAt,
-      timestamp: new Date().toISOString(),
-    };
-  }
-
-  app.get(
-    '/api/autoelectric/vin/:vin',
+  registerNhtsaVehicleRoutes(app, {
     requireAuthOrTrialSession,
     nhtsaRateGuard,
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const rawVin = typeof req.params.vin === 'string' ? req.params.vin : '';
-        const modelYear = typeof req.query.year === 'string' ? req.query.year : undefined;
-        const includeRecalls = req.query.includeRecalls !== '0';
-        return res.json(await executeVinLookup(rawVin, modelYear, includeRecalls));
-      } catch (err: unknown) {
-        if (err instanceof NhtsaUpstreamError) {
-          return res.status(err.statusCode).json({ error: err.message, code: 'NHTSA_ERROR' });
-        }
-        const msg = err instanceof Error ? err.message : 'NHTSA VIN lookup failed.';
-        console.error('[NHTSA] VIN decode error:', msg);
-        return res.status(502).json({
-          error: 'Unable to reach the official NHTSA VIN service right now. Please try again shortly.',
-          code: 'NHTSA_UPSTREAM_ERROR',
-        });
-      }
-    }
-  );
-
-  app.get(
-    '/api/autoelectric/vehicle/decode-vin',
-    requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const rawVin = typeof req.query.vin === 'string' ? req.query.vin : '';
-        const modelYear = typeof req.query.year === 'string' ? req.query.year : undefined;
-        const includeRecalls = req.query.includeRecalls !== '0';
-        return res.json(await executeVinLookup(rawVin, modelYear, includeRecalls));
-      } catch (err: unknown) {
-        if (err instanceof NhtsaUpstreamError) {
-          return res.status(err.statusCode).json({ error: err.message, code: 'NHTSA_ERROR' });
-        }
-        const msg = err instanceof Error ? err.message : 'NHTSA VIN lookup failed.';
-        console.error('[NHTSA] VIN decode error:', msg);
-        return res.status(502).json({
-          error: 'Unable to reach the official NHTSA VIN service right now. Please try again shortly.',
-          code: 'NHTSA_UPSTREAM_ERROR',
-        });
-      }
-    }
-  );
-
-  const handleVehicleRecallsOrComplaints = async (
-    req: AuthenticatedRequest,
-    res: express.Response,
-    mode: 'ALL' | 'RECALLS_ONLY' | 'COMPLAINTS_ONLY'
-  ) => {
-    try {
-      const make = typeof req.query.make === 'string' ? req.query.make : '';
-      const model = typeof req.query.model === 'string' ? req.query.model : '';
-      const year = typeof req.query.year === 'string' ? req.query.year : '';
-
-      const recallRes = await fetchNhtsaRecallsAndComplaints(make, model, year);
-      const recalls = mode === 'COMPLAINTS_ONLY' ? [] : recallRes.recalls;
-      const complaints = mode === 'RECALLS_ONLY' ? [] : recallRes.complaints;
-      const payload: NhtsaVehicleLookupResponse = {
-        status: 'SUCCESS',
-        source: 'NHTSA_OFFICIAL_PUBLIC_API',
-        verificationStatus: 'OFFICIAL_GOVERNMENT',
-        provenance: buildNhtsaProvenance({
-          sourceName: 'NHTSA Official Safety Recalls & ODI Complaints API',
-          sourceUrlOrRef: 'https://api.nhtsa.gov/',
-          manufacturer: make.trim(),
-          applicableVehicle: `${year.trim()} ${make.trim()} ${model.trim()}`.trim(),
-          dateRetrieved: recallRes.fetchedAt,
-        }),
-        regionalNote: NHTSA_US_COVERAGE_NOTE,
-        recalls,
-        complaints,
-        recallCount: recalls.length,
-        complaintCount: mode === 'RECALLS_ONLY' ? 0 : recallRes.complaintCount,
-        cached: recallRes.cached,
-        stale: recallRes.stale,
-        staleWarning: recallRes.stale ? NHTSA_STALE_CACHE_WARNING : undefined,
-        fetchedAt: recallRes.fetchedAt,
-        expiresAt: recallRes.expiresAt,
-        timestamp: new Date().toISOString(),
-      };
-      return res.json(payload);
-    } catch (err: unknown) {
-      if (err instanceof NhtsaUpstreamError) {
-        return res.status(err.statusCode).json({ error: err.message, code: 'NHTSA_ERROR' });
-      }
-      const msg = err instanceof Error ? err.message : 'NHTSA vehicle safety lookup failed.';
-      console.error('[NHTSA] Vehicle safety lookup error:', msg);
-      return res.status(502).json({
-        error: 'Unable to reach the official NHTSA safety lookup service right now. Please try again shortly.',
-        code: 'NHTSA_UPSTREAM_ERROR',
-      });
-    }
-  };
-
-  app.get('/api/autoelectric/recalls', requireAuthOrTrialSession, nhtsaRateGuard, (req, res) =>
-    handleVehicleRecallsOrComplaints(req, res, 'ALL')
-  );
-
-  app.get('/api/autoelectric/vehicle/recalls', requireAuthOrTrialSession, nhtsaRateGuard, (req, res) =>
-    handleVehicleRecallsOrComplaints(req, res, 'RECALLS_ONLY')
-  );
-
-  app.get('/api/autoelectric/vehicle/complaints', requireAuthOrTrialSession, nhtsaRateGuard, (req, res) =>
-    handleVehicleRecallsOrComplaints(req, res, 'COMPLAINTS_ONLY')
-  );
-
-  app.get(
-    '/api/autoelectric/vehicle/makes',
-    requireAuthOrTrialSession,
-    nhtsaRateGuard,
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const result = await fetchVehicleMakesAndWmiViaNhtsa({
-          wmi: typeof req.query.wmi === 'string' ? req.query.wmi : undefined,
-          manufacturer:
-            typeof req.query.manufacturer === 'string' ? req.query.manufacturer : undefined,
-          make: typeof req.query.make === 'string' ? req.query.make : undefined,
-          year: typeof req.query.year === 'string' ? req.query.year : undefined,
-        });
-        return res.json(result);
-      } catch (err: unknown) {
-        if (err instanceof NhtsaUpstreamError) {
-          return res.status(err.statusCode).json({ error: err.message, code: 'NHTSA_ERROR' });
-        }
-        const msg = err instanceof Error ? err.message : 'NHTSA vehicle makes lookup failed.';
-        console.error('[NHTSA] Vehicle makes lookup error:', msg);
-        return res.status(502).json({
-          error: 'Unable to reach the official NHTSA vehicle directory right now. Please try again shortly.',
-          code: 'NHTSA_UPSTREAM_ERROR',
-        });
-      }
-    }
-  );
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -3712,192 +3488,12 @@ Execute Google Search Grounding to retrieve ${
   // ==========================================================================
   // M8: ADMIN AI CONTROL CENTER ROUTES (Strictly Backend-Enforced Admin Only)
   // ==========================================================================
-  app.get('/api/autoelectric/admin/ai/overview', requirePinOrFirebaseAdmin, (_req, res) => {
-    const gateway = getGatewayUsageSnapshot();
-    const knowledgeQueue = listAdaptiveKnowledgeQueue();
-    const auditLog = getGatewayAuditLog();
-    return res.json({
-      status: 'SUCCESS',
-      gateway,
-      knowledgeAnalytics: {
-        totalCaptured: knowledgeQueue.all.length,
-        pendingReviewCount: knowledgeQueue.pendingReview.length,
-        conflictCount: knowledgeQueue.conflicts.length,
-        trustedCount: knowledgeQueue.trusted.length,
-      },
-      knowledgeQueue,
-      auditLog,
-      timestamp: new Date().toISOString(),
-    });
-  });
-
-  app.post(
-    '/api/autoelectric/admin/ai/allowlist',
+  registerAdminAiControlRoutes(app, {
     requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req: AuthenticatedRequest, res) => {
-      const { modelId, enabled, freeTierEligibilityVerified, verificationNotes } = req.body || {};
-      const result = setFreeTierModelAllowlistState({
-        modelId: typeof modelId === 'string' ? modelId : '',
-        enabled: Boolean(enabled),
-        freeTierEligibilityVerified: Boolean(freeTierEligibilityVerified),
-        verificationNotes: typeof verificationNotes === 'string' ? verificationNotes : undefined,
-        actor: resolveAdminActor(req),
-      });
-      if (!result.ok) {
-        return res.status(result.statusCode).json({
-          error: result.error,
-          code: result.statusCode === 403 ? 'ALLOWLIST_FORBIDDEN' : 'INVALID_REQUEST',
-        });
-      }
-      return res.json({
-        status: 'SUCCESS',
-        entry: result.entry,
-        gateway: getGatewayUsageSnapshot(),
-      });
-    }
-  );
-
-  app.post(
-    '/api/autoelectric/admin/ai/shutoff',
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req: AuthenticatedRequest, res) => {
-      const { active, reason } = req.body || {};
-      setEmergencyCloudShutoff({
-        active: Boolean(active),
-        reason: typeof reason === 'string' ? reason : undefined,
-        actor: resolveAdminActor(req),
-      });
-      return res.json({
-        status: 'SUCCESS',
-        gateway: getGatewayUsageSnapshot(),
-      });
-    }
-  );
-
-  app.post(
-    '/api/autoelectric/admin/ai/quota',
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req: AuthenticatedRequest, res) => {
-      const { dailyQuotaLimit, rpmLimit } = req.body || {};
-      setGatewayQuotaLimits({
-        dailyQuotaLimit: dailyQuotaLimit !== undefined ? Number(dailyQuotaLimit) : undefined,
-        rpmLimit: rpmLimit !== undefined ? Number(rpmLimit) : undefined,
-        actor: resolveAdminActor(req),
-      });
-      return res.json({
-        status: 'SUCCESS',
-        gateway: getGatewayUsageSnapshot(),
-      });
-    }
-  );
-
-  app.post(
-    '/api/autoelectric/admin/ai/credential-rotation',
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req: AuthenticatedRequest, res) => {
-      const { note, intervalDays } = req.body || {};
-      const rotation = recordCredentialRotationAudit({
-        actor: resolveAdminActor(req),
-        note: typeof note === 'string' ? note : '',
-        intervalDays: intervalDays !== undefined ? Number(intervalDays) : undefined,
-      });
-      return res.json({
-        status: 'SUCCESS',
-        credentialRotation: rotation,
-      });
-    }
-  );
-
-  app.post(
-    '/api/autoelectric/admin/ai/knowledge/approve',
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req: AuthenticatedRequest, res) => {
-      const { id, targetStatus, reviewNote } = req.body || {};
-      if (!id || typeof id !== 'string') {
-        return res.status(400).json({ error: 'Missing record id.', code: 'INVALID_REQUEST' });
-      }
-      const status = targetStatus === 'VERIFIED' ? 'VERIFIED' : 'TECHNICIAN_CONFIRMED';
-      const outcome = approveAdaptiveKnowledgeItem({
-        id,
-        targetStatus: status,
-        approverActor: resolveAdminActor(req),
-        approverRole: 'ADMIN',
-        reviewNote: typeof reviewNote === 'string' ? reviewNote : undefined,
-      });
-      if (!outcome.ok) {
-        return res.status(404).json({ error: outcome.error, code: 'RECORD_NOT_FOUND' });
-      }
-      recordAdminKnowledgeAuditEvent({
-        actor: resolveAdminActor(req),
-        action: 'KNOWLEDGE_APPROVED',
-        targetId: id,
-        detail: `Approved adaptive knowledge record as ${status}.`,
-      });
-      return res.json({
-        status: 'SUCCESS',
-        item: outcome.item,
-      });
-    }
-  );
-
-  app.post(
-    '/api/autoelectric/admin/ai/knowledge/reject',
-    requirePinOrFirebaseAdmin,
-    smallJsonParser,
-    (req: AuthenticatedRequest, res) => {
-      const { id, targetStatus, reason } = req.body || {};
-      if (!id || typeof id !== 'string') {
-        return res.status(400).json({ error: 'Missing record id.', code: 'INVALID_REQUEST' });
-      }
-      const status = targetStatus === 'SUPERSEDED' ? 'SUPERSEDED' : 'REJECTED';
-      const outcome = rejectOrSupersedeAdaptiveItem({
-        id,
-        targetStatus: status,
-        actor: resolveAdminActor(req),
-        reason: typeof reason === 'string' ? reason : 'Rejected by administrator.',
-      });
-      if (!outcome.ok) {
-        return res.status(404).json({ error: outcome.error, code: 'RECORD_NOT_FOUND' });
-      }
-      recordAdminKnowledgeAuditEvent({
-        actor: resolveAdminActor(req),
-        action: 'KNOWLEDGE_REJECTED',
-        targetId: id,
-        detail: `Marked adaptive knowledge record as ${status}.`,
-      });
-      return res.json({
-        status: 'SUCCESS',
-        item: outcome.item,
-      });
-    }
-  );
-
-  app.get('/api/autoelectric/admin/ai/audit-log', requirePinOrFirebaseAdmin, (_req, res) => {
-    return res.json({
-      status: 'SUCCESS',
-      auditLog: getGatewayAuditLog(),
-      timestamp: new Date().toISOString(),
-    });
-  });
-
-  app.get(
-    '/api/autoelectric/ai/quota-status',
     requireAuthOrTrialSession,
-    (_req: AuthenticatedRequest, res) => {
-      return res.json({
-        status: 'SUCCESS',
-        pool: getFreeTierPoolSnapshot(),
-        voiceSdkCascade: resolveVoicePriorityModelCascade(),
-        quotaManager: getQuotaManagerSnapshot(),
-        checkedAt: new Date().toISOString(),
-      });
-    }
-  );
+    smallJsonParser,
+    resolveAdminActor,
+  });
 
   app.get(
     '/api/autoelectric/diagnostics/connection-health',
@@ -4172,90 +3768,10 @@ Execute Google Search Grounding to retrieve ${
     }
   });
 
-  app.get('/api/sql/me', requireAuth, sqlRateGuard, async (req: AuthRequest, res) => {
-    try {
-      const uid = req.user?.uid;
-      if (!uid) {
-        return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
-      }
-      const user = await getOrCreateUser(
-        uid,
-        req.user?.email || '',
-        typeof req.user?.name === 'string' ? req.user.name : null
-      );
-      return res.json({ status: 'SUCCESS', user });
-    } catch (error: unknown) {
-      console.error('[CloudSQL] Failed to sync user profile:', error);
-      return res.status(500).json({
-        error: 'Failed to sync user profile.',
-        code: 'SQL_USER_SYNC_FAILED',
-      });
-    }
-  });
-
-  app.get('/api/sql/diagnostic-sessions', requireAuth, sqlRateGuard, async (req: AuthRequest, res) => {
-    try {
-      const uid = req.user?.uid;
-      if (!uid) {
-        return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
-      }
-      const sessions = await listDiagnosticSessionsByUid(uid);
-      return res.json({ status: 'SUCCESS', sessions });
-    } catch (error: unknown) {
-      console.error('[CloudSQL] Failed to list diagnostic sessions:', error);
-      return res.status(500).json({
-        error: 'Failed to load diagnostic sessions.',
-        code: 'SQL_SESSIONS_LOAD_FAILED',
-      });
-    }
-  });
-
-  app.post(
-    '/api/sql/diagnostic-sessions',
-    requireAuth,
+  registerCloudSqlRoutes(app, {
     sqlRateGuard,
     smallJsonParser,
-    async (req: AuthRequest, res) => {
-      try {
-        const uid = req.user?.uid;
-        if (!uid) {
-          return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
-        }
-        const sessionKey = typeof req.body?.sessionKey === 'string' ? req.body.sessionKey.trim() : '';
-        const vehicleMake =
-          typeof req.body?.vehicleMake === 'string' ? req.body.vehicleMake.trim() : '';
-        const vehicleModel =
-          typeof req.body?.vehicleModel === 'string' ? req.body.vehicleModel.trim() : '';
-        if (!sessionKey || !vehicleMake || !vehicleModel) {
-          return res.status(400).json({
-            error: 'sessionKey, vehicleMake, and vehicleModel are required.',
-            code: 'INVALID_SESSION_PAYLOAD',
-          });
-        }
-        const rawYear = req.body?.vehicleYear;
-        const parsedYear =
-          typeof rawYear === 'number' && Number.isInteger(rawYear) && rawYear >= 1950 && rawYear <= 2100
-            ? rawYear
-            : null;
-        const record = await upsertDiagnosticSessionForUid(uid, req.user?.email || '', {
-          sessionKey,
-          vehicleMake,
-          vehicleModel,
-          vehicleYear: parsedYear,
-          chassisCode: typeof req.body?.chassisCode === 'string' ? req.body.chassisCode : null,
-          notes: typeof req.body?.notes === 'string' ? req.body.notes : null,
-          activeDtcs: typeof req.body?.activeDtcs === 'string' ? req.body.activeDtcs : null,
-        });
-        return res.json({ status: 'SUCCESS', session: record });
-      } catch (error: unknown) {
-        console.error('[CloudSQL] Failed to save diagnostic session:', error);
-        return res.status(500).json({
-          error: 'Failed to save diagnostic session.',
-          code: 'SQL_SESSION_SAVE_FAILED',
-        });
-      }
-    }
-  );
+  });
 
   app.use('/api', (req, res) => {
     const safePath = String(req.path || '').replace(/[\u0000-\u001F\u007F]/g, '').slice(0, 120);

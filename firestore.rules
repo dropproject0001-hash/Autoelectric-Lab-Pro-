@@ -621,7 +621,7 @@ service cloud.firestore {
         data.encryptedVaultToken.size() <= 240000 &&
         data.trialCount is int && data.trialCount >= 0 && data.trialCount <= 500 &&
         data.activeCount is int && data.activeCount >= 0 && data.activeCount <= 500 &&
-        data.schemaVersion == 2 &&
+        data.schemaVersion in [2, 3] &&
         data.vaultUpdatedAtMs is number && data.vaultUpdatedAtMs >= 0 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -639,6 +639,8 @@ service cloud.firestore {
           'unusedExpiryHours', 'trialCreatedAtMs', 'unusedExpiresAtMs',
           'activatedAtMs', 'expiresAtMs', 'revokedAtMs', 'revokeReason',
           'boundDeviceLabel', 'notes', 'totalDevicesUsed', 'totalActivations',
+          'accountOrigin', 'issuedByRole', 'issuedByActor', 'allowDeviceSwitch',
+          'sessionVersion', 'lastTakeoverFromLabel', 'lastTakeoverAtMs',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) && data.id == trialId &&
@@ -654,6 +656,13 @@ service cloud.firestore {
         (!('revokedAtMs' in data) || data.revokedAtMs == null || (data.revokedAtMs is number && data.revokedAtMs >= 0)) &&
         (!('revokeReason' in data) || data.revokeReason == null || (data.revokeReason is string && data.revokeReason.size() <= 200)) &&
         (!('boundDeviceLabel' in data) || data.boundDeviceLabel == null || (data.boundDeviceLabel is string && data.boundDeviceLabel.size() <= 120)) &&
+        (!('accountOrigin' in data) || data.accountOrigin == null || data.accountOrigin in ['SELF_SERVICE', 'STAFF_ISSUED']) &&
+        (!('issuedByRole' in data) || data.issuedByRole == null || data.issuedByRole in ['SELF_SERVICE', 'SUPER_ADMIN', 'ADMIN', 'PROFESSOR']) &&
+        (!('issuedByActor' in data) || data.issuedByActor == null || (data.issuedByActor is string && data.issuedByActor.size() <= 120)) &&
+        (!('allowDeviceSwitch' in data) || data.allowDeviceSwitch is bool) &&
+        (!('sessionVersion' in data) || (data.sessionVersion is int && data.sessionVersion >= 0 && data.sessionVersion <= 1000000)) &&
+        (!('lastTakeoverFromLabel' in data) || data.lastTakeoverFromLabel == null || (data.lastTakeoverFromLabel is string && data.lastTakeoverFromLabel.size() <= 120)) &&
+        (!('lastTakeoverAtMs' in data) || data.lastTakeoverAtMs == null || (data.lastTakeoverAtMs is number && data.lastTakeoverAtMs >= 0)) &&
         data.notes is string && data.notes.size() <= 200 &&
         data.totalDevicesUsed is int && data.totalDevicesUsed >= 0 && data.totalDevicesUsed <= 100 &&
         data.totalActivations is int && data.totalActivations >= 0 && data.totalActivations <= 10000 &&

@@ -66,8 +66,8 @@ export class SignalGenerator {
   public static getInjectorWaveform(t: number, isFaulted = false, vBat = 12.6, rpm = 1200): number {
     if (isFaulted) return 0.0;
 
-    // Firing interval: 1 cycle per 2 crank revolutions per cylinder scaled cleanly (20Hz at 1200 RPM)
-    const firingHz = Math.max(4, rpm / 60.0);
+    // 4-stroke single-cylinder firing cadence: 1 event per 2 crank revolutions (10 Hz at 1200 RPM)
+    const firingHz = Math.max(2, rpm / 120.0);
     const cyclePeriod = 1.0 / firingHz;
     const rawCycle = t % cyclePeriod;
     const tCycle = rawCycle < 0 ? rawCycle + cyclePeriod : rawCycle;
@@ -77,9 +77,10 @@ export class SignalGenerator {
       // MOSFET turns ON and grounds the injector: voltage drops to ~0.2V (Vce sat)
       return 0.2;
     } else if (tCycle < pulseWidth + 0.0004) {
-      // MOSFET turns OFF: Inductor collapses, producing high-voltage flyback spike clamped at 65V
+      // MOSFET turns OFF: Inductor collapses, clamped at 65V then recovering asymptotically to vBat (tau = 100us)
       const spikePhase = (tCycle - pulseWidth) / 0.0004;
-      return 65.0 * Math.exp(-spikePhase * 3.5);
+      const clampCeiling = Math.max(vBat, 65.0);
+      return vBat + (clampCeiling - vBat) * Math.exp(-spikePhase * 4.0);
     } else {
       // Quiescent state: injector is held high at battery voltage through coil
       return vBat;
@@ -185,12 +186,12 @@ export class SignalGenerator {
       primaryLabel = 'INJ_1 Flyback / Sink (V)';
       freqHz =
         isActuatorSpinning && isInjectorFiring && !hasInjectorFault && !isHardPinFault
-          ? Math.max(4, safeRpm / 60)
+          ? Math.max(2, safeRpm / 120.0)
           : 0;
     } else if (pinId === 'ecu-pin-11') {
       signalKind = 'IGNITION_TRIGGER';
       primaryLabel = 'IGN_1 Coil Trigger (V)';
-      freqHz = isActuatorSpinning && !isHardPinFault ? Math.max(4, safeRpm / 60) : 0;
+      freqHz = isActuatorSpinning && !isHardPinFault ? Math.max(2, safeRpm / 120.0) : 0;
     } else if (pinId === 'ecu-pin-15') {
       signalKind = 'O2_LAMBDA';
       primaryLabel = 'O2 Nernst Cell (V)';
@@ -212,15 +213,21 @@ export class SignalGenerator {
       if (!isEcuActive || isHardPinFault) {
         voltage = mnaNodeVoltage;
       } else if (signalKind === 'CAN_DIFF') {
-        const canSig = SignalGenerator.getCanBusSignals(t, hasCanFault);
-        // Anchor bus idle level around live MNA node voltage so corrosion/voltage shifts remain visible
-        const mnaOffset = mnaNodeVoltage - 2.5;
-        if (pinId === 'ecu-pin-13') {
-          voltage = Math.max(0, canSig.canHigh + mnaOffset);
-          secondaryVoltage = Math.max(0, canSig.canLow + mnaOffset);
+        if (hasCanFault) {
+          // Hold faulted CAN pin faithfully at live MNA-solved DC voltage (e.g., 2.5V open terminator or 0V/12V short)
+          voltage = Math.max(0, mnaNodeVoltage);
+          secondaryVoltage = Math.max(0, mnaNodeVoltage);
         } else {
-          voltage = Math.max(0, canSig.canLow + mnaOffset);
-          secondaryVoltage = Math.max(0, canSig.canHigh + mnaOffset);
+          const canSig = SignalGenerator.getCanBusSignals(t, false);
+          // Anchor bus idle level around live MNA node voltage so corrosion/voltage shifts remain visible
+          const mnaOffset = mnaNodeVoltage - 2.5;
+          if (pinId === 'ecu-pin-13') {
+            voltage = Math.max(0, canSig.canHigh + mnaOffset);
+            secondaryVoltage = Math.max(0, canSig.canLow + mnaOffset);
+          } else {
+            voltage = Math.max(0, canSig.canLow + mnaOffset);
+            secondaryVoltage = Math.max(0, canSig.canHigh + mnaOffset);
+          }
         }
       } else if (signalKind === 'INJECTOR_PWM') {
         if (!isInjectorFiring || ckpSignalLost) {
@@ -247,7 +254,7 @@ export class SignalGenerator {
         if (ckpSignalLost) {
           voltage = Math.max(0, mnaNodeVoltage);
         } else {
-          const firingHz = Math.max(4, safeRpm / 60.0);
+          const firingHz = Math.max(2, safeRpm / 120.0);
           const period = 1.0 / firingHz;
           // Compression-TDC ignition dwell occurs ~135° (0.375 cycle) after intake injection pulse
           const rawPhase = (t + period * 0.625) % period;
@@ -659,12 +666,16 @@ export class SignalGenerator {
       if (!isEcuActive || isHardPinFault) {
         voltage = mnaNodeVoltage;
       } else if (signalKind === 'CAN_DIFF') {
-        const canSig = SignalGenerator.getCanBusSignals(t, hasCanFault);
-        const mnaOffset = mnaNodeVoltage - 2.5;
-        voltage = Math.max(
-          0,
-          (pinId === 'ecu-pin-13' ? canSig.canHigh : canSig.canLow) + mnaOffset
-        );
+        if (hasCanFault) {
+          voltage = Math.max(0, mnaNodeVoltage);
+        } else {
+          const canSig = SignalGenerator.getCanBusSignals(t, false);
+          const mnaOffset = mnaNodeVoltage - 2.5;
+          voltage = Math.max(
+            0,
+            (pinId === 'ecu-pin-13' ? canSig.canHigh : canSig.canLow) + mnaOffset
+          );
+        }
       } else if (signalKind === 'INJECTOR_PWM') {
         if (!isInjectorFiring || ckpSignalLost) {
           voltage = mnaNodeVoltage;
@@ -703,7 +714,7 @@ export class SignalGenerator {
         if (ckpSignalLost) {
           voltage = Math.max(0, mnaNodeVoltage);
         } else {
-          const firingHz = Math.max(4, safeRpm / 60.0);
+          const firingHz = Math.max(2, safeRpm / 120.0);
           const period = 1.0 / firingHz;
           const rawPhase = (t + period * 0.625) % period;
           const phase = rawPhase < 0 ? rawPhase + period : rawPhase;

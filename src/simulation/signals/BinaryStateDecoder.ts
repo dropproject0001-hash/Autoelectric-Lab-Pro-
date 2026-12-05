@@ -693,7 +693,7 @@ export function analyzePinBinaryState(
   const anomalies: SignalAnomalyNotification[] = [];
   if (isPowerOn) {
     if (isInjectorPin || isIgnitionPin) {
-      const expectedCycleHz = Math.max(4, safeRpm / 60);
+      const expectedCycleHz = Math.max(2, safeRpm / 120);
       const expectedCyclePeriodMs = 1000 / expectedCycleHz;
       const expectedTransHz = Number((expectedCycleHz * 2).toFixed(1));
       const isDriverActive = isIgnitionPin || isInjectorFiring;
