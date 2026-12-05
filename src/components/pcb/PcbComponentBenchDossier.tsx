@@ -27,7 +27,8 @@ import {
 } from '../../services/pcb/pcbVisionEnricher';
 import { toSafeExternalHttpUrl } from '../../utils/safeExternalUrl';
 import type { DetailedPcbComponent, ExtendedImageAnalysisNet } from './pcbScannerTypes';
-import { SmdResistanceRangeGauge, SmdShuntCurrentCalculator } from './SmdBenchMathWidgets';
+import { ResistanceGauge } from './ResistanceGauge';
+import { SmdShuntCurrentCalculator } from './SmdBenchMathWidgets';
 
 interface PcbBoardIntelligenceCardProps {
   boardTitle: string;
@@ -421,7 +422,7 @@ export const PcbComponentBenchDossier: React.FC<PcbComponentBenchDossierProps> =
         )}
 
         {/* Interactive DMM Resistance Range Bar right inside PART Inspector */}
-        {smd.toleranceWindow && <SmdResistanceRangeGauge window={smd.toleranceWindow} />}
+        {smd.toleranceWindow && <ResistanceGauge window={smd.toleranceWindow} />}
 
         {/* Interactive Shunt Current Calculator right inside PART Inspector */}
         {smd.kind === 'SMD_SHUNT_RESISTOR' &&

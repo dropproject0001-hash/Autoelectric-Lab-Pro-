@@ -37,11 +37,7 @@ import {
   setTrialStoreFilePathForTests,
 } from '../../server/services/trialPinService';
 import { resetLicenseStoreForTests } from '../../server/services/licenseService';
-import {
-  AUTOELECTRIC_SYSTEM_BLUEPRINT_SECTIONS,
-  generateSystemBlueprintPdf,
-  SYSTEM_BLUEPRINT_PDF_FILENAME,
-} from '../../services/systemBlueprintPdfService';
+
 
 describe('Landing Credentials & Grounded Step Tutorial Pipeline', () => {
   it('exposes complete creator credentials and RAMTi brand assets for WelcomeBenchOverlay and CredentialsModal', () => {
@@ -262,26 +258,7 @@ describe('Landing Credentials & Grounded Step Tutorial Pipeline', () => {
     }
   });
 
-  it('generates multi-page A4 vector PDF for AutoElectric Lab PRO System Blueprint and saves downloadable public file', async () => {
-    assert.equal(AUTOELECTRIC_SYSTEM_BLUEPRINT_SECTIONS.length, 4);
-    const result = await generateSystemBlueprintPdf({
-      generatedAtIso: '2026-11-26T06:00:00.000Z',
-      skipBrowserDownload: true,
-    });
-    assert.equal(result.fileName, SYSTEM_BLUEPRINT_PDF_FILENAME);
-    assert.match(result.sha256Hash, /^[a-f0-9]{64}$/);
-    assert.ok(result.pageCount >= 2);
-    assert.ok(result.pdfBytes.byteLength > 4000);
-
-    const headerAscii = Buffer.from(result.pdfBytes.slice(0, 5)).toString('ascii');
-    assert.equal(headerAscii, '%PDF-');
-
-    const publicPdfPath = path.resolve(process.cwd(), 'public', SYSTEM_BLUEPRINT_PDF_FILENAME);
-    fs.writeFileSync(publicPdfPath, Buffer.from(result.pdfBytes));
-    assert.ok(fs.existsSync(publicPdfPath));
-  });
-
-  it('restricts System Blueprint PDF download visibility exclusively to Owner account and Master Admin across Landing, Credentials Modal, and Admin Console', () => {
+  it('strictly ensures System Architecture Blueprint generator service and UI download buttons are permanently removed', () => {
     assert.equal(isVerifiedOwnerEmail('rubenllego12@gmail.com'), true);
     assert.equal(isVerifiedOwnerEmail('  RUBENLLEGO12@GMAIL.COM '), true);
     assert.equal(isVerifiedOwnerEmail('rubenlleg12@gmail.com'), false);
@@ -289,34 +266,42 @@ describe('Landing Credentials & Grounded Step Tutorial Pipeline', () => {
     assert.equal(isVerifiedOwnerEmail(null), false);
     assert.equal(isVerifiedOwnerEmail(undefined), false);
 
+    // Negative security check: systemBlueprintPdfService.ts must not exist
+    const servicePath = path.resolve(process.cwd(), 'src/services/systemBlueprintPdfService.ts');
+    assert.equal(
+      fs.existsSync(servicePath),
+      false,
+      'System Architecture Blueprint PDF service must be permanently deleted'
+    );
+
     const landingSource = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/IntroductionPinLandingPage.tsx'),
       'utf8'
     );
-    assert.ok(
-      landingSource.includes('{isMasterAdminOrOwner && (') &&
-        landingSource.includes('data-testid="download-system-blueprint-pdf-btn"'),
-      'Landing page must gate download-system-blueprint-pdf-btn behind isMasterAdminOrOwner'
+    assert.equal(
+      landingSource.includes('download-system-blueprint-pdf-btn'),
+      false,
+      'Landing page must not contain download-system-blueprint-pdf-btn'
     );
 
     const credentialsSource = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/CredentialsModal.tsx'),
       'utf8'
     );
-    assert.ok(
-      credentialsSource.includes('{canDownloadSystemBlueprint && (') &&
-        credentialsSource.includes('data-testid="credentials-download-blueprint-pdf-btn"'),
-      'CredentialsModal must gate credentials-download-blueprint-pdf-btn behind canDownloadSystemBlueprint'
+    assert.equal(
+      credentialsSource.includes('credentials-download-blueprint-pdf-btn'),
+      false,
+      'CredentialsModal must not contain credentials-download-blueprint-pdf-btn'
     );
 
     const adminConsoleSource = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/AdminLicenseModal.tsx'),
       'utf8'
     );
-    assert.ok(
-      adminConsoleSource.includes('{isMasterAdminOrOwner && (') &&
-        adminConsoleSource.includes('data-testid="admin-console-download-blueprint-pdf-btn"'),
-      'AdminLicenseModal must expose admin-console-download-blueprint-pdf-btn exclusively when isMasterAdminOrOwner is true'
+    assert.equal(
+      adminConsoleSource.includes('admin-console-download-blueprint-pdf-btn'),
+      false,
+      'AdminLicenseModal must not contain admin-console-download-blueprint-pdf-btn'
     );
 
     // Verify landing page layout realignment:

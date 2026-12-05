@@ -39,7 +39,8 @@ import {
 import type { EcuPcbComponentRole } from '../../types/ecuPcbComponentCatalog';
 import { toSafeExternalHttpUrl } from '../../utils/safeExternalUrl';
 import type { ComponentThermalProfile, DetailedPcbComponent } from './pcbScannerTypes';
-import { SmdResistanceRangeGauge, SmdShuntCurrentCalculator } from './SmdBenchMathWidgets';
+import { ResistanceGauge } from './ResistanceGauge';
+import { SmdShuntCurrentCalculator } from './SmdBenchMathWidgets';
 
 interface PcbComponentScannerPanelProps {
   boardTitle?: string;
@@ -851,7 +852,7 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
                       )}
 
                       {res.toleranceWindow && (
-                        <SmdResistanceRangeGauge window={res.toleranceWindow} />
+                        <ResistanceGauge window={res.toleranceWindow} />
                       )}
 
                       {res.kind === 'SMD_SHUNT_RESISTOR' &&

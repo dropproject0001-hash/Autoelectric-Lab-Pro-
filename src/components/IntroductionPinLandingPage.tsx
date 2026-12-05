@@ -1134,35 +1134,6 @@ export const IntroductionPinLandingPage: React.FC = () => {
                 </span>
               </div>
             </div>
-
-            {/* Direct Download for Principal System Architecture Blueprint PDF (Visible Exclusively to Owner / Master Admin) */}
-            {isMasterAdminOrOwner && (
-              <div
-                data-testid="master-admin-blueprint-download-zone"
-                className="pt-1 flex flex-wrap items-center gap-3"
-              >
-                <button
-                  type="button"
-                  data-testid="download-system-blueprint-pdf-btn"
-                  onClick={() => {
-                    void import('../services/systemBlueprintPdfService').then((m) =>
-                      m.generateSystemBlueprintPdf()
-                    );
-                  }}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#19C8F5]/55 bg-[#0E2238]/90 px-4 py-2 text-xs font-semibold text-[#EAF3FF] hover:border-[#19C8F5] hover:bg-[#14304E] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <FileDown className="h-4 w-4 text-[#19C8F5]" aria-hidden="true" />
-                  <span>Download System Blueprint (PDF)</span>
-                </button>
-                <a
-                  href="/AutoElectric_Lab_PRO_System_Blueprint.pdf"
-                  download="AutoElectric_Lab_PRO_System_Blueprint.pdf"
-                  className="font-mono text-xs text-[#91A4BD] hover:text-[#19C8F5] underline underline-offset-4 whitespace-nowrap"
-                >
-                  Direct A4 PDF File
-                </a>
-              </div>
-            )}
           </motion.div>
 
           {/* Right Column: Primary Focal Anchor — 30px Glassmorphic RAMTi PIN Verification Gate Console */}

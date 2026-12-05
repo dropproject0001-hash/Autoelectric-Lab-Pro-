@@ -10,6 +10,9 @@ import {
   type SmdResistanceWindow,
   type SmdShuntVoltageDropPoint,
 } from '../../services/pcb/smdComponentDecoder';
+import { ResistanceGauge } from './ResistanceGauge';
+
+export { ResistanceGauge };
 
 interface SmdResistanceRangeGaugeProps {
   window: SmdResistanceWindow;
