@@ -241,6 +241,14 @@ export function loadConfiguredGeminiKeysFromEnv(
 
   const unique: QuotaApiKeyConfig[] = [];
   for (const entry of rawEntries) {
+    // Reject OAuth/Vertex access tokens (AQ.*, ya29.*) which generativelanguage.googleapis.com
+    // always rejects with 401 UNAUTHENTICATED (ACCESS_TOKEN_TYPE_UNSUPPORTED).
+    if (/^(?:AQ\.|ya29\.)/i.test(entry.key)) {
+      console.warn(
+        `[QuotaManager] Skipping ${entry.label}: OAuth/access-token format is unsupported by the Gemini API key endpoint.`
+      );
+      continue;
+    }
     if (seenKeys.has(entry.key)) continue;
     seenKeys.add(entry.key);
     const slotNumber = unique.length + 1;

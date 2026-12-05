@@ -128,6 +128,17 @@ function classifyGeminiError(err, wasAborted = false) {
 }
 
 // src/server/services/imageAnalysisNormalizer.ts
+function hasValidBox(box) {
+  if (!box) return false;
+  const ymin = Number(box.ymin);
+  const xmin = Number(box.xmin);
+  const ymax = Number(box.ymax);
+  const xmax = Number(box.xmax);
+  if (!Number.isFinite(ymin) || !Number.isFinite(xmin) || !Number.isFinite(ymax) || !Number.isFinite(xmax)) {
+    return false;
+  }
+  return ymax > ymin && xmax > xmin;
+}
 function normalizeBox(box) {
   let ymin = Number(box?.ymin ?? 100);
   let xmin = Number(box?.xmin ?? 100);
@@ -190,7 +201,7 @@ function normalizeVisionPayload(parsed, meta) {
   const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.filter((w) => typeof w === "string" && w.trim().length > 0) : [];
   const rawConfidence = Number(parsed.confidenceScore ?? 0.5);
   const overallConfidence = Number.isFinite(rawConfidence) ? Math.max(0.05, Math.min(1, rawConfidence)) : 0.5;
-  const components = (parsed.components || []).map((c, idx) => {
+  const components = (parsed.components || []).filter((c) => hasValidBox(c.bbox)).map((c, idx) => {
     const safeRef = (c.refDes || `PART_${idx + 1}`).trim();
     const marking = (c.marking || "").trim() || "UNREADABLE";
     const compConfidence = Math.max(
@@ -253,7 +264,7 @@ function normalizeVisionPayload(parsed, meta) {
       ...!hasVerifiedGeometry ? { incompleteNotes: "Trace coordinates incomplete; physical continuity unverified." } : {}
     };
   }).filter((n) => n.tracePoints.length >= 2 || n.connectedComponentRefs.length >= 2);
-  const hotspots = (parsed.hotspots || []).map((h, idx) => ({
+  const hotspots = (parsed.hotspots || []).filter((h) => hasValidBox(h.bbox)).map((h, idx) => ({
     id: h.id || `ai-hotspot-${idx + 1}`,
     label: (h.label || "").trim() || "Visual Anomaly Zone (Unverified)",
     severity: ["CRITICAL", "WARNING", "INFO"].includes(h.severity || "") ? h.severity : "WARNING",
@@ -922,6 +933,12 @@ function loadConfiguredGeminiKeysFromEnv(env = process.env) {
   const keyRpdLimit = env.GEMINI_KEY_RPD_LIMIT ? parsePositiveInt(env.GEMINI_KEY_RPD_LIMIT, 1500, 10, 1e5) : void 0;
   const unique = [];
   for (const entry of rawEntries) {
+    if (/^(?:AQ\.|ya29\.)/i.test(entry.key)) {
+      console.warn(
+        `[QuotaManager] Skipping ${entry.label}: OAuth/access-token format is unsupported by the Gemini API key endpoint.`
+      );
+      continue;
+    }
     if (seenKeys.has(entry.key)) continue;
     seenKeys.add(entry.key);
     const slotNumber = unique.length + 1;
@@ -1473,8 +1490,6 @@ var GEMINI_SDK_VOICE_PRIORITY_MODELS = [
   "gemini-3.1-flash-lite"
 ];
 var GEMINI_SDK_STANDARD_FALLBACK_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
   "gemini-3.5-flash-lite"
 ];
 var DEFAULT_429_COOLDOWN_MS = 6e4;
@@ -1681,8 +1696,13 @@ function createGeminiImageAnalysisProvider() {
         );
       }
       let lastError = null;
+      const failedAuthKeys = /* @__PURE__ */ new Set();
+      const notFoundModels = /* @__PURE__ */ new Set();
       for (let i = 0; i < plan.candidates.length; i++) {
         const route = plan.candidates[i];
+        if (failedAuthKeys.has(route.keyId) || notFoundModels.has(route.model)) {
+          continue;
+        }
         const ai = getGeminiClientForApiKey(route.apiKey);
         const controller = new AbortController();
         const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
@@ -1703,6 +1723,7 @@ function createGeminiImageAnalysisProvider() {
             },
             config: {
               abortSignal: controller.signal,
+              temperature: 0,
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.OBJECT,
@@ -1873,6 +1894,11 @@ function createGeminiImageAnalysisProvider() {
             continue;
           }
           const classified = classifyGeminiError(e, controller.signal.aborted);
+          if (classified.category === "UNAUTHENTICATED" || classified.category === "PERMISSION_DENIED") {
+            failedAuthKeys.add(route.keyId);
+          } else if (classified.category === "NOT_FOUND") {
+            notFoundModels.add(route.model);
+          }
           const failureOutcome = recordRouteFailure(
             route,
             classified,
@@ -29067,8 +29093,13 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
         const modelErrors = {};
         let lastClassified = classifyGeminiError(new Error("No models attempted"));
         let observedRetryAfterSec = 0;
+        const failedAuthKeys = /* @__PURE__ */ new Set();
+        const notFoundModels = /* @__PURE__ */ new Set();
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           usedRoute = currentRoute;
           if (!attemptedModels.includes(currentRoute.model)) {
             attemptedModels.push(currentRoute.model);
@@ -29108,6 +29139,11 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
             }
           } catch (err) {
             const classified = classifyGeminiError(err, controller.signal.aborted);
+            if (classified.category === "UNAUTHENTICATED" || classified.category === "PERMISSION_DENIED") {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === "NOT_FOUND") {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
@@ -29119,9 +29155,6 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
             }
             lastClassified = classified;
             modelErrors[`${currentRoute.keyId}/${currentRoute.model}`] = `[${classified.category}/${classified.statusCode}] ${classified.rawMessage}`;
-            console.warn(
-              `[GroundedSearch] Route ${currentRoute.keyId}/${currentRoute.model} failed (${classified.category} ${classified.statusCode}): ${classified.rawMessage}`
-            );
             if (!failureResult.shouldTryNextRoute) {
               break;
             }
@@ -29542,8 +29575,13 @@ ${scrubbedKnowledge.sanitizedText}`
         }
         let lastClassified = classifyGeminiError(new Error("No transcription models attempted"));
         let observedRetryAfterSec = 0;
+        const failedAuthKeys = /* @__PURE__ */ new Set();
+        const notFoundModels = /* @__PURE__ */ new Set();
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           recordRouteAttemptStart(currentRoute);
           const ai = getGeminiClientForApiKey(currentRoute.apiKey);
           const controller = new AbortController();
@@ -29591,6 +29629,11 @@ ${scrubbedKnowledge.sanitizedText}`
             });
           } catch (innerErr) {
             const classified = classifyGeminiError(innerErr, controller.signal.aborted);
+            if (classified.category === "UNAUTHENTICATED" || classified.category === "PERMISSION_DENIED") {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === "NOT_FOUND") {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
@@ -29667,8 +29710,13 @@ ${scrubbedKnowledge.sanitizedText}`
         const prompt = cleanLocation ? `${cleanQuery} in or near ${cleanLocation}` : cleanQuery;
         let lastClassified = classifyGeminiError(new Error("No maps grounding models attempted"));
         let observedRetryAfterSec = 0;
+        const failedAuthKeys = /* @__PURE__ */ new Set();
+        const notFoundModels = /* @__PURE__ */ new Set();
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           recordRouteAttemptStart(currentRoute);
           const ai = getGeminiClientForApiKey(currentRoute.apiKey);
           try {
@@ -29723,6 +29771,11 @@ ${scrubbedKnowledge.sanitizedText}`
             });
           } catch (innerErr) {
             const classified = classifyGeminiError(innerErr);
+            if (classified.category === "UNAUTHENTICATED" || classified.category === "PERMISSION_DENIED") {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === "NOT_FOUND") {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
@@ -30150,8 +30203,13 @@ ${scrubbedKnowledge.sanitizedText}` : ""
         const attemptedKeyIds = [];
         let lastClassified = classifyGeminiError(new Error("No voice models attempted"));
         let observedRetryAfterSec = 0;
+        const failedAuthKeys = /* @__PURE__ */ new Set();
+        const notFoundModels = /* @__PURE__ */ new Set();
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           usedRoute = currentRoute;
           if (!attemptedModels.includes(currentRoute.model)) {
             attemptedModels.push(currentRoute.model);
@@ -30224,6 +30282,11 @@ ${scrubbedKnowledge.sanitizedText}` : ""
             }
           } catch (modelErr) {
             const classified = classifyGeminiError(modelErr, timedOut);
+            if (classified.category === "UNAUTHENTICATED" || classified.category === "PERMISSION_DENIED") {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === "NOT_FOUND") {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,

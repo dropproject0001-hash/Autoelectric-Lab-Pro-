@@ -1970,8 +1970,14 @@ Execute Google Search Grounding to retrieve ${
         let lastClassified = classifyGeminiError(new Error('No models attempted'));
         let observedRetryAfterSec = 0;
 
+        const failedAuthKeys = new Set<string>();
+        const notFoundModels = new Set<string>();
+
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           usedRoute = currentRoute;
           if (!attemptedModels.includes(currentRoute.model)) {
             attemptedModels.push(currentRoute.model);
@@ -2011,6 +2017,11 @@ Execute Google Search Grounding to retrieve ${
             }
           } catch (err: unknown) {
             const classified = classifyGeminiError(err, controller.signal.aborted);
+            if (classified.category === 'UNAUTHENTICATED' || classified.category === 'PERMISSION_DENIED') {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === 'NOT_FOUND') {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
@@ -2023,9 +2034,6 @@ Execute Google Search Grounding to retrieve ${
             lastClassified = classified;
             modelErrors[`${currentRoute.keyId}/${currentRoute.model}`] =
               `[${classified.category}/${classified.statusCode}] ${classified.rawMessage}`;
-            console.warn(
-              `[GroundedSearch] Route ${currentRoute.keyId}/${currentRoute.model} failed (${classified.category} ${classified.statusCode}): ${classified.rawMessage}`
-            );
             if (!failureResult.shouldTryNextRoute) {
               break;
             }
@@ -2570,8 +2578,14 @@ Execute Google Search Grounding to retrieve ${
         let lastClassified = classifyGeminiError(new Error('No transcription models attempted'));
         let observedRetryAfterSec = 0;
 
+        const failedAuthKeys = new Set<string>();
+        const notFoundModels = new Set<string>();
+
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           recordRouteAttemptStart(currentRoute);
           const ai = getGeminiClientForApiKey(currentRoute.apiKey);
 
@@ -2620,6 +2634,11 @@ Execute Google Search Grounding to retrieve ${
             });
           } catch (innerErr: unknown) {
             const classified = classifyGeminiError(innerErr, controller.signal.aborted);
+            if (classified.category === 'UNAUTHENTICATED' || classified.category === 'PERMISSION_DENIED') {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === 'NOT_FOUND') {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
@@ -2707,8 +2726,14 @@ Execute Google Search Grounding to retrieve ${
         let lastClassified = classifyGeminiError(new Error('No maps grounding models attempted'));
         let observedRetryAfterSec = 0;
 
+        const failedAuthKeys = new Set<string>();
+        const notFoundModels = new Set<string>();
+
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           recordRouteAttemptStart(currentRoute);
           const ai = getGeminiClientForApiKey(currentRoute.apiKey);
 
@@ -2764,6 +2789,11 @@ Execute Google Search Grounding to retrieve ${
             });
           } catch (innerErr: unknown) {
             const classified = classifyGeminiError(innerErr);
+            if (classified.category === 'UNAUTHENTICATED' || classified.category === 'PERMISSION_DENIED') {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === 'NOT_FOUND') {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,
@@ -3293,8 +3323,14 @@ Execute Google Search Grounding to retrieve ${
         let lastClassified = classifyGeminiError(new Error('No voice models attempted'));
         let observedRetryAfterSec = 0;
 
+        const failedAuthKeys = new Set<string>();
+        const notFoundModels = new Set<string>();
+
         for (let i = 0; i < plan.candidates.length; i++) {
           const currentRoute = plan.candidates[i];
+          if (failedAuthKeys.has(currentRoute.keyId) || notFoundModels.has(currentRoute.model)) {
+            continue;
+          }
           usedRoute = currentRoute;
           if (!attemptedModels.includes(currentRoute.model)) {
             attemptedModels.push(currentRoute.model);
@@ -3373,6 +3409,11 @@ Execute Google Search Grounding to retrieve ${
             }
           } catch (modelErr: unknown) {
             const classified = classifyGeminiError(modelErr, timedOut);
+            if (classified.category === 'UNAUTHENTICATED' || classified.category === 'PERMISSION_DENIED') {
+              failedAuthKeys.add(currentRoute.keyId);
+            } else if (classified.category === 'NOT_FOUND') {
+              notFoundModels.add(currentRoute.model);
+            }
             const failureResult = recordRouteFailure(
               currentRoute,
               classified,

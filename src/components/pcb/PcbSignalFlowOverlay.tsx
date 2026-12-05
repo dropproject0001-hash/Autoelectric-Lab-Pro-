@@ -17,6 +17,7 @@ interface PcbSignalFlowOverlayProps {
   effectiveNetId: string | null;
   isPowered: boolean;
   isSyntheticStress: boolean;
+  isUploadedPhotoBoard?: boolean;
   onSelectStage: (refDes: string, netId: string) => void;
 }
 
@@ -36,6 +37,7 @@ export const PcbSignalFlowOverlay: React.FC<PcbSignalFlowOverlayProps> = ({
   effectiveNetId,
   isPowered,
   isSyntheticStress,
+  isUploadedPhotoBoard = false,
   onSelectStage,
 }) => {
   if (stages.length === 0) return null;
@@ -55,7 +57,11 @@ export const PcbSignalFlowOverlay: React.FC<PcbSignalFlowOverlayProps> = ({
         </div>
 
         <div className="flex items-center gap-2 text-[9px] whitespace-nowrap">
-          {isSyntheticStress ? (
+          {isUploadedPhotoBoard ? (
+            <span className="text-amber-300 font-semibold">
+              UPLOADED PHYSICAL PCB · UNMEASURED (VERIFY WITH DMM)
+            </span>
+          ) : isSyntheticStress ? (
             <span className="px-1.5 py-0.5 rounded-[3px] bg-amber-950/80 border border-amber-500/70 text-amber-200 font-bold">
               SIMULATED THERMAL STRESS
             </span>
@@ -78,35 +84,49 @@ export const PcbSignalFlowOverlay: React.FC<PcbSignalFlowOverlayProps> = ({
           const isNetHighlighted = effectiveNetId === stage.primaryNetId;
           const flow = netCurrentFlowMap[stage.primaryNetId];
           const prevStage = idx > 0 ? stages[idx - 1] : null;
+          const showLiveTelemetry = !isUploadedPhotoBoard && stage.isMeasuredOnPhysicalBoard;
           const interStageDrop =
-            prevStage && isPowered
+            showLiveTelemetry && prevStage && isPowered && stage.hasSharedNetWithPrev
               ? Number((prevStage.liveVoltageV - stage.liveVoltageV).toFixed(2))
               : null;
 
-          const isCriticalTemp = stage.thermalStatus === 'CRITICAL_OVERHEAT';
-          const isWarnTemp = stage.thermalStatus === 'WARNING';
+          const isCriticalTemp = showLiveTelemetry && stage.thermalStatus === 'CRITICAL_OVERHEAT';
+          const isWarnTemp = showLiveTelemetry && stage.thermalStatus === 'WARNING';
 
           return (
             <React.Fragment key={`${stage.refDes}-${idx}`}>
               {idx > 0 && (
-                <div className="flex flex-col items-center justify-center px-0.5 shrink-0 text-[#5e7491]">
-                  <ArrowRight
-                    className={`w-3.5 h-3.5 ${
-                      flow?.isOverloaded
-                        ? 'text-rose-400'
-                        : flow?.isEnergized
-                        ? 'text-[#19C8F5]'
-                        : 'text-[#3a4d66]'
-                    }`}
-                  />
-                  {interStageDrop !== null && Math.abs(interStageDrop) >= 0.05 && (
-                    <span
-                      className={`text-[8px] tabular-nums leading-none mt-0.5 ${
-                        interStageDrop > 3 ? 'text-amber-300' : 'text-slate-400'
-                      }`}
-                    >
-                      {interStageDrop > 0 ? `-${interStageDrop.toFixed(1)}V` : `+${Math.abs(interStageDrop).toFixed(1)}V`}
-                    </span>
+                <div
+                  className="flex flex-col items-center justify-center px-0.5 shrink-0 text-[#5e7491]"
+                  title={
+                    stage.hasSharedNetWithPrev
+                      ? `Shared net: ${stage.sharedNetName}`
+                      : 'No shared net detected between these two stages'
+                  }
+                >
+                  {stage.hasSharedNetWithPrev ? (
+                    <>
+                      <ArrowRight
+                        className={`w-3.5 h-3.5 ${
+                          showLiveTelemetry && flow?.isOverloaded
+                            ? 'text-rose-400'
+                            : showLiveTelemetry && flow?.isEnergized
+                            ? 'text-[#19C8F5]'
+                            : 'text-[#64748b]'
+                        }`}
+                      />
+                      {interStageDrop !== null && Math.abs(interStageDrop) >= 0.05 && (
+                        <span
+                          className={`text-[8px] tabular-nums leading-none mt-0.5 ${
+                            interStageDrop > 3 ? 'text-amber-300' : 'text-slate-400'
+                          }`}
+                        >
+                          {interStageDrop > 0 ? `-${interStageDrop.toFixed(1)}V` : `+${Math.abs(interStageDrop).toFixed(1)}V`}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-[10px] text-[#334155]" aria-hidden="true">·</span>
                   )}
                 </div>
               )}
@@ -129,18 +149,22 @@ export const PcbSignalFlowOverlay: React.FC<PcbSignalFlowOverlayProps> = ({
                   <span className="text-[8px] font-bold tracking-[0.7px] text-[#7ea0c4] uppercase truncate">
                     {ROLE_LABELS[stage.stageRole]}
                   </span>
-                  <span
-                    className={`text-[8.5px] font-bold tabular-nums inline-flex items-center gap-0.5 shrink-0 ${
-                      isCriticalTemp
-                        ? 'text-rose-300'
-                        : isWarnTemp
-                        ? 'text-amber-300'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    {(isCriticalTemp || isWarnTemp) && <Flame className="w-2.5 h-2.5" />}
-                    {Math.round(stage.tempC)}°C
-                  </span>
+                  {showLiveTelemetry ? (
+                    <span
+                      className={`text-[8.5px] font-bold tabular-nums inline-flex items-center gap-0.5 shrink-0 ${
+                        isCriticalTemp
+                          ? 'text-rose-300'
+                          : isWarnTemp
+                          ? 'text-amber-300'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {(isCriticalTemp || isWarnTemp) && <Flame className="w-2.5 h-2.5" />}
+                      {Math.round(stage.tempC)}°C
+                    </span>
+                  ) : (
+                    <span className="text-[8px] text-slate-500 shrink-0">OPTICAL</span>
+                  )}
                 </div>
 
                 <div className="flex items-baseline justify-between gap-1.5 min-w-0">
@@ -151,29 +175,39 @@ export const PcbSignalFlowOverlay: React.FC<PcbSignalFlowOverlayProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-[#1c2b40] text-[9.5px] tabular-nums">
-                  <span
-                    className={`font-bold inline-flex items-center gap-0.5 ${
-                      !isPowered
-                        ? 'text-slate-400'
-                        : Math.abs(stage.deltaV) >= 1.2
-                        ? 'text-rose-300'
-                        : 'text-[#4ade80]'
-                    }`}
-                  >
-                    <Zap className="w-2.5 h-2.5 shrink-0" />
-                    {stage.liveVoltageV.toFixed(2)}V
-                  </span>
-                  <span
-                    className={`text-[8.5px] shrink-0 ${
-                      flow?.isOverloaded
-                        ? 'text-rose-300 font-bold'
-                        : flow?.isEnergized
-                        ? 'text-[#19C8F5]'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    {flow && flow.estimatedCurrentMa > 0 ? `${flow.estimatedCurrentMa}mA` : '0mA'}
-                  </span>
+                  {showLiveTelemetry ? (
+                    <>
+                      <span
+                        className={`font-bold inline-flex items-center gap-0.5 ${
+                          !isPowered
+                            ? 'text-slate-400'
+                            : Math.abs(stage.deltaV) >= 1.2
+                            ? 'text-rose-300'
+                            : 'text-[#4ade80]'
+                        }`}
+                      >
+                        <Zap className="w-2.5 h-2.5 shrink-0" />
+                        {stage.liveVoltageV.toFixed(2)}V
+                      </span>
+                      <span
+                        className={`text-[8.5px] shrink-0 ${
+                          flow?.isOverloaded
+                            ? 'text-rose-300 font-bold'
+                            : flow?.isEnergized
+                            ? 'text-[#19C8F5]'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {flow && flow.estimatedCurrentMa > 0 ? `${flow.estimatedCurrentMa}mA` : '0mA'}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[8.5px] text-amber-300/90 truncate">
+                      {stage.primaryNetId === 'NET_UNASSIGNED'
+                        ? 'Net unassigned'
+                        : stage.primaryNetId}
+                    </span>
+                  )}
                 </div>
               </button>
             </React.Fragment>

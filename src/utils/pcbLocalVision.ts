@@ -11,6 +11,8 @@ import {
   ImageAnalysisResult,
   PcbNormalizedBox,
 } from '../server/services/imageAnalysisTypes';
+import { isUnreadableOrUnknownMarker } from '../server/services/imageAnalysisNormalizer';
+import { enrichDetectedPcbComponents } from '../services/pcb/pcbVisionEnricher';
 
 export interface LocalPcbCvOutput {
   components: ImageAnalysisComponent[];
@@ -497,48 +499,17 @@ export function fusePcbVisionResults(
     };
   });
 
-  // Supplement with non-overlapping local CV components only when AI found parts and didn't reject image
-  if (aiHasComponents && localCv.components.length > 0) {
-    let extraIndex = 1;
-    for (const cvComp of localCv.components) {
-      if (normalizedComponents.length >= 28) break;
-      const overlaps = normalizedComponents.some((c) => computeBoxIoU(c.bbox, cvComp.bbox) > 0.18);
-      if (!overlaps) {
-        let refDes = `CV${extraIndex++}`;
-        while (existingRefs.has(refDes)) refDes = `CV${extraIndex++}`;
-        existingRefs.add(refDes);
-        normalizedComponents.push({
-          ...cvComp,
-          refDes,
-          source: 'LOCAL_CV',
-        });
-      }
-    }
-  }
-
-  // Merge Nets only if components actually exist
+  // Keep AI vision results clean when AI succeeded; never pollute with noisy Local CV shadow boxes
+  // or synthetic left-to-right edge-ridge nets. Local CV runs cleanly as the offline fallback.
   const rawNets: ImageAnalysisNet[] =
     normalizedComponents.length === 0
       ? []
-      : aiResult && aiResult.nets && aiResult.nets.length > 0
-      ? [...aiResult.nets]
+      : aiHasComponents
+      ? [...(aiResult?.nets || [])]
       : [...localCv.nets];
 
-  if (
-    normalizedComponents.length > 0 &&
-    aiResult &&
-    aiResult.nets &&
-    aiResult.nets.length < 3 &&
-    localCv.nets.length > 0
-  ) {
-    for (const cvNet of localCv.nets) {
-      if (!rawNets.some((n) => n.name === cvNet.name)) {
-        rawNets.push(cvNet);
-      }
-    }
-  }
-
   // Synchronize component pinSpecs with net connectedComponentRefs without fabricating geometry
+  // and WITHOUT shorting unassigned pins onto the same net.
   const netByName = new Map<string, ImageAnalysisNet>();
   for (const net of rawNets) {
     const cleanPoints = (net.tracePoints || []).map((pt) => ({
@@ -584,21 +555,19 @@ export function fusePcbVisionResults(
         if (net && !net.connectedComponentRefs.includes(comp.refDes)) {
           net.connectedComponentRefs.push(comp.refDes);
         }
-      } else {
-        const matchingNet = Array.from(netByName.values()).find((n) =>
-          n.connectedComponentRefs.includes(comp.refDes)
-        );
-        if (matchingNet) {
-          pin.connectedNetId = matchingNet.name;
-        }
       }
     }
   }
 
-  // Merge Hotspots (AI + Local CV deduplicated)
+  // Merge Hotspots: use AI hotspots when AI succeeded (avoid false-positive dark-cap/shadow burns),
+  // and Local CV hotspots when running in offline Local CV fallback mode.
   const mergedHotspots: ImageAnalysisHotspot[] = [];
   const candidateHotspots =
-    normalizedComponents.length === 0 ? aiResult?.hotspots || [] : [...(aiResult?.hotspots || []), ...localCv.hotspots];
+    normalizedComponents.length === 0
+      ? []
+      : aiHasComponents
+      ? [...(aiResult?.hotspots || [])]
+      : [...localCv.hotspots];
   for (const h of candidateHotspots) {
     const clampedBox = clampBbox(h.bbox, 12);
     const duplicate = mergedHotspots.some((existing) => computeBoxIoU(existing.bbox, clampedBox) > 0.35);
@@ -622,25 +591,39 @@ export function fusePcbVisionResults(
     );
   }
 
+  const enrichment = enrichDetectedPcbComponents(normalizedComponents);
+  const enrichedComponents = enrichment.components;
+  const enrichSummaryParts: string[] = [];
+  if (enrichment.oemEnrichedCount > 0) {
+    enrichSummaryParts.push(`${enrichment.oemEnrichedCount} OEM IC(s)`);
+  }
+  if (enrichment.smdEnrichedCount > 0) {
+    enrichSummaryParts.push(`${enrichment.smdEnrichedCount} SMD code(s)`);
+  }
+  const enrichSuffix =
+    enrichSummaryParts.length > 0
+      ? ` · Local DB cross-checked: ${enrichSummaryParts.join(', ')}`
+      : '';
+
   return {
     documentType: aiResult?.documentType || 'pcb',
     confidenceScore:
-      normalizedComponents.length === 0
+      enrichedComponents.length === 0
         ? 0.1
         : aiHasComponents
         ? aiResult!.confidenceScore
         : 0.45,
     detectionMethod: aiHasComponents ? 'AI_ANALYZED' : 'MANUAL_ONLY',
     analysisSummary: aiHasComponents
-      ? `${aiResult!.analysisSummary} (+ Local CV: ${mergedHotspots.length} hotspot(s))`
-      : localCv.analysisSummary,
-    components: normalizedComponents,
+      ? `${aiResult!.analysisSummary}${enrichSuffix}`
+      : `${localCv.analysisSummary}${enrichSuffix}`,
+    components: enrichedComponents,
     terminals: aiResult?.terminals || [],
     nets: finalNets,
     hotspots: mergedHotspots,
     warnings,
     model: aiResult?.model || 'local-cv-sobel-v1',
-    provider: aiHasComponents ? `${aiResult!.provider}+local-cv` : 'local-cv',
+    provider: aiHasComponents ? `${aiResult!.provider}+local-db` : 'local-cv',
   };
 }
 
@@ -666,8 +649,8 @@ export async function cropPcbRegionToJpegBase64(
   const sw = Math.max(16, Math.min(natW - sx, Math.ceil(((regionBox.xmax - regionBox.xmin) / 1000) * natW)));
   const sh = Math.max(16, Math.min(natH - sy, Math.ceil(((regionBox.ymax - regionBox.ymin) / 1000) * natH)));
 
-  const MAX_CROP_DIM = 1024;
-  const scale = Math.min(2, MAX_CROP_DIM / Math.max(sw, sh));
+  const MAX_CROP_DIM = 1600;
+  const scale = Math.min(1.5, MAX_CROP_DIM / Math.max(sw, sh));
   const outW = Math.max(32, Math.round(sw * scale));
   const outH = Math.max(32, Math.round(sh * scale));
 
@@ -680,9 +663,11 @@ export async function cropPcbRegionToJpegBase64(
     if (!ctx) {
       throw new Error('Canvas 2D context unavailable for macro crop');
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
     const localCv = runLocalPcbCv(canvas, 240, 180);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
     const imageBase64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
     return { imageBase64, mimeType: 'image/jpeg', localCv };
   } finally {
@@ -736,16 +721,55 @@ export function mergeMacroCropResults(
     if (matchIdx >= 0) {
       const prev = nextComponents[matchIdx];
       refRenameMap.set(rawComp.refDes, prev.refDes);
+      const cropHasLegibleMarking = !isUnreadableOrUnknownMarker(rawComp.marking);
+      const prevHasLegibleMarking = !isUnreadableOrUnknownMarker(prev.marking);
+      const cropHasBetterDecoded =
+        Boolean(rawComp.decodedValue) && !isUnreadableOrUnknownMarker(rawComp.decodedValue);
+      const cropHasRealPkg =
+        Boolean(rawComp.packageType) &&
+        !rawComp.packageType.toUpperCase().includes('UNKNOWN') &&
+        !rawComp.packageType.toLowerCase().includes('unverified');
+      const cropHasRealFunction =
+        Boolean(rawComp.circuitFunction) &&
+        !rawComp.circuitFunction.toLowerCase().startsWith('unverified') &&
+        !rawComp.circuitFunction.toLowerCase().includes('contrast-detected');
+      const cropHasRealVoltage =
+        Boolean(rawComp.operatingVoltageRange) &&
+        !isUnreadableOrUnknownMarker(rawComp.operatingVoltageRange);
+      const cropHasRealCurrent =
+        Boolean(rawComp.maxCurrentRating) &&
+        !isUnreadableOrUnknownMarker(rawComp.maxCurrentRating);
+
       nextComponents[matchIdx] = {
         ...prev,
-        marking: rawComp.marking && rawComp.marking !== 'LOCAL-CV' ? rawComp.marking : prev.marking,
-        decodedValue: rawComp.decodedValue || prev.decodedValue,
-        packageType: rawComp.packageType || prev.packageType,
-        circuitFunction: rawComp.circuitFunction || prev.circuitFunction,
-        datasheetSummary: rawComp.datasheetSummary || prev.datasheetSummary,
-        operatingVoltageRange: rawComp.operatingVoltageRange || prev.operatingVoltageRange,
-        maxCurrentRating: rawComp.maxCurrentRating || prev.maxCurrentRating,
-        pinSpecs: rawComp.pinSpecs && rawComp.pinSpecs.length >= (prev.pinSpecs?.length || 0) ? rawComp.pinSpecs : prev.pinSpecs,
+        marking: cropHasLegibleMarking
+          ? rawComp.marking
+          : prevHasLegibleMarking
+          ? prev.marking
+          : rawComp.marking || prev.marking,
+        decodedValue: cropHasBetterDecoded ? rawComp.decodedValue : prev.decodedValue,
+        packageType: cropHasRealPkg ? rawComp.packageType : prev.packageType,
+        circuitFunction: cropHasRealFunction ? rawComp.circuitFunction : prev.circuitFunction,
+        datasheetSummary:
+          cropHasLegibleMarking && rawComp.datasheetSummary
+            ? rawComp.datasheetSummary
+            : prev.datasheetSummary,
+        operatingVoltageRange: cropHasRealVoltage
+          ? rawComp.operatingVoltageRange
+          : prev.operatingVoltageRange,
+        maxCurrentRating: cropHasRealCurrent ? rawComp.maxCurrentRating : prev.maxCurrentRating,
+        pinSpecs:
+          cropHasLegibleMarking &&
+          rawComp.pinSpecs &&
+          rawComp.pinSpecs.length >= (prev.pinSpecs?.length || 0)
+            ? rawComp.pinSpecs
+            : prev.pinSpecs,
+        verificationStatus:
+          prev.verificationStatus === 'VERIFIED'
+            ? 'VERIFIED'
+            : cropHasLegibleMarking
+            ? rawComp.verificationStatus
+            : prev.verificationStatus,
         confidenceScore: Math.max(prev.confidenceScore, rawComp.confidenceScore),
       };
       updatedCount++;
@@ -801,8 +825,10 @@ export function mergeMacroCropResults(
     }
   }
 
+  const enrichedAfterMerge = enrichDetectedPcbComponents(nextComponents).components;
+
   return {
-    components: nextComponents,
+    components: enrichedAfterMerge,
     nets: nextNets,
     hotspots: nextHotspots,
     addedCount,

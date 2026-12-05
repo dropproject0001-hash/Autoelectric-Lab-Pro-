@@ -19,6 +19,7 @@ import {
   Globe,
   Link2,
   Plus,
+  RotateCw,
   Search,
   ShieldAlert,
   Thermometer,
@@ -307,8 +308,8 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
                   </button>
                 </div>
 
-                {/* Verification Status Button */}
-                <div>
+                {/* Verification Status & IC Orientation Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => onVerifyComponent(selectedComponent.refDes)}
@@ -325,7 +326,37 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
                         : 'Unverified observation'}
                     </span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextDeg = (((selectedComponent.rotationDeg ?? 0) + 90) % 360) as
+                        | 0
+                        | 90
+                        | 180
+                        | 270;
+                      onUpdateComponentField(selectedComponent.refDes, {
+                        rotationDeg: nextDeg,
+                      });
+                    }}
+                    className="hw-btn min-h-[30px] px-2.5 py-1 rounded-[3px] text-[10.5px] font-mono text-slate-200 hover:text-amber-300 inline-flex items-center gap-1.5 transition cursor-pointer tabular-nums"
+                    title="Rotate Pin-1 index and pinout pads 90° clockwise to match physical IC orientation"
+                  >
+                    <RotateCw className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Rotate ({selectedComponent.rotationDeg ?? 0}°)</span>
+                  </button>
                 </div>
+
+                {selectedComponent.enrichmentNote && (
+                  <div className="border-l-2 border-emerald-500/75 pl-2.5 py-0.5 text-[10.5px] text-emerald-200/95 leading-snug">
+                    <span className="font-mono text-[9.5px] uppercase tracking-[0.8px] text-emerald-400 font-bold mr-1.5">
+                      {selectedComponent.enrichmentSource === 'OEM_CATALOG'
+                        ? 'OEM Catalog Match'
+                        : 'SMD Code Match'}
+                    </span>
+                    <span className="text-slate-200">{selectedComponent.enrichmentNote}</span>
+                  </div>
+                )}
 
                 {selectedComponent.verificationStatus === 'UNKNOWN' && (
                   <div className="px-2.5 py-2 rounded-[3px] bg-amber-950/50 border border-amber-500/60 text-[10.5px] text-amber-200 leading-snug">

@@ -952,8 +952,28 @@ export function auditPcbDiagnostics(params: {
   return findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
 
+function rotateUnitPointCw(
+  u: number,
+  v: number,
+  rotationDeg: 0 | 90 | 180 | 270
+): { u: number; v: number } {
+  switch (rotationDeg) {
+    case 90:
+      return { u: 1 - v, v: u };
+    case 180:
+      return { u: 1 - u, v: 1 - v };
+    case 270:
+      return { u: v, v: 1 - u };
+    case 0:
+    default:
+      return { u, v };
+  }
+}
+
 /**
  * Computes physical pin marker coordinates along component package edges (0..1000 normalized).
+ * Supports 4-sided JEDEC QFP/QFN/LQFP/16+ pin packages, 3-pin SOT-23, 5-pin TO-263,
+ * dual-in-line SOIC/TSSOP, 2-pin passives, and clockwise 0°/90°/180°/270° rotation.
  */
 export function computeComponentPinCoords(
   comp: ImageAnalysisComponent,
@@ -962,35 +982,107 @@ export function computeComponentPinCoords(
 ): TracePoint {
   const { xmin, ymin, xmax, ymax } = comp.bbox;
   const pkg = (comp.packageType || '').toUpperCase();
+  const rot = (comp.rotationDeg ?? 0) as 0 | 90 | 180 | 270;
+  const safeTotal = Math.max(1, totalPins);
 
-  if (pkg.includes('SOIC') || pkg.includes('QFP') || totalPins === 8) {
-    const half = Math.ceil(totalPins / 2);
-    if (pinIndex < half) {
-      const ratio = (pinIndex + 0.5) / Math.max(1, half);
-      return { x: xmin, y: Math.round(ymin + (ymax - ymin) * ratio) };
+  let u = 0;
+  let v = 0.5;
+
+  const isQuadPackage =
+    pkg.includes('QFP') ||
+    pkg.includes('QFN') ||
+    pkg.includes('PLCC') ||
+    pkg.includes('BGA') ||
+    safeTotal >= 16;
+
+  if (isQuadPackage && safeTotal >= 4) {
+    // Standard JEDEC counter-clockwise 4-sided pin numbering: Left -> Bottom -> Right -> Top
+    const base = Math.floor(safeTotal / 4);
+    const rem = safeTotal % 4;
+    const sideCounts = [
+      base + (rem > 0 ? 1 : 0),
+      base + (rem > 1 ? 1 : 0),
+      base + (rem > 2 ? 1 : 0),
+      base,
+    ];
+    let remaining = pinIndex;
+    if (remaining < sideCounts[0]) {
+      u = 0;
+      v = (remaining + 0.5) / Math.max(1, sideCounts[0]);
+    } else if ((remaining -= sideCounts[0]) < sideCounts[1]) {
+      u = (remaining + 0.5) / Math.max(1, sideCounts[1]);
+      v = 1;
+    } else if ((remaining -= sideCounts[1]) < sideCounts[2]) {
+      u = 1;
+      v = 1 - (remaining + 0.5) / Math.max(1, sideCounts[2]);
     } else {
-      const rightIdx = totalPins - 1 - pinIndex;
-      const ratio = (rightIdx + 0.5) / Math.max(1, totalPins - half);
-      return { x: xmax, y: Math.round(ymin + (ymax - ymin) * ratio) };
+      remaining -= sideCounts[2];
+      u = 1 - (remaining + 0.5) / Math.max(1, sideCounts[3]);
+      v = 0;
+    }
+  } else if (pkg.includes('TO-263') || pkg.includes('D2PAK') || safeTotal === 5) {
+    u = 0;
+    v = (pinIndex + 0.5) / safeTotal;
+  } else if (pkg.includes('SOT-23') || pkg.includes('SOT23') || safeTotal === 3) {
+    if (pinIndex === 0) {
+      u = 0;
+      v = 0.25;
+    } else if (pinIndex === 1) {
+      u = 0;
+      v = 0.75;
+    } else {
+      u = 1;
+      v = 0.5;
+    }
+  } else if (
+    pkg.includes('SOIC') ||
+    pkg.includes('SOP') ||
+    pkg.includes('TSSOP') ||
+    pkg.includes('DIP') ||
+    safeTotal >= 4
+  ) {
+    const half = Math.ceil(safeTotal / 2);
+    if (pinIndex < half) {
+      u = 0;
+      v = (pinIndex + 0.5) / Math.max(1, half);
+    } else {
+      const rightIdx = safeTotal - 1 - pinIndex;
+      u = 1;
+      v = (rightIdx + 0.5) / Math.max(1, safeTotal - half);
+    }
+  } else {
+    const w = xmax - xmin;
+    const h = ymax - ymin;
+    if (w >= h) {
+      u = pinIndex === 0 ? 0 : 1;
+      v = 0.5;
+    } else {
+      u = 0.5;
+      v = pinIndex === 0 ? 0 : 1;
     }
   }
 
-  if (pkg.includes('TO-263') || totalPins === 5) {
-    const ratio = (pinIndex + 0.5) / totalPins;
-    return { x: xmin, y: Math.round(ymin + (ymax - ymin) * ratio) };
-  }
-
-  const w = xmax - xmin;
-  const h = ymax - ymin;
-  if (w >= h) {
-    return {
-      x: pinIndex === 0 ? xmin : xmax,
-      y: Math.round((ymin + ymax) / 2),
-    };
-  }
+  const rotated = rotateUnitPointCw(u, v, rot);
   return {
-    x: Math.round((xmin + xmax) / 2),
-    y: pinIndex === 0 ? ymin : ymax,
+    x: Math.round(xmin + rotated.u * (xmax - xmin)),
+    y: Math.round(ymin + rotated.v * (ymax - ymin)),
+  };
+}
+
+/**
+ * Computes the inset Pin-1 index dot coordinate (0..1000 normalized) for multi-pin ICs (>= 3 pins),
+ * aligned with the component's clockwise rotationDeg so technicians can verify orientation visually.
+ */
+export function computePin1MarkerCoords(comp: ImageAnalysisComponent): TracePoint | null {
+  const totalPins = comp.pinSpecs?.length ?? 0;
+  if (totalPins < 3) return null;
+  const { xmin, ymin, xmax, ymax } = comp.bbox;
+  const rot = (comp.rotationDeg ?? 0) as 0 | 90 | 180 | 270;
+  // Unrotated Pin-1 sits near the top-left inset corner (u = 0.16, v = 0.16)
+  const rotated = rotateUnitPointCw(0.16, 0.16, rot);
+  return {
+    x: Math.round(xmin + rotated.u * (xmax - xmin)),
+    y: Math.round(ymin + rotated.v * (ymax - ymin)),
   };
 }
 
@@ -2401,19 +2493,51 @@ export interface PcbSignalFlowStageNode {
   deltaV: number;
   tempC: number;
   thermalStatus: ComponentThermalProfile['status'];
+  /** True only when consecutive stages actually share a detected electrical net. */
+  hasSharedNetWithPrev: boolean;
+  sharedNetName?: string;
+  /** False on uploaded physical PCB photos that have not been probed with a physical instrument. */
+  isMeasuredOnPhysicalBoard: boolean;
 }
 
 /**
  * Extracts an ordered upstream-to-downstream schematic stage pipeline from the active PCB board
- * for synchronized PCB-to-Schematic visualization.
+ * for synchronized PCB-to-Schematic visualization, verifying true net-sharing between consecutive stages.
  */
 export function buildPcbSignalFlowStages(params: {
   components: ImageAnalysisComponent[];
+  nets?: ImageAnalysisNet[];
   thermalMap: Record<string, ComponentThermalProfile>;
   nodeVoltages?: Record<string, number>;
   powerSupply?: PowerSupplyState;
+  isUploadedUnmeasuredBoard?: boolean;
 }): PcbSignalFlowStageNode[] {
-  const { components, thermalMap, nodeVoltages, powerSupply } = params;
+  const {
+    components,
+    nets = [],
+    thermalMap,
+    nodeVoltages,
+    powerSupply,
+    isUploadedUnmeasuredBoard = false,
+  } = params;
+
+  const compNetsMap = new Map<string, Set<string>>();
+  for (const c of components) {
+    const set = new Set<string>();
+    for (const p of c.pinSpecs || []) {
+      if (p.connectedNetId && p.connectedNetId !== 'NET_UNASSIGNED') {
+        set.add(p.connectedNetId);
+      }
+    }
+    compNetsMap.set(c.refDes, set);
+  }
+  for (const net of nets) {
+    if (!net.name || net.name === 'NET_UNASSIGNED') continue;
+    for (const ref of net.connectedComponentRefs || []) {
+      const set = compNetsMap.get(ref);
+      if (set) set.add(net.name);
+    }
+  }
 
   const classifyStage = (comp: ImageAnalysisComponent): {
     role: PcbSignalFlowStageNode['stageRole'];
@@ -2431,7 +2555,8 @@ export function buildPcbSignalFlowStages(params: {
       cat.includes('SHUNT') ||
       cat.includes('IND') ||
       comp.refDes.startsWith('C') ||
-      comp.refDes.startsWith('R')
+      comp.refDes.startsWith('R') ||
+      comp.refDes.startsWith('L')
     ) {
       return { role: 'FILTER_PASSIVE', order: 4 };
     }
@@ -2449,7 +2574,7 @@ export function buildPcbSignalFlowStages(params: {
     return { role: 'OUTPUT', order: 5 };
   };
 
-  return components
+  const ordered = components
     .map((comp) => {
       const stage = classifyStage(comp);
       const nonGndPin =
@@ -2458,27 +2583,53 @@ export function buildPcbSignalFlowStages(params: {
         ) ?? comp.pinSpecs?.[0];
       const netId = nonGndPin?.connectedNetId ?? 'NET_UNASSIGNED';
       const nomV = nonGndPin?.nominalVoltage ?? 0;
-      const mna = resolvePcbNetToMnaNode(netId, nomV, nodeVoltages, powerSupply);
+      const mna = isUploadedUnmeasuredBoard
+        ? { voltage: 0, mnaNodeId: 'UNMEASURED_UPLOADED_PCB' }
+        : resolvePcbNetToMnaNode(netId, nomV, nodeVoltages, powerSupply);
       const th = thermalMap[comp.refDes];
+      const stageNode: PcbSignalFlowStageNode = {
+        refDes: comp.refDes,
+        marking: comp.marking || comp.category,
+        category: comp.category,
+        stageRole: stage.role,
+        primaryNetId: netId,
+        liveVoltageV: Number(mna.voltage.toFixed(2)),
+        nominalVoltageV: Number(nomV.toFixed(2)),
+        deltaV: isUploadedUnmeasuredBoard ? 0 : Number((mna.voltage - nomV).toFixed(2)),
+        tempC: isUploadedUnmeasuredBoard ? 25 : th?.tempC ?? 25,
+        thermalStatus: isUploadedUnmeasuredBoard ? 'NOMINAL' : th?.status ?? 'NOMINAL',
+        hasSharedNetWithPrev: false,
+        isMeasuredOnPhysicalBoard: !isUploadedUnmeasuredBoard,
+      };
       return {
         order: stage.order,
         xPos: comp.bbox.xmin,
-        node: {
-          refDes: comp.refDes,
-          marking: comp.marking || comp.category,
-          category: comp.category,
-          stageRole: stage.role,
-          primaryNetId: netId,
-          liveVoltageV: Number(mna.voltage.toFixed(2)),
-          nominalVoltageV: Number(nomV.toFixed(2)),
-          deltaV: Number((mna.voltage - nomV).toFixed(2)),
-          tempC: th?.tempC ?? 25,
-          thermalStatus: th?.status ?? 'NOMINAL',
-        } satisfies PcbSignalFlowStageNode,
+        node: stageNode,
       };
     })
     .sort((a, b) => a.order - b.order || a.xPos - b.xPos)
     .map((entry) => entry.node);
+
+  // Mark consecutive stages that genuinely share a detected electrical net
+  for (let i = 1; i < ordered.length; i++) {
+    const prevNets = compNetsMap.get(ordered[i - 1].refDes);
+    const currNets = compNetsMap.get(ordered[i].refDes);
+    if (prevNets && currNets) {
+      let shared: string | undefined;
+      for (const n of currNets) {
+        if (prevNets.has(n) && !n.toUpperCase().includes('GND')) {
+          shared = n;
+          break;
+        }
+      }
+      if (shared) {
+        ordered[i].hasSharedNetWithPrev = true;
+        ordered[i].sharedNetName = shared;
+      }
+    }
+  }
+
+  return ordered;
 }
 
 

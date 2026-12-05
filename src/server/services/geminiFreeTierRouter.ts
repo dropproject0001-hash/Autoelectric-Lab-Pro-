@@ -30,8 +30,6 @@ export const GEMINI_SDK_VOICE_PRIORITY_MODELS = [
 ] as const;
 
 export const GEMINI_SDK_STANDARD_FALLBACK_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
   'gemini-3.5-flash-lite',
 ] as const;
 

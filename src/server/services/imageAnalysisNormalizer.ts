@@ -65,6 +65,23 @@ export interface RawVisionPayload {
   warnings?: string[];
 }
 
+export function hasValidBox(box?: Partial<PcbNormalizedBox>): boolean {
+  if (!box) return false;
+  const ymin = Number(box.ymin);
+  const xmin = Number(box.xmin);
+  const ymax = Number(box.ymax);
+  const xmax = Number(box.xmax);
+  if (
+    !Number.isFinite(ymin) ||
+    !Number.isFinite(xmin) ||
+    !Number.isFinite(ymax) ||
+    !Number.isFinite(xmax)
+  ) {
+    return false;
+  }
+  return ymax > ymin && xmax > xmin;
+}
+
 export function normalizeBox(box?: Partial<PcbNormalizedBox>): PcbNormalizedBox {
   let ymin = Number(box?.ymin ?? 100);
   let xmin = Number(box?.xmin ?? 100);
@@ -170,7 +187,9 @@ export function normalizeVisionPayload(
     ? Math.max(0.05, Math.min(1, rawConfidence))
     : 0.5;
 
-  const components: ImageAnalysisComponent[] = (parsed.components || []).map((c, idx) => {
+  const components: ImageAnalysisComponent[] = (parsed.components || [])
+    .filter((c) => hasValidBox(c.bbox))
+    .map((c, idx) => {
     const safeRef = (c.refDes || `PART_${idx + 1}`).trim();
     const marking = (c.marking || '').trim() || 'UNREADABLE';
     const compConfidence = Math.max(
@@ -269,7 +288,9 @@ export function normalizeVisionPayload(
           })
           .filter((n) => n.tracePoints.length >= 2 || n.connectedComponentRefs.length >= 2);
 
-  const hotspots: ImageAnalysisHotspot[] = (parsed.hotspots || []).map((h, idx) => ({
+  const hotspots: ImageAnalysisHotspot[] = (parsed.hotspots || [])
+    .filter((h) => hasValidBox(h.bbox))
+    .map((h, idx) => ({
     id: h.id || `ai-hotspot-${idx + 1}`,
     label: (h.label || '').trim() || 'Visual Anomaly Zone (Unverified)',
     severity: (['CRITICAL', 'WARNING', 'INFO'].includes(h.severity || '')

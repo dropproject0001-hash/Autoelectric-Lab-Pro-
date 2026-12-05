@@ -40,6 +40,7 @@ import {
   measureDualProbePcb,
   auditPcbDiagnostics,
   computeComponentPinCoords,
+  computePin1MarkerCoords,
   computeContinuousTracePath,
   reconcilePcbNets,
   updatePcbComponentPin,
@@ -98,6 +99,7 @@ import { PcbInspectorSidebar } from './pcb/PcbInspectorSidebar';
 import { PcbThermalCanvasLayer } from './pcb/PcbThermalCanvasLayer';
 import { PcbMicroscopeLoupe } from './pcb/PcbMicroscopeLoupe';
 import { PcbSignalFlowOverlay } from './pcb/PcbSignalFlowOverlay';
+import { PcbSchematicDiagramView } from './pcb/PcbSchematicDiagramView';
 import type {
   ClickedDatasheetNodeState,
   DetailedPcbComponent,
@@ -161,6 +163,9 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   );
   const [boardAspect, setBoardAspect] = useState<number>(4 / 3); // width / height
   const [showPhotoTexture, setShowPhotoTexture] = useState<boolean>(true);
+  const [isUploadedPhotoBoard, setIsUploadedPhotoBoard] = useState<boolean>(false);
+  const [canvasViewMode, setCanvasViewMode] = useState<'BOARD' | 'SCHEMATIC'>('BOARD');
+  const [visionFallbackNotice, setVisionFallbackNotice] = useState<string | null>(null);
 
   // Selection & Highlighting State
   const [selectedCompRef, setSelectedCompRef] = useState<string | null>('U1');
@@ -259,6 +264,15 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   const { user } = useAuth();
   const activeStorageUid = user?.uid || LOCAL_WORKSTATION_UID;
   const uploadedImageDataUrlRef = useRef<string | null>(null);
+  const originalImageUrlRef = useRef<string | null>(null);
+
+  const replaceOriginalImageUrl = useCallback((nextUrl: string | null) => {
+    const prev = originalImageUrlRef.current;
+    if (prev && prev !== nextUrl && prev.startsWith('blob:')) {
+      URL.revokeObjectURL(prev);
+    }
+    originalImageUrlRef.current = nextUrl;
+  }, []);
 
   const isMountedRef = useRef(true);
   const uploadGenerationRef = useRef(0);
@@ -267,6 +281,10 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     return () => {
       isMountedRef.current = false;
       uploadGenerationRef.current += 1;
+      if (originalImageUrlRef.current && originalImageUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(originalImageUrlRef.current);
+        originalImageUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -363,11 +381,13 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     () =>
       buildPcbSignalFlowStages({
         components,
+        nets,
         thermalMap: componentThermalMap,
         nodeVoltages: effectivePcbInput.nodeVoltages,
         powerSupply: effectivePcbInput.powerSupply,
+        isUploadedUnmeasuredBoard: isUploadedPhotoBoard,
       }),
-    [components, componentThermalMap, effectivePcbInput]
+    [components, nets, componentThermalMap, effectivePcbInput, isUploadedPhotoBoard]
   );
 
   const pointerSpotThermal = useMemo(() => {
@@ -447,6 +467,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     file: File
   ): Promise<{
     previewUrl: string;
+    originalUrl: string;
     dataUrl: string;
     imageBase64: string;
     mimeType: string;
@@ -505,14 +526,16 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
 
       return {
         previewUrl: URL.createObjectURL(blob),
+        originalUrl: rawUrl,
         dataUrl,
         imageBase64,
         mimeType: 'image/jpeg',
         aspect: targetW / targetH,
         localCv,
       };
-    } finally {
+    } catch (err) {
       URL.revokeObjectURL(rawUrl);
+      throw err;
     }
   };
 
@@ -527,6 +550,9 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     setNets(board.nets);
     setHotspots(board.hotspots);
     uploadedImageDataUrlRef.current = null;
+    replaceOriginalImageUrl(null);
+    setIsUploadedPhotoBoard(false);
+    setVisionFallbackNotice(null);
     setUploadedImageUrl(board.imageSrc || null);
     setMobileTab('CANVAS');
     setBoardAspect(1.5);
@@ -589,15 +615,20 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     const generation = ++uploadGenerationRef.current;
 
     try {
-      const { previewUrl, dataUrl, imageBase64, mimeType, aspect, localCv } = await prepareOptimizedPcbImage(file);
+      const { previewUrl, originalUrl, dataUrl, imageBase64, mimeType, aspect, localCv } = await prepareOptimizedPcbImage(file);
       if (!isMountedRef.current || uploadGenerationRef.current !== generation) {
         if (previewUrl.startsWith('blob:')) {
           URL.revokeObjectURL(previewUrl);
+        }
+        if (originalUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(originalUrl);
         }
         return;
       }
       lastLocalCvRef.current = localCv;
       uploadedImageDataUrlRef.current = dataUrl;
+      replaceOriginalImageUrl(originalUrl);
+      setIsUploadedPhotoBoard(true);
       setUploadedImageUrl(previewUrl);
       setMobileTab('CANVAS');
       setBoardAspect(aspect);
@@ -647,16 +678,21 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
       setAnalysisSummary(fused.analysisSummary);
       setAnalysisModel(fused.model);
       setSelectedCompRef(fused.components[0]?.refDes || null);
-      setActiveNetId(fused.nets[0]?.name || null);
+      const firstRealNet = fused.nets.find((n) => n.name && n.name !== 'NET_UNASSIGNED')?.name || null;
+      setActiveNetId(firstRealNet);
       setSelectedHotspotId(fused.hotspots?.[0]?.id || null);
 
       const guardNote =
         fused.warnings && fused.warnings.length > 0 ? ` · ${fused.warnings[0]}` : '';
       if (fused.detectionMethod === 'AI_ANALYZED') {
+        setVisionFallbackNotice(null);
         setStatusMessage(
           `AUTO-MAP COMPLETE (${fused.model}): ${fused.components.length} parts, ${fused.nets.length} nets, ${fused.hotspots?.length || 0} hotspots${guardNote}`
         );
       } else {
+        setVisionFallbackNotice(
+          aiFallbackReason || 'AI Vision unavailable — showing local contrast footprints only.'
+        );
         setStatusMessage(
           `LOCAL CV MAPPED (${aiFallbackReason || 'Offline Fallback'}): ${fused.components.length} clusters, ${fused.nets.length} trace links, ${fused.hotspots?.length || 0} hotspots${guardNote}`
         );
@@ -674,11 +710,12 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
 
   // Re-run deterministic Local CV hotspot & cluster scan on current uploaded image
   const handleRerunLocalCv = async () => {
-    if (!uploadedImageUrl) return;
+    const sourceUrl = originalImageUrlRef.current || uploadedImageUrl;
+    if (!sourceUrl) return;
     setIsAnalyzing(true);
     setStatusMessage('Running local Sobel/thermal hotspot CV scan...');
     try {
-      const { localCv } = await cropPcbRegionToJpegBase64(uploadedImageUrl, {
+      const { localCv } = await cropPcbRegionToJpegBase64(sourceUrl, {
         ymin: 0,
         xmin: 0,
         ymax: 1000,
@@ -718,14 +755,15 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   // Execute Macro Crop Re-Scan on selected normalized [0..1000] rectangle
   const executeMacroCropScan = useCallback(
     async (cropBox: PcbNormalizedBox) => {
-      if (!uploadedImageUrl) return;
+      const highResSourceUrl = originalImageUrlRef.current || uploadedImageUrl;
+      if (!highResSourceUrl) return;
       setIsAnalyzing(true);
       setStatusMessage(
-        `MACRO CROP SCAN: Zooming region [${cropBox.xmin},${cropBox.ymin}]–[${cropBox.xmax},${cropBox.ymax}]...`
+        `MACRO CROP SCAN: Zooming native-resolution region [${cropBox.xmin},${cropBox.ymin}]–[${cropBox.xmax},${cropBox.ymax}]...`
       );
       try {
         const { imageBase64, mimeType, localCv } = await cropPcbRegionToJpegBase64(
-          uploadedImageUrl,
+          highResSourceUrl,
           cropBox
         );
 
@@ -760,6 +798,11 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         setHotspots(merged.hotspots);
         setInteractionMode('EDIT');
         setCropMarquee(null);
+        if (aiCropFallbackReason) {
+          setVisionFallbackNotice(aiCropFallbackReason);
+        } else if (aiCrop && aiCrop.detectionMethod === 'AI_ANALYZED') {
+          setVisionFallbackNotice(null);
+        }
         setStatusMessage(
           aiCropFallbackReason
             ? `MACRO CROP MERGED (Local CV · ${aiCropFallbackReason}): +${merged.addedCount} new parts, ${merged.updatedCount} refined`
@@ -1342,6 +1385,8 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     setNets((scan.nets as ExtendedImageAnalysisNet[]) || []);
     setHotspots(scan.hotspots || []);
     uploadedImageDataUrlRef.current = null;
+    replaceOriginalImageUrl(null);
+    setIsUploadedPhotoBoard(true);
     setUploadedImageUrl(null);
     setBoardAspect(1.5);
     setSelectedCompRef(scan.components?.[0]?.refDes || null);
@@ -1405,6 +1450,10 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
       setComponents(decoded.components);
       setNets(decoded.nets);
       setHotspots(decoded.hotspots);
+      replaceOriginalImageUrl(null);
+      setIsUploadedPhotoBoard(
+        decoded.model !== 'oem-board-reference' && decoded.model !== 'preset-reference'
+      );
       if (decoded.imageDataUrl) {
         setUploadedImageUrl(decoded.imageDataUrl);
       }
@@ -1578,30 +1627,48 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         />
       )}
 
-      {/* Mobile Segmented Control Switcher */}
+      {/* Mobile Segmented Control Switcher (Board Overlay | Schematic | Inspector always visible) */}
       <div className="flex md:hidden items-center bg-[#060B14]/90 p-1 border-b border-[#203653] text-[11px] font-mono shrink-0 gap-1">
         <button
           type="button"
-          onClick={() => setMobileTab('CANVAS')}
-          className={`flex-1 py-1.5 rounded-lg text-center font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-            mobileTab === 'CANVAS'
+          onClick={() => {
+            setMobileTab('CANVAS');
+            setCanvasViewMode('BOARD');
+          }}
+          className={`flex-1 py-1.5 rounded-lg text-center font-bold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+            mobileTab === 'CANVAS' && canvasViewMode === 'BOARD'
               ? 'diag-tab-active'
               : 'diag-tab-idle text-[#91A4BD] hover:text-white'
           }`}
         >
-          <Camera className="w-3.5 h-3.5" />
+          <Camera className="w-3.5 h-3.5 shrink-0" />
           <span>PCB Board</span>
         </button>
         <button
           type="button"
+          onClick={() => {
+            setMobileTab('CANVAS');
+            setCanvasViewMode('SCHEMATIC');
+          }}
+          className={`flex-1 py-1.5 rounded-lg text-center font-bold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+            mobileTab === 'CANVAS' && canvasViewMode === 'SCHEMATIC'
+              ? 'diag-tab-active'
+              : 'diag-tab-idle text-[#91A4BD] hover:text-white'
+          }`}
+        >
+          <GitBranch className="w-3.5 h-3.5 shrink-0" />
+          <span>Schematic</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setMobileTab('DRAWER')}
-          className={`flex-1 py-1.5 rounded-lg text-center font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+          className={`flex-1 py-1.5 rounded-lg text-center font-bold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
             mobileTab === 'DRAWER'
               ? 'diag-tab-active'
               : 'diag-tab-idle text-[#91A4BD] hover:text-white'
           }`}
         >
-          <Activity className="w-3.5 h-3.5" />
+          <Activity className="w-3.5 h-3.5 shrink-0" />
           <span>Inspector ({components.length})</span>
         </button>
       </div>
@@ -1621,11 +1688,52 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               role="toolbar"
               aria-label="PCB interaction modes"
             >
+              {/* View Switcher: Board Overlay vs Auto-Generated Schematic Diagram */}
+              <div
+                className="inline-flex items-center rounded-md border border-[#203653] bg-[#060b14] p-0.5 shrink-0"
+                role="tablist"
+                aria-label="PCB canvas view mode"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={canvasViewMode === 'BOARD'}
+                  onClick={() => setCanvasViewMode('BOARD')}
+                  className={`h-6 px-2 rounded-[4px] text-[10px] font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    canvasViewMode === 'BOARD'
+                      ? 'bg-[#19C8F5]/20 text-[#EAF3FF] border border-[#19C8F5]/60'
+                      : 'text-[#91A4BD] hover:text-white border border-transparent'
+                  }`}
+                  title="Physical PCB photograph with bounding boxes, pin pads and copper traces"
+                >
+                  Board Overlay
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={canvasViewMode === 'SCHEMATIC'}
+                  onClick={() => setCanvasViewMode('SCHEMATIC')}
+                  className={`h-6 px-2 rounded-[4px] text-[10px] font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    canvasViewMode === 'SCHEMATIC'
+                      ? 'bg-[#19C8F5]/20 text-[#EAF3FF] border border-[#19C8F5]/60'
+                      : 'text-[#91A4BD] hover:text-white border border-transparent'
+                  }`}
+                  title="Auto-generated CAD schematic block diagram from detected components and real shared nets"
+                >
+                  Schematic
+                </button>
+              </div>
+
+              <span className="h-4 w-px bg-[#203653] mx-0.5 shrink-0" aria-hidden="true" />
+
               <button
                 type="button"
-                onClick={() => setInteractionMode('EDIT')}
+                onClick={() => {
+                  setCanvasViewMode('BOARD');
+                  setInteractionMode('EDIT');
+                }}
                 className={`h-7 px-2 rounded-md text-[10.5px] font-bold flex items-center gap-1 transition shrink-0 whitespace-nowrap cursor-pointer ${
-                  interactionMode === 'EDIT'
+                  canvasViewMode === 'BOARD' && interactionMode === 'EDIT'
                     ? 'diag-tab-active'
                     : 'hw-btn text-[#EAF3FF]/90 hover:text-white'
                 }`}
@@ -2240,7 +2348,61 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
             </div>
           )}
 
-          {/* Aspect-Locked 0..1000 Normalized PCB Viewport */}
+          {/* Explicit Local CV Fallback Notice Banner (explains why AI Vision did not label ICs) */}
+          {visionFallbackNotice && (
+            <div className="bg-amber-950/65 border-b border-amber-500/50 px-3 py-1.5 text-[10.5px] font-mono text-amber-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0 flex-1 leading-snug">
+                <strong className="text-amber-300 mr-1.5">LOCAL CONTRAST FALLBACK:</strong>
+                <span className="text-amber-100/95">{visionFallbackNotice}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {canvasViewMode === 'BOARD' && (
+                  <button
+                    type="button"
+                    onClick={() => setCanvasViewMode('SCHEMATIC')}
+                    className="hw-btn-amber px-2 py-0.5 rounded-[3px] text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    View Schematic
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setVisionFallbackNotice(null)}
+                  aria-label="Dismiss vision fallback notice"
+                  className="p-0.5 rounded hover:bg-amber-900/60 text-amber-300 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Aspect-Locked 0..1000 Normalized PCB Viewport OR Auto-Generated Schematic Diagram */}
+          {canvasViewMode === 'SCHEMATIC' ? (
+            <PcbSchematicDiagramView
+              boardTitle={boardTitle}
+              isUploadedPhotoBoard={isUploadedPhotoBoard}
+              components={components}
+              nets={nets}
+              selectedCompRef={selectedCompRef}
+              effectiveNetId={effectiveNetId}
+              getNetColor={getNetColor}
+              onSelectComponent={(refDes) => {
+                setSelectedCompRef(refDes);
+                const comp = components.find((c) => c.refDes === refDes);
+                if (comp?.pinSpecs?.[0]?.connectedNetId && comp.pinSpecs[0].connectedNetId !== 'NET_UNASSIGNED') {
+                  setActiveNetId(comp.pinSpecs[0].connectedNetId);
+                }
+                setInspectorSubTab('PART');
+                setStatusMessage(`SCHEMATIC SELECT: ${refDes}`);
+              }}
+              onSelectNet={(netName) => {
+                setActiveNetId(netName);
+                setInspectorSubTab('NETS');
+                setStatusMessage(`SCHEMATIC NET FOCUS: ${netName}`);
+              }}
+            />
+          ) : (
           <div
             ref={viewportScrollRef}
             onWheel={(e) => {
@@ -2268,6 +2430,12 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               onPointerDown={(e) => {
                 if (!boardRef.current) return;
                 if (interactionMode === 'PAN' && viewportScrollRef.current) {
+                  e.preventDefault();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore synthetic pointer capture failure
+                  }
                   dragRef.current = {
                     type: 'PAN_VIEWPORT',
                     startClientX: e.clientX,
@@ -2278,6 +2446,12 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                   return;
                 }
                 if (interactionMode === 'MACRO_CROP') {
+                  e.preventDefault();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore synthetic pointer capture failure
+                  }
                   const rect = boardRef.current.getBoundingClientRect();
                   const startXNorm = clampCoord(((e.clientX - rect.left) / Math.max(1, rect.width)) * 1000);
                   const startYNorm = clampCoord(((e.clientY - rect.top) / Math.max(1, rect.height)) * 1000);
@@ -2287,12 +2461,14 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                     startYNorm,
                     boardRect: rect,
                   };
-                  setCropMarquee({
+                  const initialBox = {
                     xmin: startXNorm,
                     ymin: startYNorm,
                     xmax: startXNorm,
                     ymax: startYNorm,
-                  });
+                  };
+                  cropMarqueeRef.current = initialBox;
+                  setCropMarquee(initialBox);
                   return;
                 }
                 if (interactionMode === 'EDIT') {
@@ -2301,10 +2477,14 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               }}
               style={{ width: `${boardWidthPx}px`, height: `${boardHeightPx}px` }}
               className={`relative shrink-0 m-auto bg-[#0c1a16] border-[2px] border-[#283f37] rounded-[6px] shadow-[0_15px_55px_rgba(0,0,0,0.75)] overflow-hidden select-none ${
-                interactionMode === 'MACRO_CROP' || interactionMode === 'PROBE'
+                interactionMode === 'MACRO_CROP'
+                  ? 'cursor-crosshair touch-none'
+                  : interactionMode === 'PROBE'
                   ? 'cursor-crosshair'
                   : interactionMode === 'PAN'
-                  ? 'cursor-grab active:cursor-grabbing'
+                  ? 'cursor-grab active:cursor-grabbing touch-none'
+                  : interactionMode === 'TRACE_EDIT'
+                  ? 'touch-none'
                   : ''
               }`}
             >
@@ -2426,7 +2606,9 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                     AUTOELECTRIC LAB PRO // {boardTitle.toUpperCase()}
                   </text>
                   <text x="125" y="130" fill="#37856f" fontSize="13.5" fontFamily="monospace">
-                    {selectedBoard.oemReference} · {selectedBoard.pcbSpecs.layers}-LAYER {selectedBoard.pcbSpecs.copperWeightOz}oz CU · AEC-Q100
+                    {isUploadedPhotoBoard
+                      ? 'UPLOADED ECU PCB PHOTOGRAPH · COPPER STACKUP & LAYERS UNVERIFIED · VISUAL MAP'
+                      : `${selectedBoard.oemReference} · ${selectedBoard.pcbSpecs.layers}-LAYER ${selectedBoard.pcbSpecs.copperWeightOz}oz CU · AEC-Q100`}
                   </text>
                 </svg>
               )}
@@ -2667,136 +2849,161 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                     );
                   })}
 
-                  {/* Physical Component Edge Pin Solder Pads & Automatic MNA Voltage Callouts */}
+                  {/* Physical Component Edge Pin Solder Pads, Pin-1 Index Dot & MNA Voltage Callouts */}
                   {showPinMarkers &&
                     components.map((comp) => {
                       const pins = comp.pinSpecs || [];
-                      return pins.map((pin, idx) => {
-                        const pt = computeComponentPinCoords(comp, idx, pins.length);
-                        const isPinNetActive = effectiveNetId === pin.connectedNetId;
-                        const mnaDetails = resolveMnaNodeDetails(
-                          pin.connectedNetId,
-                          pin.nominalVoltage
-                        );
-                        const isLeftEdge = pt.x <= comp.bbox.xmin + 10;
-                        const labelX = isLeftEdge ? pt.x - 44 : pt.x + 10;
-                        const labelY = pt.y - 8;
+                      const pin1Dot = pins.length >= 3 ? computePin1MarkerCoords(comp) : null;
+                      return (
+                        <g key={`pin-group-${comp.refDes}`}>
+                          {pin1Dot && (
+                            <g className="pointer-events-none">
+                              <circle
+                                cx={pin1Dot.x}
+                                cy={pin1Dot.y}
+                                r="5.5"
+                                fill="#f59e0b"
+                                stroke="#090d14"
+                                strokeWidth="1.8"
+                              />
+                              <title>{`${comp.refDes} Pin-1 Index (${comp.rotationDeg ?? 0}°)`}</title>
+                            </g>
+                          )}
+                          {pins.map((pin, idx) => {
+                            const pt = computeComponentPinCoords(comp, idx, pins.length);
+                            const isPinNetActive = effectiveNetId === pin.connectedNetId;
+                            const mnaDetails = resolveMnaNodeDetails(
+                              pin.connectedNetId,
+                              pin.nominalVoltage
+                            );
+                            const isLeftEdge = pt.x <= comp.bbox.xmin + 10;
+                            const labelX = isLeftEdge ? pt.x - 44 : pt.x + 10;
+                            const labelY = pt.y - 8;
 
-                        return (
-                          <g
-                            key={`pad-${comp.refDes}-${pin.pinNumber}`}
-                            className="pointer-events-auto cursor-pointer"
-                            onMouseEnter={() => {
-                              if (pin.connectedNetId && pin.connectedNetId !== 'NET_UNASSIGNED') {
-                                setHoveredPinNetId(pin.connectedNetId);
-                              }
-                              setHoveredNodeTooltip({
-                                nodeLabel: `${comp.refDes} · Pin #${pin.pinNumber} (${pin.pinName})`,
-                                compRefDes: comp.refDes,
-                                pinNumber: pin.pinNumber,
-                                pinName: pin.pinName,
-                                netId: pin.connectedNetId,
-                                mnaSourceNode: mnaDetails.mnaNodeId,
-                                detectedVoltage: mnaDetails.voltage,
-                                nominalVoltage: pin.nominalVoltage,
-                                category: pin.category,
-                                notes: pin.notes,
-                                xNorm: pt.x,
-                                yNorm: pt.y,
-                              });
-                            }}
-                            onMouseLeave={() => {
-                              setHoveredPinNetId(null);
-                              setHoveredNodeTooltip(null);
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (interactionMode === 'PROBE') {
-                                handlePlaceProbe({
-                                  label: `${comp.refDes} #${pin.pinNumber} (${pin.pinName})`,
-                                  compRefDes: comp.refDes,
-                                  pinNumber: pin.pinNumber,
-                                  pinName: pin.pinName,
-                                  netId: pin.connectedNetId,
-                                  nominalVoltage: pin.nominalVoltage,
-                                  xNorm: pt.x,
-                                  yNorm: pt.y,
-                                });
-                                return;
-                              }
-                              if (interactionMode === 'TRACE_PATH' || e.shiftKey) {
-                                handleSelectTracePathComponent(comp.refDes);
-                                return;
-                              }
-                              setSelectedCompRef(comp.refDes);
-                              setSelectedPinNumber(pin.pinNumber);
-                              setActiveNetId(pin.connectedNetId);
-                              setInspectorSubTab('PART');
-                              openDatasheetCardForNode(
-                                comp.refDes,
-                                pt.x,
-                                pt.y,
-                                pin.pinNumber,
-                                pin.pinName,
-                                pin.connectedNetId
-                              );
-                            }}
-                          >
-                            <title>{`${comp.refDes} Pin #${pin.pinNumber} (${pin.pinName}) — Detected MNA Voltage: ${mnaDetails.voltage.toFixed(3)} V DC (Nominal: ${pin.nominalVoltage.toFixed(2)} V) | Net: ${pin.connectedNetId}`}</title>
-                            <rect
-                              x={pt.x - 7}
-                              y={pt.y - 5}
-                              width="14"
-                              height="10"
-                              rx="1.5"
-                              fill={isPinNetActive ? '#f59e0b' : '#e2e8f0'}
-                              stroke="#0f172a"
-                              strokeWidth="1.8"
-                            />
-                            {showVoltageLabels &&
-                              (selectedCompRef === comp.refDes ||
-                                isPinNetActive ||
-                                zoomLevel >= 0.98) && (
-                              <g>
+                            return (
+                              <g
+                                key={`pad-${comp.refDes}-${pin.pinNumber}`}
+                                className="pointer-events-auto cursor-pointer"
+                                onMouseEnter={() => {
+                                  if (pin.connectedNetId && pin.connectedNetId !== 'NET_UNASSIGNED') {
+                                    setHoveredPinNetId(pin.connectedNetId);
+                                  }
+                                  setHoveredNodeTooltip({
+                                    nodeLabel: `${comp.refDes} · Pin #${pin.pinNumber} (${pin.pinName})`,
+                                    compRefDes: comp.refDes,
+                                    pinNumber: pin.pinNumber,
+                                    pinName: pin.pinName,
+                                    netId: pin.connectedNetId,
+                                    mnaSourceNode: isUploadedPhotoBoard
+                                      ? 'UNMEASURED_PHYSICAL_PCB'
+                                      : mnaDetails.mnaNodeId,
+                                    detectedVoltage: isUploadedPhotoBoard ? 0 : mnaDetails.voltage,
+                                    nominalVoltage: pin.nominalVoltage,
+                                    category: pin.category,
+                                    notes: pin.notes,
+                                    xNorm: pt.x,
+                                    yNorm: pt.y,
+                                  });
+                                }}
+                                onMouseLeave={() => {
+                                  setHoveredPinNetId(null);
+                                  setHoveredNodeTooltip(null);
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (interactionMode === 'PROBE') {
+                                    handlePlaceProbe({
+                                      label: `${comp.refDes} #${pin.pinNumber} (${pin.pinName})`,
+                                      compRefDes: comp.refDes,
+                                      pinNumber: pin.pinNumber,
+                                      pinName: pin.pinName,
+                                      netId: pin.connectedNetId,
+                                      nominalVoltage: pin.nominalVoltage,
+                                      xNorm: pt.x,
+                                      yNorm: pt.y,
+                                    });
+                                    return;
+                                  }
+                                  if (interactionMode === 'TRACE_PATH' || e.shiftKey) {
+                                    handleSelectTracePathComponent(comp.refDes);
+                                    return;
+                                  }
+                                  setSelectedCompRef(comp.refDes);
+                                  setSelectedPinNumber(pin.pinNumber);
+                                  setActiveNetId(pin.connectedNetId);
+                                  setInspectorSubTab('PART');
+                                  openDatasheetCardForNode(
+                                    comp.refDes,
+                                    pt.x,
+                                    pt.y,
+                                    pin.pinNumber,
+                                    pin.pinName,
+                                    pin.connectedNetId
+                                  );
+                                }}
+                              >
+                                <title>
+                                  {isUploadedPhotoBoard
+                                    ? `${comp.refDes} Pin #${pin.pinNumber} (${pin.pinName}) — Uploaded physical PCB (Unmeasured; verify with DMM) | Net: ${pin.connectedNetId}`
+                                    : `${comp.refDes} Pin #${pin.pinNumber} (${pin.pinName}) — Detected MNA Voltage: ${mnaDetails.voltage.toFixed(3)} V DC (Nominal: ${pin.nominalVoltage.toFixed(2)} V) | Net: ${pin.connectedNetId}`}
+                                </title>
                                 <rect
-                                  x={labelX}
-                                  y={labelY}
-                                  width="36"
-                                  height="15"
-                                  rx="2"
-                                  fill={isPinNetActive ? '#1c1507' : '#0b0e13'}
-                                  fillOpacity="0.94"
-                                  stroke={
-                                    isPinNetActive
-                                      ? '#f59e0b'
-                                      : pin.category === 'ground'
-                                      ? '#22c55e'
-                                      : '#f59e0b'
-                                  }
-                                  strokeWidth="1.2"
+                                  x={pt.x - 7}
+                                  y={pt.y - 5}
+                                  width="14"
+                                  height="10"
+                                  rx="1.5"
+                                  fill={isPinNetActive ? '#f59e0b' : '#e2e8f0'}
+                                  stroke="#0f172a"
+                                  strokeWidth="1.8"
                                 />
-                                <text
-                                  x={labelX + 18}
-                                  y={labelY + 10.5}
-                                  textAnchor="middle"
-                                  fill={
-                                    isPinNetActive
-                                      ? '#fcd34d'
-                                      : pin.category === 'ground'
-                                      ? '#4ade80'
-                                      : '#fcd34d'
-                                  }
-                                  fontSize="9.5"
-                                  fontFamily="monospace"
-                                  fontWeight="bold"
-                                >
-                                  {mnaDetails.voltage.toFixed(2)}V
-                                </text>
+                                {!isUploadedPhotoBoard &&
+                                  showVoltageLabels &&
+                                  (selectedCompRef === comp.refDes ||
+                                    isPinNetActive ||
+                                    zoomLevel >= 0.98) && (
+                                  <g>
+                                    <rect
+                                      x={labelX}
+                                      y={labelY}
+                                      width="36"
+                                      height="15"
+                                      rx="2"
+                                      fill={isPinNetActive ? '#1c1507' : '#0b0e13'}
+                                      fillOpacity="0.94"
+                                      stroke={
+                                        isPinNetActive
+                                          ? '#f59e0b'
+                                          : pin.category === 'ground'
+                                          ? '#22c55e'
+                                          : '#f59e0b'
+                                      }
+                                      strokeWidth="1.2"
+                                    />
+                                    <text
+                                      x={labelX + 18}
+                                      y={labelY + 10.5}
+                                      textAnchor="middle"
+                                      fill={
+                                        isPinNetActive
+                                          ? '#fcd34d'
+                                          : pin.category === 'ground'
+                                          ? '#4ade80'
+                                          : '#fcd34d'
+                                      }
+                                      fontSize="9.5"
+                                      fontFamily="monospace"
+                                      fontWeight="bold"
+                                    >
+                                      {mnaDetails.voltage.toFixed(2)}V
+                                    </text>
+                                  </g>
+                                )}
                               </g>
-                            )}
-                          </g>
-                        );
-                      });
+                            );
+                          })}
+                        </g>
+                      );
                     })}
                 </svg>
               )}
@@ -2855,11 +3062,15 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                   const isTraceSourceA = tracePathPair[0] === comp.refDes;
                   const isTraceTargetB = tracePathPair[1] === comp.refDes;
                   const isVerified = comp.verificationStatus === 'VERIFIED';
-                  const activeNetObj = nets.find((n) => n.name === effectiveNetId);
-                  const isCompInActiveNet = effectiveNetId
-                    ? comp.pinSpecs?.some((p) => p.connectedNetId === effectiveNetId) ||
-                      activeNetObj?.connectedComponentRefs.includes(comp.refDes)
-                    : false;
+                  const activeNetObj =
+                    effectiveNetId && effectiveNetId !== 'NET_UNASSIGNED'
+                      ? nets.find((n) => n.name === effectiveNetId)
+                      : undefined;
+                  const isCompInActiveNet =
+                    effectiveNetId && effectiveNetId !== 'NET_UNASSIGNED'
+                      ? comp.pinSpecs?.some((p) => p.connectedNetId === effectiveNetId) ||
+                        activeNetObj?.connectedComponentRefs.includes(comp.refDes)
+                      : false;
 
                   const thermal = componentThermalMap[comp.refDes] || {
                     tempC: ambientTempC,
@@ -3164,7 +3375,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                                 }`}
                               >
                                 <span>#{pin.pinNumber}</span>
-                                {showVoltageLabels && (
+                                {!isUploadedPhotoBoard && showVoltageLabels && (
                                   <span
                                     className={
                                       isPinSelected
@@ -3562,10 +3773,10 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => e.stopPropagation()}
                       style={{
-                        top: `${Math.min(64, Math.max(8, (clickedDatasheetNode.yNorm / 1000) * 100 + 2))}%`,
-                        left: `${Math.min(58, Math.max(4, (clickedDatasheetNode.xNorm / 1000) * 100 + 2))}%`,
+                        top: `${Math.min(58, Math.max(6, (clickedDatasheetNode.yNorm / 1000) * 100 + 2))}%`,
+                        left: `${Math.min(26, Math.max(3, (clickedDatasheetNode.xNorm / 1000) * 100 - 10))}%`,
                       }}
-                      className="pointer-events-auto absolute z-45 w-[min(19rem,calc(100vw-2rem))] sm:w-76 bg-[#12161d]/98 border-2 border-[#444e5e] text-slate-100 p-2.5 sm:p-3 rounded-[3px] shadow-2xl font-mono text-[10px]"
+                      className="pointer-events-auto absolute z-45 w-[min(17.5rem,calc(100%-16px))] sm:w-76 bg-[#12161d]/98 border-2 border-[#444e5e] text-slate-100 p-2.5 sm:p-3 rounded-[3px] shadow-2xl font-mono text-[10px]"
                     >
                       <div className="flex items-start justify-between gap-2 border-b border-[#2b313c] pb-1.5 mb-2">
                         <div className="min-w-0">
@@ -3622,7 +3833,9 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                             Pin #{clickedPin.pinNumber} ({clickedPin.pinName})
                           </span>
                           <span className="font-bold text-amber-300 tabular-nums shrink-0">
-                            {mnaPinInfo.voltage.toFixed(2)}V · {clickedPin.connectedNetId}
+                            {isUploadedPhotoBoard
+                              ? `UNMEASURED · ${clickedPin.connectedNetId}`
+                              : `${mnaPinInfo.voltage.toFixed(2)}V · ${clickedPin.connectedNetId}`}
                           </span>
                         </div>
                       )}
@@ -3632,7 +3845,29 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                       </p>
 
                       <div className="mt-2 pt-1.5 border-t border-[#2b313c] flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {uploadedImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const padX = Math.max(35, Math.round((comp.bbox.xmax - comp.bbox.xmin) * 0.35));
+                                const padY = Math.max(35, Math.round((comp.bbox.ymax - comp.bbox.ymin) * 0.35));
+                                const targetBox: PcbNormalizedBox = {
+                                  xmin: clampCoord(comp.bbox.xmin - padX),
+                                  ymin: clampCoord(comp.bbox.ymin - padY),
+                                  xmax: clampCoord(comp.bbox.xmax + padX),
+                                  ymax: clampCoord(comp.bbox.ymax + padY),
+                                };
+                                setClickedDatasheetNode(null);
+                                void executeMacroCropScan(targetBox);
+                              }}
+                              className="hw-btn px-2 py-0.5 rounded-[2px] text-[9px] font-semibold text-[#19C8F5] flex items-center gap-1 cursor-pointer"
+                              title="Re-scan this component at native full resolution"
+                            >
+                              <Crop className="w-2.5 h-2.5" />
+                              <span>Macro Crop</span>
+                            </button>
+                          )}
                           {onOpenGroundedSearch && (
                             <button
                               type="button"
@@ -3744,6 +3979,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               )}
             </div>
           </div>
+          )}
 
           {/* Docked Synchronized Schematic Signal-Flow & Stage Voltage-Drop Tray */}
           {showSignalFlowTray && (
@@ -3754,6 +3990,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               effectiveNetId={effectiveNetId}
               isPowered={Boolean(effectivePcbInput.powerSupply.isOutputEnabled)}
               isSyntheticStress={effectivePcbInput.isSyntheticStress}
+              isUploadedPhotoBoard={isUploadedPhotoBoard}
               onSelectStage={(refDes, netId) => {
                 setSelectedCompRef(refDes);
                 if (netId && netId !== 'NET_UNASSIGNED') {

@@ -88,9 +88,14 @@ export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
       }
 
       let lastError: ImageAnalysisProviderError | null = null;
+      const failedAuthKeys = new Set<string>();
+      const notFoundModels = new Set<string>();
 
       for (let i = 0; i < plan.candidates.length; i++) {
         const route = plan.candidates[i];
+        if (failedAuthKeys.has(route.keyId) || notFoundModels.has(route.model)) {
+          continue;
+        }
         const ai = getGeminiClientForApiKey(route.apiKey);
         const controller = new AbortController();
         const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
@@ -112,6 +117,7 @@ export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
             },
             config: {
               abortSignal: controller.signal,
+              temperature: 0,
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -288,6 +294,11 @@ export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
             continue;
           }
           const classified = classifyGeminiError(e, controller.signal.aborted);
+          if (classified.category === 'UNAUTHENTICATED' || classified.category === 'PERMISSION_DENIED') {
+            failedAuthKeys.add(route.keyId);
+          } else if (classified.category === 'NOT_FOUND') {
+            notFoundModels.add(route.model);
+          }
           const failureOutcome = recordRouteFailure(
             route,
             classified,

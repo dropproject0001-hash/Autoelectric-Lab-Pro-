@@ -60,6 +60,12 @@ export interface ImageAnalysisComponent {
   datasheetSummary?: string;
   pinSpecs?: ImageAnalysisPinSpec[];
   source?: 'AI' | 'LOCAL_CV' | 'MANUAL';
+  /** Clockwise physical package rotation on PCB photo for accurate Pin-1 & lead overlay alignment. */
+  rotationDeg?: 0 | 90 | 180 | 270;
+  /** Local verified database used to cross-check or decode this component's marking. */
+  enrichmentSource?: 'OEM_CATALOG' | 'SMD_DECODER';
+  /** Plain-language provenance note from local OEM catalog or SMD decoder verification. */
+  enrichmentNote?: string;
 }
 
 export interface ImageAnalysisTerminal {
