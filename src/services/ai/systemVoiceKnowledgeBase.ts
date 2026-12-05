@@ -415,46 +415,52 @@ export const SYSTEM_VOICE_KNOWLEDGE_TOPICS: readonly SystemVoiceModuleTopic[] = 
       'mosfet',
       'ldo',
       'regulator',
+      'ipc-6012',
+      'conformal coating',
+      'macro crop',
+      'board health',
     ],
     howToUseTL:
-      'Dito sa PCB Scanner tab po, pumili lang ng sample ECU board o mag-upload ng malinaw na photo ng ECU PCB para ma-inspect natin ang MOSFETs, 5V/3.3V regulators, TVS diodes, at shunts. Paalala lang po: visual guide ito kaya kailangan pa ring i-test sa DMM.',
+      'Dito sa PCB Scanner tab po, i-on ang PCB Voice Coach para gabayan kayo step-by-step sa 5-Step Guided Scan Wizard: upload ng board photo, auto-triage ng parts, Macro Crop sa unreadable markings, Schematic net trace, at IPC-6012 reliability plus power-OFF DMM check.',
     howToUseEN:
-      'In the PCB Scanner tab, load a sample ECU board or upload a clear ECU PCB photo to inspect MOSFET drivers, 5V/3.3V LDO regulators, TVS diodes, and shunts. Treat visual markings as inspection leads and always confirm continuity physically with a DMM.',
+      'In the PCB Scanner tab, enable the built-in Hybrid AI Voice Coach to walk step-by-step through the 5-Step Guided Scan Wizard: capture or upload an ECU photo, triage identified parts, run Macro Crop on unreadable ICs, inspect schematic nets, and complete the IPC-6012 reliability and power-OFF DMM audit.',
     whatsInsideTL:
-      'Nandoon po sa PCB Scanner ang sample ECU board overlays, component hotspots para sa MOSFETs, diodes, LDO regulators, capacitors, at track/solder defect checklists na may confidence scores.',
+      'Nandoon po sa PCB Scanner ang Hybrid AI Voice Coach na may hands-free commands, 5-Step Guided Wizard, Board Health Score, Macro Crop zoom, live SMD decoder, interactive schematic diagram, at IPC-6012 / CTI / conformal coating / solder-fatigue reliability audit.',
     whatsInsideEN:
-      'Inside the PCB Scanner you will find sample ECU board layouts, component hotspot inspection for MOSFETs, TVS diodes, LDO regulators, capacitors, and solder/trace defect checklists with confidence scores.',
+      'Inside the PCB Scanner you get a Hybrid Live + Offline AI Voice Coach with hands-free commands, a 5-Step Guided Scan Wizard, Board Health & Readiness Score, Macro Crop inspection, interactive Schematic view, and automotive PCB reliability diagnostics covering IPC-6012FA, thermal zones, EV CTI/creepage, ENIG/conformal coating, and solder fatigue.',
     whatsInsideAltTL:
-      'Tinutulungan tayo nito na makita agad kung nasaan ang power section, injector/coil driver ICs, at TVS diodes sa PCB bago ka mag-cold diode-drop test.',
+      'Puwede kang magsalita ng commands tulad ng "Guide me", "Next unreadable", "Macro crop", "Show schematic", "Explain this part", at "Check reliability" nang hands-free habang hawak ang meter probes.',
     whatsInsideAltEN:
-      'It helps you locate power management rails, injector/ignition driver ICs, and TVS protection diodes quickly before performing cold diode-drop checks.',
+      'You can speak hands-free commands like "Guide me", "Next unreadable", "Macro crop", "Show schematic", "Explain this part", and "Check reliability" while keeping your hands on the board and multimeter probes.',
     whatsInsideBulletsTL: [
-      'ECU PCB photo upload & built-in sample ECU boards para sa training',
-      'Component classification: MOSFETs, LDO regulators, TVS diodes, resistors, capacitors, shunts',
-      'Coordinate hotspots, confidence scores, at technician verification checklist',
-      'Strict safety rule: huwag i-assume ang electrical continuity mula sa photo lang',
+      'Hybrid Live AI Voice Coach + offline speech fallback na may hands-free PCB scanner commands',
+      '5-Step Guided Scan Wizard at optical Board Health & Readiness Score (0–100)',
+      'Macro Crop 3x–5x zoom, live SMD marking decoder, at interactive Schematic + Pin-1 rotation',
+      'Automotive PCB Reliability Audit: IPC-6012FA, thermal zones, EV 400V/800V CTI >= 600V, conformal coating, at solder fatigue',
+      'Strict safety rule: power-OFF DMM diode/ohms check muna bago mag-energize ng ECU',
     ],
     whatsInsideBulletsEN: [
-      'ECU PCB image upload & built-in sample boards for structured inspection',
-      'Component tagging: MOSFETs, LDO regulators, TVS diodes, resistors, capacitors, shunts',
-      'Original image coordinate hotspots, confidence scores & manual technician sign-off',
-      'Safety rule: never infer electrical continuity from visual appearance alone',
+      'Hybrid Live AI + Offline Speech Voice Coach with hands-free PCB Scanner commands',
+      '5-Step Guided Scan Wizard with Board Health & Readiness Score (0–100)',
+      'Macro Crop 3x–5x zoom, live SMD marking decoder, Pin-1 rotation & interactive Schematic diagram',
+      'Automotive PCB Reliability Audit (IPC-6012FA, High-Tg/IMS thermal zones, EV CTI >= 600V, ENIG/conformal coating, solder fatigue)',
+      'Safety rule: never infer electrical continuity from a photo—verify power-OFF with a DMM first',
     ],
     safetyTipTL:
-      'Huwag mag-assume na walang short base lang sa itsura ng PCB — laging gumamit ng DMM diode/ohms test habang walang kuryente ang board.',
+      'Huwag mag-assume na walang short base lang sa photo ng PCB — laging mag-power-OFF DMM diode/ohms check at i-discharge ang HV capacitors bago humawak ng board.',
     safetyTipEN:
-      'Never assume a board has no short from visual appearance alone — always confirm with a power-OFF DMM ohms or diode check.',
+      'Never assume a board has no short from visual appearance alone — verify power-OFF with a DMM diode/ohms check and confirm EV HV capacitors are below 60V before touching.',
     followUpChipsTL: [
       'Anong meron doon?',
       'Buksan ang PCB Scanner',
-      'Paano gamitin ang 3D twin?',
-      'Paano gamitin ang Repair Manuals?',
+      'Ano ang IPC-6012 Class 3?',
+      'Paano i-check ang solder cracks?',
     ],
     followUpChipsEN: [
       "What's inside there?",
       'Open PCB Scanner',
-      'How to use 3D twin?',
-      'How to use Repair Manuals?',
+      'What is IPC-6012 Class 3?',
+      'How to inspect solder fatigue?',
     ],
   },
   {

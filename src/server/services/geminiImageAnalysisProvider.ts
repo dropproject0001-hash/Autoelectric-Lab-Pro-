@@ -149,6 +149,7 @@ export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
                         operatingVoltageRange: { type: Type.STRING },
                         maxCurrentRating: { type: Type.STRING },
                         datasheetSummary: { type: Type.STRING },
+                        rotationDeg: { type: Type.INTEGER },
                         terminalIds: {
                           type: Type.ARRAY,
                           items: { type: Type.STRING },

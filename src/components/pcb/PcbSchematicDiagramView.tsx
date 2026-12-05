@@ -3,8 +3,8 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import React, { useMemo } from 'react';
-import { AlertTriangle, Cpu, GitBranch, ShieldCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, ArrowRight, Cpu, GitBranch, ShieldCheck } from 'lucide-react';
 import type {
   DetailedPcbComponent,
   ExtendedImageAnalysisNet,
@@ -20,6 +20,7 @@ interface PcbSchematicDiagramViewProps {
   getNetColor: (netName: string) => string;
   onSelectComponent: (refDes: string) => void;
   onSelectNet: (netName: string) => void;
+  onOpenInspector?: (refDes: string) => void;
 }
 
 type SchematicColumnId = 'INPUT_PWR' | 'PROTECT_REG' | 'LOGIC_BUS' | 'DRIVERS' | 'PASSIVES';
@@ -234,7 +235,15 @@ export const PcbSchematicDiagramView: React.FC<PcbSchematicDiagramViewProps> = (
   getNetColor,
   onSelectComponent,
   onSelectNet,
+  onOpenInspector,
 }) => {
+  const [schematicZoom, setSchematicZoom] = useState<0.75 | 1 | 1.25>(1);
+
+  const selectedNode = useMemo(
+    () => components.find((c) => c.refDes === selectedCompRef) || null,
+    [components, selectedCompRef]
+  );
+
   const layout = useMemo(() => {
     const grouped = new Map<SchematicColumnId, DetailedPcbComponent[]>();
     for (const col of COLUMNS) grouped.set(col.id, []);
@@ -339,8 +348,14 @@ export const PcbSchematicDiagramView: React.FC<PcbSchematicDiagramViewProps> = (
     const unverifiedEdgeCount = edges.filter((e) => !e.isVerified).length;
     const floatingCompCount = nodes.filter((n) => n.assignedNetCount === 0).length;
 
+    const colCounts = new Map<SchematicColumnId, number>();
+    for (const col of activeCols) {
+      colCounts.set(col.id, grouped.get(col.id)?.length || 0);
+    }
+
     return {
       activeCols,
+      colCounts,
       colWidth,
       leftPad,
       nodes,
@@ -388,7 +403,23 @@ export const PcbSchematicDiagramView: React.FC<PcbSchematicDiagramViewProps> = (
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 text-[9.5px] whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-2 text-[9.5px] whitespace-nowrap">
+          <div className="inline-flex items-center rounded-[3px] border border-[#1e2d40] bg-[#060a10] p-0.5">
+            {([0.75, 1, 1.25] as const).map((z) => (
+              <button
+                key={z}
+                type="button"
+                onClick={() => setSchematicZoom(z)}
+                className={`px-1.5 py-0.5 rounded-[2px] text-[9px] font-bold tabular-nums cursor-pointer transition ${
+                  schematicZoom === z
+                    ? 'bg-[#12263f] text-[#7dd3fc]'
+                    : 'text-[#8496ad] hover:text-white'
+                }`}
+              >
+                {Math.round(z * 100)}%
+              </button>
+            ))}
+          </div>
           {isUploadedPhotoBoard ? (
             <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
               <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -406,8 +437,8 @@ export const PcbSchematicDiagramView: React.FC<PcbSchematicDiagramViewProps> = (
       {/* Scrollable CAD Schematic Viewport */}
       <div className="flex-1 overflow-auto p-3">
         <svg
-          width={layout.svgWidth}
-          height={layout.svgHeight}
+          width={Math.round(layout.svgWidth * schematicZoom)}
+          height={Math.round(layout.svgHeight * schematicZoom)}
           viewBox={`0 0 ${layout.svgWidth} ${layout.svgHeight}`}
           className="block rounded-[4px] border border-[#1e2d40] bg-[#060a10]"
           role="img"
@@ -442,7 +473,7 @@ export const PcbSchematicDiagramView: React.FC<PcbSchematicDiagramViewProps> = (
                   fontWeight="bold"
                   letterSpacing="0.8"
                 >
-                  {col.title.toUpperCase()}
+                  {`${col.title.toUpperCase()} (${layout.colCounts.get(col.id) || 0})`}
                 </text>
               </g>
             );
@@ -628,6 +659,36 @@ export const PcbSchematicDiagramView: React.FC<PcbSchematicDiagramViewProps> = (
           })}
         </svg>
       </div>
+
+      {/* Selected Component Schematic Detail Dock */}
+      {selectedNode && (
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-[#1e2d40] bg-[#0c1422] px-3 py-2 text-[10px]">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+            <span className="font-bold text-amber-300">{selectedNode.refDes}</span>
+            <span className="text-slate-100 font-semibold">
+              {selectedNode.marking || 'UNREADABLE'}
+            </span>
+            {selectedNode.decodedValue && selectedNode.decodedValue !== selectedNode.marking && (
+              <span className="text-emerald-300 truncate max-w-[220px]">
+                {selectedNode.decodedValue}
+              </span>
+            )}
+            <span className="text-slate-400">
+              {selectedNode.packageType} · {selectedNode.operatingVoltageRange || 'UNKNOWN'}
+            </span>
+          </div>
+          {onOpenInspector && (
+            <button
+              type="button"
+              onClick={() => onOpenInspector(selectedNode.refDes)}
+              className="hw-btn-blue px-2.5 py-1 rounded-[3px] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <span>Inspect &amp; DMM Checks</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Bottom Legend Bar */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-[#1e2d40] bg-[#0a101b] px-3 py-1.5 text-[9.5px] text-[#94a3b8]">

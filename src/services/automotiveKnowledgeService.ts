@@ -30,6 +30,7 @@ import {
 } from './archiveOrgToyotaKnowledgeService';
 import { buildOscilloscopeWaveformRepairReferences } from './oscilloscopeWaveformKnowledgeService';
 import { buildEcuPcbComponentRepairReferences } from './ecuPcbComponentKnowledgeService';
+import { buildAutomotivePcbGuideRepairReferences } from './pcb/automotivePcbGuideKnowledgeService';
 import {
   buildPhOemBracketRepairReferences,
   buildPhOemBracketVehicleModels,
@@ -107,6 +108,15 @@ function buildEnrichedDefaultCatalog(): AutomotiveKnowledgeCatalog {
   const pcbComponentRefs = buildEcuPcbComponentRepairReferences();
   const phBracketVehicles = buildPhOemBracketVehicleModels();
   const phBracketRefs = buildPhOemBracketRepairReferences();
+  const baseRepairRefs = [
+    ...INITIAL_AUTOMOTIVE_CATALOG.repairReferences,
+    ...(compiled.knowledgeIndexEntries || []),
+    ...oscWaveformRefs,
+    ...pcbComponentRefs,
+    ...archiveOrgRefs,
+    ...phBracketRefs,
+  ];
+  const automotivePcbGuideRefs = buildAutomotivePcbGuideRepairReferences(baseRepairRefs);
 
   const deduplicated = deduplicateCatalog({
     ...INITIAL_AUTOMOTIVE_CATALOG,
@@ -121,14 +131,7 @@ function buildEnrichedDefaultCatalog(): AutomotiveKnowledgeCatalog {
       ...archiveOrgVehicles,
       ...phBracketVehicles,
     ],
-    repairReferences: [
-      ...INITIAL_AUTOMOTIVE_CATALOG.repairReferences,
-      ...(compiled.knowledgeIndexEntries || []),
-      ...oscWaveformRefs,
-      ...pcbComponentRefs,
-      ...archiveOrgRefs,
-      ...phBracketRefs,
-    ],
+    repairReferences: [...baseRepairRefs, ...automotivePcbGuideRefs],
   });
 
   // Automatically hydrate v2 provenance, ECU identity, and version history non-destructively

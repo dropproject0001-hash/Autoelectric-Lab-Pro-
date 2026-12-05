@@ -726,6 +726,53 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAutomotivePcbKnowledgeDoc(data, userId, recordId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'sectionSlug', 'title', 'category',
+          'sourceUrl', 'sourceName', 'contentHash', 'operatingTemperatureRange',
+          'summary', 'applicableStandards', 'keySpecs', 'diagnosticCheckpoints',
+          'failureSignatures', 'repairAndBenchGuidance', 'tags',
+          'voiceSummary', 'ingestedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'sectionSlug', 'title', 'category',
+          'sourceUrl', 'sourceName', 'contentHash', 'operatingTemperatureRange',
+          'summary', 'applicableStandards', 'keySpecs', 'diagnosticCheckpoints',
+          'failureSignatures', 'repairAndBenchGuidance', 'tags',
+          'voiceSummary', 'ingestedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == recordId &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.sectionSlug is string && data.sectionSlug.size() >= 1 && data.sectionSlug.size() <= 100 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.category in [
+          'STANDARDS_COMPLIANCE',
+          'THERMAL_SUBSTRATES',
+          'ARCHITECTURES_HEAVY_COPPER',
+          'EV_HV_ISOLATION_CTI',
+          'SURFACE_FINISH_COATING',
+          'FAILURE_MECHANISMS',
+          'INSPECTION_RELIABILITY_TEST',
+          'ECU_APPLICATIONS_BENCHMARKS'
+        ] &&
+        data.sourceUrl is string && data.sourceUrl.size() >= 10 && data.sourceUrl.size() <= 240 &&
+        data.sourceUrl.matches('^https://.*') &&
+        data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 120 &&
+        data.contentHash is string && data.contentHash.size() >= 8 && data.contentHash.size() <= 64 &&
+        data.operatingTemperatureRange is string && data.operatingTemperatureRange.size() >= 1 && data.operatingTemperatureRange.size() <= 120 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
+        data.applicableStandards is list && data.applicableStandards.size() <= 12 &&
+        data.keySpecs is list && data.keySpecs.size() <= 10 &&
+        data.diagnosticCheckpoints is list && data.diagnosticCheckpoints.size() <= 8 &&
+        data.failureSignatures is list && data.failureSignatures.size() <= 8 &&
+        data.repairAndBenchGuidance is list && data.repairAndBenchGuidance.size() <= 8 &&
+        data.tags is list && data.tags.size() <= 20 &&
+        data.voiceSummary is string && data.voiceSummary.size() >= 1 && data.voiceSummary.size() <= 400 &&
+        data.ingestedAtIso is string && data.ingestedAtIso.size() >= 1 && data.ingestedAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Users private profile (PII isolated strictly to verified owner)
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerified() && isOwner(userId);
@@ -1236,6 +1283,34 @@ service cloud.firestore {
             'enrichedKnowledgeCount', 'enrichedKnowledgeItems', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(reportId) && isVerified() && isOwner(userId);
+      }
+
+      // Deduplicated Automotive PCB Engineering & Reliability Guide Knowledge Sync
+      match /automotivePcbKnowledge/{recordId} {
+        allow get: if isValidId(userId) && isValidId(recordId) && isVerified() && isOwner(userId);
+        allow list: if isVerified() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(recordId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidAutomotivePcbKnowledgeDoc(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(recordId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidAutomotivePcbKnowledgeDoc(incoming(), userId, recordId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'sectionSlug', 'title', 'category', 'sourceUrl', 'sourceName',
+            'contentHash', 'operatingTemperatureRange', 'summary',
+            'applicableStandards', 'keySpecs', 'diagnosticCheckpoints',
+            'failureSignatures', 'repairAndBenchGuidance', 'tags',
+            'voiceSummary', 'ingestedAtIso', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(recordId) && isVerified() && isOwner(userId);
       }
     }
 

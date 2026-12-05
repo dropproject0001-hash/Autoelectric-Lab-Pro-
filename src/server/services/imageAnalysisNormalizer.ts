@@ -36,6 +36,7 @@ export interface RawVisionComponent {
   notes?: string;
   terminalIds?: string[];
   pinSpecs?: RawVisionPinSpec[];
+  rotationDeg?: number;
 }
 
 export interface RawVisionNet {
@@ -156,16 +157,36 @@ export function isUnreadableOrUnknownMarker(value?: string | null): boolean {
   );
 }
 
+export function normalizeRotationDeg(value?: number | null): 0 | 90 | 180 | 270 | undefined {
+  if (value === undefined || value === null) return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return undefined;
+  const snapped = (((Math.round(n / 90) * 90) % 360) + 360) % 360;
+  if (snapped === 0 || snapped === 90 || snapped === 180 || snapped === 270) {
+    return snapped;
+  }
+  return undefined;
+}
+
 export function buildPcbPromptText(documentName: string, isMacroCrop: boolean): string {
   return `You are a Master Automotive ECU Electronics & PCB Reverse-Engineering Specialist.
 Analyze this ${isMacroCrop ? 'HIGH-MAGNIFICATION MACRO CROP of an ECU PCB' : 'automotive ECU PCB photograph'} (${documentName}).
+
+TECHNICAL EXTRACTION OBJECTIVES:
+- Populate "analysisSummary" with a concise technician brief (2–4 sentences) covering: (1) visible ECU functional blocks/stages (e.g., input protection/TVS, 5V LDO/SBC regulator, MCU + crystal clock, CAN/LIN transceiver, MOSFET/IGBT drivers, current-sense shunts, board edge connectors), (2) visible board construction (solder mask, copper pours, ground stitching, conformal coating), and (3) overall physical board condition (clean vs. flux residue, corrosion, bulging capacitors, heat discoloration).
+- Detect both major multi-pin ICs (MCU, SBC/LDO regulator, CAN/LIN/K-Line transceiver, injector/ignition/H-bridge drivers, EEPROM/Flash) AND key automotive power/passive/interface components (TVS/Schottky diodes, power inductors, low-ohm current-sense shunts like R010/R020/028, electrolytic/tantalum capacitors, crystals/oscillators, fuses, board connectors).
+- Read exact silkscreen reference designators (e.g., U1, Q1, D1, L1, R10, C12, X1, J1, F1) whenever printed next to a part.
+- ${isMacroCrop ? 'MACRO CROP PRIORITY: Perform character-by-character OCR of laser-etched IC top markings (combine relevant part-number lines), SMD 3/4-digit or R-notation resistor/inductor codes, Pin-1 dot/chamfer/notch orientation, and cathode bands.' : 'Read full legible laser-etched IC markings and SMD passive codes where sharp; mark blurry/unreadable markings as "UNREADABLE".'}
+- Report exact standard SMD/THT package names when visually identifiable (e.g., QFP-64, QFP-48, SOIC-8, SOIC-16, SSOP-24, TO-263-5, TO-252-3, SOT-23, DO-214AB, 2512, 1206, 0805, 0603, RADIAL_CAP, HEADER).
+- Report "rotationDeg" as 0, 90, 180, or 270 clockwise when a Pin-1 dot, bevel, notch, or cathode band is visibly discernible (0 = Pin-1 top-left or standard upright).
+- For every detected component, provide a concise, grounded "circuitFunction" and "datasheetSummary" strictly supported by the legible marking or unmistakable physical geometry (never invent ratings).
 
 HARD-CODED ANTI-FABRICATION RULES (STRICTLY MANDATORY — ZERO HALLUCINATION):
 1. ONLY report components, laser/silkscreen markings, copper traces, and faults you can DIRECTLY OBSERVE in this image.
 2. NEVER invent, guess, or autocomplete part numbers or SMD markings (e.g. TLE4275, TJA1050, BTS141) if the text is blurry, shadowed, or unreadable. If a marking cannot be clearly read, set "marking": "UNREADABLE" and "decodedValue": "Unreadable marking — Macro Crop required".
 3. NEVER fabricate "operatingVoltageRange", "maxCurrentRating", or "pinSpecs" (pinouts/voltages) when not supported by a clearly legible IC marking or visible PCB silkscreen pin label. Use "UNKNOWN" for unknown ratings, omit "pinSpecs" (or set "nominalVoltage": 0 and "connectedNetId": "NET_UNASSIGNED") when unknown, and NEVER assume 5V or 12V rails without visual/marking proof.
 4. Coordinate format: output EVERY bounding box and trace point in a STRICT 0 to 1000 normalized coordinate space where (0,0) is top-left and (1000,1000) is bottom-right of THIS image.
-5. ONLY include "nets" where copper tracks/pours are visibly traceable between components ("tracePoints" in 0..1000), and ONLY include "hotspots" for genuine visible physical anomalies (burnt carbonization, cracked solder joints, corrosion residue, lifted copper).
+5. ONLY include "nets" where copper tracks/pours are visibly traceable between components ("tracePoints" in 0..1000), and ONLY include "hotspots" for genuine visible physical anomalies (burnt carbonization, cracked solder joints, corrosion residue, bulging capacitor tops, lifted copper).
 6. If the image is blank, solid color, severely out of focus, or NOT a PCB/schematic, return empty "components": [], empty "nets": [], empty "hotspots": [], "confidenceScore": 0.1, and explain why extraction could not be verified in "warnings".`;
 }
 
@@ -228,6 +249,8 @@ export function normalizeVisionPayload(
         ? c.terminalIds
         : pinSpecs?.map((p) => `${safeRef}-${p.pinName}`) || [];
 
+    const normalizedRotation = normalizeRotationDeg(c.rotationDeg);
+
     return {
       refDes: safeRef,
       category: (c.category || '').trim() || 'UNIDENTIFIED_COMPONENT',
@@ -247,6 +270,7 @@ export function normalizeVisionPayload(
       maxCurrentRating: (c.maxCurrentRating || '').trim() || 'UNKNOWN',
       datasheetSummary: (c.datasheetSummary || c.notes || '').trim(),
       pinSpecs,
+      ...(normalizedRotation !== undefined ? { rotationDeg: normalizedRotation } : {}),
       source: 'AI',
     };
   });

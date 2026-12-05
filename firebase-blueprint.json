@@ -1646,6 +1646,148 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AutomotivePcbKnowledgeDoc": {
+      "title": "AutomotivePcbKnowledgeDoc",
+      "description": "Deduplicated Automotive PCB Engineering & Reliability Guide knowledge document synced per verified user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sectionSlug": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "STANDARDS_COMPLIANCE",
+            "THERMAL_SUBSTRATES",
+            "ARCHITECTURES_HEAVY_COPPER",
+            "EV_HV_ISOLATION_CTI",
+            "SURFACE_FINISH_COATING",
+            "FAILURE_MECHANISMS",
+            "INSPECTION_RELIABILITY_TEST",
+            "ECU_APPLICATIONS_BENCHMARKS"
+          ]
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "sourceName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "contentHash": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "operatingTemperatureRange": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "applicableStandards": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "maxLength": 60
+          }
+        },
+        "keySpecs": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "maxLength": 320
+          }
+        },
+        "diagnosticCheckpoints": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "maxLength": 320
+          }
+        },
+        "failureSignatures": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "maxLength": 320
+          }
+        },
+        "repairAndBenchGuidance": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "maxLength": 320
+          }
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 48
+          }
+        },
+        "voiceSummary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "ingestedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "sectionSlug",
+        "title",
+        "category",
+        "sourceUrl",
+        "sourceName",
+        "contentHash",
+        "operatingTemperatureRange",
+        "summary",
+        "applicableStandards",
+        "keySpecs",
+        "diagnosticCheckpoints",
+        "failureSignatures",
+        "repairAndBenchGuidance",
+        "tags",
+        "voiceSummary",
+        "ingestedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1762,6 +1904,12 @@
         "$ref": "#/entities/SessionAuditReportDoc"
       },
       "description": "3-day retained end-to-end session audit PDF report headers with technician profile, optional shop details, click/telemetry digests, and knowledge enrichment summaries."
+    },
+    "/users/{userId}/automotivePcbKnowledge/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/AutomotivePcbKnowledgeDoc"
+      },
+      "description": "Deduplicated Automotive PCB Engineering & Reliability Guide reference records synced per verified user."
     },
     "/trialDeviceLocks/{lockId}": {
       "schema": {

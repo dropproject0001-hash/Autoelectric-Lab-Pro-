@@ -24,6 +24,13 @@ import {
   runLocalPcbCv,
 } from '../utils/pcbLocalVision';
 import {
+  buildBoardDiagnosticMarkdownReport,
+  enrichSinglePcbComponent,
+} from '../services/pcb/pcbVisionEnricher';
+import { evaluatePcbBoardReliability } from '../services/pcb/pcbReliabilityEngine';
+import { syncAutomotivePcbGuideToFirestore } from '../services/pcb/automotivePcbGuideKnowledgeService';
+import type { PcbVoiceCommandAction } from '../services/pcb/pcbVoiceCoachEngine';
+import {
   deletePcbScan,
   LOCAL_WORKSTATION_UID,
   SavedPcbScan,
@@ -100,6 +107,7 @@ import { PcbThermalCanvasLayer } from './pcb/PcbThermalCanvasLayer';
 import { PcbMicroscopeLoupe } from './pcb/PcbMicroscopeLoupe';
 import { PcbSignalFlowOverlay } from './pcb/PcbSignalFlowOverlay';
 import { PcbSchematicDiagramView } from './pcb/PcbSchematicDiagramView';
+import { PcbVoiceCoachBar } from './pcb/PcbVoiceCoachBar';
 import type {
   ClickedDatasheetNodeState,
   DetailedPcbComponent,
@@ -1168,7 +1176,58 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     updates: Partial<DetailedPcbComponent>
   ) => {
     setComponents((prev) =>
-      prev.map((c) => (c.refDes === refDes ? { ...c, ...updates } : c))
+      prev.map((c) => {
+        if (c.refDes !== refDes) return c;
+        const mergedComp: DetailedPcbComponent = { ...c, ...updates };
+        // Live auto-enrich whenever technician edits the laser marking to a valid OEM IC or SMD code
+        if (typeof updates.marking === 'string' && updates.marking.trim().length >= 2) {
+          const res = enrichSinglePcbComponent(mergedComp, { forceOverwriteFields: true });
+          if (res.source) {
+            return res.component;
+          }
+        }
+        return mergedComp;
+      })
+    );
+  };
+
+  const handleDecodeComponentMarking = (refDes: string) => {
+    const target = components.find((c) => c.refDes === refDes);
+    if (!target) return;
+    const res = enrichSinglePcbComponent(target, { forceOverwriteFields: true });
+    if (res.source) {
+      setComponents((prev) => prev.map((c) => (c.refDes === refDes ? res.component : c)));
+      setStatusMessage(
+        `DECODED ${refDes} (${res.source === 'OEM_CATALOG' ? 'OEM ECU Catalog' : 'SMD Decoder'}): ${res.component.decodedValue}`
+      );
+    } else {
+      setStatusMessage(
+        `No offline OEM/SMD match for "${target.marking || 'UNREADABLE'}" — try Macro Crop or Datasheet Lookup.`
+      );
+    }
+  };
+
+  const handleMacroCropSingleComponent = (comp: DetailedPcbComponent) => {
+    const padX = Math.max(25, Math.round((comp.bbox.xmax - comp.bbox.xmin) * 0.28));
+    const padY = Math.max(25, Math.round((comp.bbox.ymax - comp.bbox.ymin) * 0.28));
+    const targetBox = clampBbox({
+      xmin: comp.bbox.xmin - padX,
+      ymin: comp.bbox.ymin - padY,
+      xmax: comp.bbox.xmax + padX,
+      ymax: comp.bbox.ymax + padY,
+    });
+    setCanvasViewMode('BOARD');
+    setMobileTab('CANVAS');
+    setClickedDatasheetNode(null);
+    void executeMacroCropScan(targetBox);
+  };
+
+  const handleFocusNextUnreadable = (refDes: string) => {
+    setSelectedCompRef(refDes);
+    setSelectedPinNumber(1);
+    setInspectorSubTab('PART');
+    setStatusMessage(
+      `UNREADABLE TRIAGE: Focused ${refDes} — tap Crop for native-res OCR or enter marking manually.`
     );
   };
 
@@ -1575,6 +1634,200 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   const boardWidthPx = Math.round(740 * zoomLevel);
   const boardHeightPx = Math.round((740 / Math.max(0.5, Math.min(2.2, boardAspect))) * zoomLevel);
 
+  // Guided Scan Wizard & Hybrid AI Voice Coach state
+  const [activeWizardStep, setActiveWizardStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [externalSpeechRequest, setExternalSpeechRequest] = useState<{
+    id: number;
+    text: string;
+    citation?: string;
+  } | null>(null);
+
+  const reliabilityReport = useMemo(
+    () =>
+      evaluatePcbBoardReliability({
+        boardTitle,
+        boardType,
+        isUploadedPhotoBoard,
+        components,
+        nets,
+        hotspots,
+        componentThermalMap,
+        peakBoardTempC,
+        analysisSummary,
+        canvasViewMode,
+        hasOpenedReliabilityAudit: inspectorSubTab === 'AUDIT',
+      }),
+    [
+      boardTitle,
+      boardType,
+      isUploadedPhotoBoard,
+      components,
+      nets,
+      hotspots,
+      componentThermalMap,
+      peakBoardTempC,
+      analysisSummary,
+      canvasViewMode,
+      inspectorSubTab,
+    ]
+  );
+
+  const handleSpeakGuidance = useCallback((text: string, citation?: string) => {
+    setExternalSpeechRequest({ id: Date.now(), text, citation });
+  }, []);
+
+  const handleExportReliabilityMarkdownReport = useCallback(() => {
+    const md = buildBoardDiagnosticMarkdownReport({
+      boardTitle: boardTitle || 'Active ECU PCB Scan',
+      boardType,
+      analysisModel,
+      analysisSummary,
+      isUploadedPhotoBoard,
+      components,
+      nets,
+      hotspots,
+    });
+    const relAppendix = [
+      '',
+      '## Automotive PCB Reliability Audit (pcbandassembly.com / IPC-6012FA)',
+      `- **Board Health & Readiness Score:** ${reliabilityReport.boardHealthScore}/100 (${reliabilityReport.healthGrade} · ${reliabilityReport.measurementBasis})`,
+      `- **Inferred Thermal Zone:** ${reliabilityReport.inferredThermalZone.label} (${reliabilityReport.inferredThermalZone.tempRange})`,
+      `- **Recommended Substrate:** ${reliabilityReport.inferredThermalZone.recommendedSubstrate}`,
+      `- **Applicable Standards:** ${reliabilityReport.applicableStandards.join(', ')}`,
+      '',
+      ...reliabilityReport.checks.map(
+        (c) => `- **[${c.status}] ${c.title}** (${c.standardRef}): ${c.summary} *Next:* ${c.benchAction}`
+      ),
+    ].join('\n');
+
+    const blob = new Blob([`${md}\n${relAppendix}`], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `autoelectric-pcb-reliability-${boardTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now()}.md`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatusMessage(`Exported Automotive PCB Diagnostic & Reliability Report (${reliabilityReport.boardHealthScore}/100).`);
+  }, [
+    analysisModel,
+    analysisSummary,
+    boardTitle,
+    boardType,
+    components,
+    hotspots,
+    isUploadedPhotoBoard,
+    nets,
+    reliabilityReport,
+  ]);
+
+  const handleExecuteVoiceAction = useCallback(
+    (
+      action: PcbVoiceCommandAction,
+      payload: { targetRefDes?: string; stepNumber?: 1 | 2 | 3 | 4 | 5 }
+    ) => {
+      switch (action) {
+        case 'NEXT_UNREADABLE':
+          if (payload.targetRefDes) {
+            handleFocusNextUnreadable(payload.targetRefDes);
+          }
+          break;
+        case 'MACRO_CROP': {
+          const comp = payload.targetRefDes
+            ? components.find((c) => c.refDes.toUpperCase() === payload.targetRefDes?.toUpperCase())
+            : selectedComponent;
+          if (comp && isUploadedPhotoBoard) {
+            handleMacroCropSingleComponent(comp);
+          } else {
+            setCanvasViewMode('BOARD');
+            setMobileTab('CANVAS');
+            setInteractionMode('MACRO_CROP');
+            setStatusMessage('VOICE COACH: Macro Crop mode ready — drag box over any IC or SMD marking.');
+          }
+          break;
+        }
+        case 'SHOW_SCHEMATIC':
+          setCanvasViewMode('SCHEMATIC');
+          setMobileTab('CANVAS');
+          setStatusMessage('VOICE COACH: Interactive Schematic View active.');
+          break;
+        case 'SHOW_BOARD':
+          setCanvasViewMode('BOARD');
+          setMobileTab('CANVAS');
+          setStatusMessage('VOICE COACH: Physical PCB Board View active.');
+          break;
+        case 'ROTATE_PIN1': {
+          const comp = payload.targetRefDes
+            ? components.find((c) => c.refDes.toUpperCase() === payload.targetRefDes?.toUpperCase())
+            : selectedComponent;
+          if (comp) {
+            const nextRot = (((comp.rotationDeg || 0) + 90) % 360) as 0 | 90 | 180 | 270;
+            updateSelectedComponentField(comp.refDes, { rotationDeg: nextRot });
+            setStatusMessage(`VOICE COACH: Rotated ${comp.refDes} Pin-1 to ${nextRot}°.`);
+          }
+          break;
+        }
+        case 'TOGGLE_THERMAL':
+          setShowThermalHeatmap((prev) => !prev);
+          setInspectorSubTab('THERMAL');
+          break;
+        case 'DECODE_MARKING': {
+          const ref = payload.targetRefDes || selectedComponent?.refDes;
+          if (ref) {
+            setSelectedCompRef(ref);
+            handleDecodeComponentMarking(ref);
+            setInspectorSubTab('PART');
+          }
+          break;
+        }
+        case 'EXPLAIN_PART':
+          if (payload.targetRefDes) {
+            setSelectedCompRef(payload.targetRefDes);
+          }
+          setInspectorSubTab('PART');
+          setMobileTab('DRAWER');
+          break;
+        case 'CHECK_RELIABILITY':
+          setInspectorSubTab('AUDIT');
+          setMobileTab('DRAWER');
+          setStatusMessage(
+            `RELIABILITY AUDIT: Health ${reliabilityReport.boardHealthScore}/100 · ${reliabilityReport.inferredThermalZone.label}`
+          );
+          break;
+        case 'EXPORT_REPORT':
+          handleExportReliabilityMarkdownReport();
+          break;
+        case 'SYNC_KNOWLEDGE':
+          void syncAutomotivePcbGuideToFirestore().then((res) => {
+            setStatusMessage(res.message);
+          });
+          break;
+        case 'GUIDE_ME':
+        case 'NEXT_STEP':
+        case 'PREV_STEP':
+          if (payload.stepNumber === 4) {
+            setCanvasViewMode('SCHEMATIC');
+          } else if (payload.stepNumber === 5) {
+            setInspectorSubTab('AUDIT');
+          }
+          break;
+        default:
+          break;
+      }
+    },
+    [
+      components,
+      handleDecodeComponentMarking,
+      handleExportReliabilityMarkdownReport,
+      handleFocusNextUnreadable,
+      handleMacroCropSingleComponent,
+      isUploadedPhotoBoard,
+      reliabilityReport.boardHealthScore,
+      reliabilityReport.inferredThermalZone.label,
+      selectedComponent,
+      updateSelectedComponentField,
+    ]
+  );
+
   // ============================================================================
   // RENDER
   // ============================================================================
@@ -1626,6 +1879,29 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
           onDeleteScan={handleDeleteSavedScan}
         />
       )}
+
+      <PcbVoiceCoachBar
+        context={{
+          boardTitle,
+          boardType,
+          isUploadedPhotoBoard,
+          components,
+          nets,
+          hotspots,
+          selectedComponent,
+          componentThermalMap,
+          peakBoardTempC,
+          analysisSummary,
+          canvasViewMode,
+          activeWizardStep,
+          reliabilityReport,
+        }}
+        report={reliabilityReport}
+        activeWizardStep={activeWizardStep}
+        onSetActiveWizardStep={setActiveWizardStep}
+        onExecuteVoiceAction={handleExecuteVoiceAction}
+        externalSpeechRequest={externalSpeechRequest}
+      />
 
       {/* Mobile Segmented Control Switcher (Board Overlay | Schematic | Inspector always visible) */}
       <div className="flex md:hidden items-center bg-[#060B14]/90 p-1 border-b border-[#203653] text-[11px] font-mono shrink-0 gap-1">
@@ -2400,6 +2676,11 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                 setActiveNetId(netName);
                 setInspectorSubTab('NETS');
                 setStatusMessage(`SCHEMATIC NET FOCUS: ${netName}`);
+              }}
+              onOpenInspector={(refDes) => {
+                setSelectedCompRef(refDes);
+                setInspectorSubTab('PART');
+                setMobileTab('DRAWER');
               }}
             />
           ) : (
@@ -4008,6 +4289,10 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
           mobileTab={mobileTab}
           onSetMobileTab={setMobileTab}
           boardTitle={boardTitle}
+          boardType={boardType}
+          analysisModel={analysisModel}
+          analysisSummary={analysisSummary}
+          isUploadedPhotoBoard={isUploadedPhotoBoard}
           uploadedImageUrl={uploadedImageUrl}
           inspectorSubTab={inspectorSubTab}
           onSetInspectorSubTab={setInspectorSubTab}
@@ -4075,6 +4360,11 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
           onOpenGroundedSearch={onOpenGroundedSearch}
           onOpenOfflineBot={onOpenOfflineBot}
           onCrossProbePin={onCrossProbePin}
+          onDecodeComponentMarking={handleDecodeComponentMarking}
+          onMacroCropComponent={handleMacroCropSingleComponent}
+          onFocusNextUnreadable={handleFocusNextUnreadable}
+          reliabilityReport={reliabilityReport}
+          onSpeakGuidance={handleSpeakGuidance}
         />
       </div>
 

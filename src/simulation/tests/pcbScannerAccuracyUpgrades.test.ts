@@ -5,9 +5,19 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeVisionPayload } from '../../server/services/imageAnalysisNormalizer';
+import {
+  buildPcbPromptText,
+  normalizeRotationDeg,
+  normalizeVisionPayload,
+} from '../../server/services/imageAnalysisNormalizer';
 import { fusePcbVisionResults, mergeMacroCropResults } from '../../utils/pcbLocalVision';
-import { enrichDetectedPcbComponents } from '../../services/pcb/pcbVisionEnricher';
+import {
+  buildBoardDiagnosticMarkdownReport,
+  buildBoardIntelligenceSummary,
+  enrichDetectedPcbComponents,
+  enrichSinglePcbComponent,
+  resolveComponentDiagnosticDossier,
+} from '../../services/pcb/pcbVisionEnricher';
 import {
   buildPcbSignalFlowStages,
   computeComponentPinCoords,
@@ -465,5 +475,141 @@ describe('PCB Scanner Accuracy Upgrades (Parts 1–4)', () => {
     assert.ok(s1.y < s2.y);
     assert.equal(s3.x, 200);
     assert.equal(s3.y, 140);
+  });
+
+  it('Upgrade: normalizeRotationDeg and normalizeVisionPayload snap Pin-1 rotation cleanly while prompt preserves anti-fabrication rules', () => {
+    assert.equal(normalizeRotationDeg(0), 0);
+    assert.equal(normalizeRotationDeg(92), 90);
+    assert.equal(normalizeRotationDeg(-90), 270);
+    assert.equal(normalizeRotationDeg(360), 0);
+    assert.equal(normalizeRotationDeg(undefined), undefined);
+
+    const normalized = normalizeVisionPayload(
+      {
+        analysisSummary: 'Bosch ME7 ECU stage with 5V LDO and CAN transceiver.',
+        components: [
+          {
+            refDes: 'U1',
+            category: 'IC',
+            marking: 'TJA1050',
+            packageType: 'SOIC-8',
+            rotationDeg: 180,
+            bbox: { ymin: 100, xmin: 100, ymax: 220, xmax: 220 },
+          },
+        ],
+      },
+      {
+        documentType: 'pcb',
+        model: 'gemini-3.5-flash-lite',
+        provider: 'gemini',
+        providerDisplayName: 'Gemini Vision',
+      }
+    );
+    assert.equal(normalized.components[0].rotationDeg, 180);
+
+    const prompt = buildPcbPromptText('ecu_board.jpg', false);
+    assert.match(prompt, /ANTI-FABRICATION RULES/);
+    assert.match(prompt, /rotationDeg/);
+    assert.match(prompt, /UNREADABLE/);
+  });
+
+  it('Upgrade: resolveComponentDiagnosticDossier surfaces OEM IC failure modes & drop-ins, SMD tolerance/shunt math, and honest UNREADABLE playbooks', () => {
+    const oemDossier = resolveComponentDiagnosticDossier(
+      makeBaseComponent({ refDes: 'U2', marking: 'TJA1050', packageType: 'SOIC-8' })
+    );
+    assert.equal(oemDossier.matchType, 'OEM_CATALOG');
+    assert.ok(oemDossier.oemRecord);
+    assert.ok(oemDossier.oemRecord.visualAndFaultSignatures.commonFailureModes.length > 0);
+    assert.ok(oemDossier.dropInReplacements.length > 0);
+
+    const shuntDossier = resolveComponentDiagnosticDossier(
+      makeBaseComponent({ refDes: 'R10', category: 'RESISTOR', marking: 'R010', packageType: '2512' })
+    );
+    assert.equal(shuntDossier.matchType, 'SMD_DECODER');
+    assert.ok(shuntDossier.smdMatch?.toleranceWindow);
+    assert.equal(shuntDossier.smdMatch?.kind, 'SMD_SHUNT_RESISTOR');
+    assert.ok((shuntDossier.smdMatch?.shuntVoltageDrops?.length || 0) > 0);
+
+    const unreadDossier = resolveComponentDiagnosticDossier(
+      makeBaseComponent({ refDes: 'U9', marking: 'UNREADABLE' })
+    );
+    assert.equal(unreadDossier.matchType, 'UNREADABLE');
+    assert.equal(unreadDossier.oemRecord, undefined);
+    assert.equal(unreadDossier.smdMatch, undefined);
+    assert.ok(unreadDossier.dmmBenchChecklist.length >= 2);
+
+    // Live single-component marking edit enrichment
+    const edited = enrichSinglePcbComponent(
+      makeBaseComponent({
+        refDes: 'U9',
+        marking: 'TLE4275G',
+        decodedValue: 'Unreadable — verify with Macro Crop',
+        verificationStatus: 'UNKNOWN',
+      }),
+      { forceOverwriteFields: true }
+    );
+    assert.equal(edited.source, 'OEM_CATALOG');
+    assert.equal(edited.component.verificationStatus, 'CROSS_REFERENCED');
+    assert.match(edited.component.decodedValue, /TLE4275/i);
+  });
+
+  it('Upgrade: buildBoardIntelligenceSummary prioritizes large unreadable ICs and exports a structured Markdown report', () => {
+    const comps = enrichDetectedPcbComponents([
+      makeBaseComponent({
+        refDes: 'U1',
+        category: 'IC',
+        marking: 'TJA1050',
+        bbox: { ymin: 100, xmin: 100, ymax: 260, xmax: 260 },
+      }),
+      makeBaseComponent({
+        refDes: 'R4',
+        category: 'RESISTOR',
+        marking: 'UNREADABLE',
+        verificationStatus: 'UNKNOWN',
+        bbox: { ymin: 400, xmin: 400, ymax: 430, xmax: 450 },
+      }),
+      makeBaseComponent({
+        refDes: 'U8',
+        category: 'MICROCONTROLLER',
+        marking: 'UNREADABLE',
+        verificationStatus: 'UNKNOWN',
+        bbox: { ymin: 500, xmin: 500, ymax: 760, xmax: 760 },
+      }),
+      makeBaseComponent({
+        refDes: 'R10',
+        category: 'RESISTOR',
+        marking: 'R010',
+        bbox: { ymin: 300, xmin: 300, ymax: 350, xmax: 380 },
+      }),
+    ]).components;
+
+    const intel = buildBoardIntelligenceSummary({
+      components: comps,
+      nets: [makeNet({ name: 'NET_5V', connectedComponentRefs: ['U1', 'U8'] })],
+      hotspots: [],
+    });
+
+    assert.equal(intel.totalParts, 4);
+    assert.equal(intel.oemMatchedCount, 1);
+    assert.equal(intel.smdDecodedCount, 1);
+    assert.equal(intel.unreadableCount, 2);
+    assert.equal(intel.decodeCoveragePct, 50);
+    assert.equal(intel.unreadableQueue[0], 'U8', 'Large unreadable MCU must be prioritized before small resistor R4');
+    assert.equal(intel.unreadableQueue[1], 'R4');
+
+    const md = buildBoardDiagnosticMarkdownReport({
+      boardTitle: 'Uploaded ECU Photo',
+      boardType: 'Automotive ECU PCB',
+      analysisModel: 'gemini-3.5-flash-lite',
+      analysisSummary: 'Observed CAN transceiver U1 and main MCU U8.',
+      isUploadedPhotoBoard: true,
+      components: comps,
+      nets: [makeNet({ name: 'NET_5V', connectedComponentRefs: ['U1', 'U8'] })],
+      hotspots: [],
+    });
+    assert.match(md, /Board Intelligence Summary/);
+    assert.match(md, /\| U1 \| TJA1050 \|/);
+    assert.match(md, /\| R10 \| R010 \|/);
+    assert.match(md, /Safety Notice:/);
   });
 });

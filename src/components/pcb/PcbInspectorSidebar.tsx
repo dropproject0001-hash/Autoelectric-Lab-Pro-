@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  Crop,
   Crosshair,
   Globe,
   Link2,
@@ -22,6 +23,7 @@ import {
   RotateCw,
   Search,
   ShieldAlert,
+  Sparkles,
   Thermometer,
   Trash2,
   Waypoints,
@@ -44,11 +46,18 @@ import {
   ResolveMnaFn,
 } from './pcbScannerTypes';
 import { PcbComponentScannerPanel } from './PcbComponentScannerPanel';
+import { PcbBoardIntelligenceCard, PcbComponentBenchDossier } from './PcbComponentBenchDossier';
+import { PcbReliabilityAuditPanel } from './PcbReliabilityAuditPanel';
+import type { PcbBoardReliabilityReport } from '../../services/pcb/pcbReliabilityEngine';
 
 interface PcbInspectorSidebarProps {
   mobileTab: 'CANVAS' | 'DRAWER';
   onSetMobileTab?: (tab: 'CANVAS' | 'DRAWER') => void;
   boardTitle?: string;
+  boardType?: string;
+  analysisModel?: string;
+  analysisSummary?: string;
+  isUploadedPhotoBoard?: boolean;
   uploadedImageUrl?: string | null;
   inspectorSubTab: InspectorSubTab;
   onSetInspectorSubTab: (tab: InspectorSubTab) => void;
@@ -112,12 +121,21 @@ interface PcbInspectorSidebarProps {
   onOpenGroundedSearch?: (query?: string, dtc?: string, ecu?: string) => void;
   onOpenOfflineBot?: (prompt?: string) => void;
   onCrossProbePin?: (pinId: string, label?: string, navigateToBench?: boolean) => void;
+  onDecodeComponentMarking?: (refDes: string) => void;
+  onMacroCropComponent?: (comp: DetailedPcbComponent) => void;
+  onFocusNextUnreadable?: (refDes: string) => void;
+  reliabilityReport?: PcbBoardReliabilityReport;
+  onSpeakGuidance?: (text: string, citation?: string) => void;
 }
 
 export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
   mobileTab,
   onSetMobileTab,
   boardTitle,
+  boardType,
+  analysisModel,
+  analysisSummary,
+  isUploadedPhotoBoard = false,
   uploadedImageUrl,
   inspectorSubTab,
   onSetInspectorSubTab,
@@ -175,6 +193,11 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
   onOpenGroundedSearch,
   onOpenOfflineBot,
   onCrossProbePin,
+  onDecodeComponentMarking,
+  onMacroCropComponent,
+  onFocusNextUnreadable,
+  reliabilityReport,
+  onSpeakGuidance,
 }) => {
   const [registryExpanded, setRegistryExpanded] = useState(true);
   const selectedPinObj =
@@ -274,6 +297,17 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
         {/* SUB-TAB 1: SELECTED COMPONENT DATASHEET & PINOUT EDITOR */}
         {inspectorSubTab === 'PART' && (
           <>
+            <PcbBoardIntelligenceCard
+              boardTitle={boardTitle || 'Active ECU PCB'}
+              boardType={boardType}
+              analysisModel={analysisModel}
+              analysisSummary={analysisSummary}
+              isUploadedPhotoBoard={isUploadedPhotoBoard}
+              components={components}
+              nets={nets}
+              hotspots={hotspots}
+              onFocusNextUnreadable={onFocusNextUnreadable}
+            />
             <PcbComponentScannerPanel
               boardTitle={boardTitle}
               selectedComponent={selectedComponent}
@@ -327,24 +361,37 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
                     </span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextDeg = (((selectedComponent.rotationDeg ?? 0) + 90) % 360) as
-                        | 0
-                        | 90
-                        | 180
-                        | 270;
-                      onUpdateComponentField(selectedComponent.refDes, {
-                        rotationDeg: nextDeg,
-                      });
-                    }}
-                    className="hw-btn min-h-[30px] px-2.5 py-1 rounded-[3px] text-[10.5px] font-mono text-slate-200 hover:text-amber-300 inline-flex items-center gap-1.5 transition cursor-pointer tabular-nums"
-                    title="Rotate Pin-1 index and pinout pads 90° clockwise to match physical IC orientation"
-                  >
-                    <RotateCw className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Rotate ({selectedComponent.rotationDeg ?? 0}°)</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {isUploadedPhotoBoard && onMacroCropComponent && (
+                      <button
+                        type="button"
+                        onClick={() => onMacroCropComponent(selectedComponent)}
+                        className="hw-btn-amber min-h-[30px] px-2 py-1 rounded-[3px] text-[10.5px] font-mono font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                        title="Run native-resolution Macro Crop OCR directly on this component"
+                      >
+                        <Crop className="w-3.5 h-3.5" />
+                        <span>Crop</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextDeg = (((selectedComponent.rotationDeg ?? 0) + 90) % 360) as
+                          | 0
+                          | 90
+                          | 180
+                          | 270;
+                        onUpdateComponentField(selectedComponent.refDes, {
+                          rotationDeg: nextDeg,
+                        });
+                      }}
+                      className="hw-btn min-h-[30px] px-2.5 py-1 rounded-[3px] text-[10.5px] font-mono text-slate-200 hover:text-amber-300 inline-flex items-center gap-1.5 transition cursor-pointer tabular-nums"
+                      title="Rotate Pin-1 index and pinout pads 90° clockwise to match physical IC orientation"
+                    >
+                      <RotateCw className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{selectedComponent.rotationDeg ?? 0}°</span>
+                    </button>
+                  </div>
                 </div>
 
                 {selectedComponent.enrichmentNote && (
@@ -360,15 +407,29 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
 
                 {selectedComponent.verificationStatus === 'UNKNOWN' && (
                   <div className="px-2.5 py-2 rounded-[3px] bg-amber-950/50 border border-amber-500/60 text-[10.5px] text-amber-200 leading-snug">
-                    <strong>Anti-Fabrication Guard:</strong> Marking or specs could not be verified from the image. Confirm physically before marking verified.
+                    <strong>Anti-Fabrication Guard:</strong> Marking or specs could not be verified from the image. Confirm physically or run Macro Crop before marking verified.
                   </div>
                 )}
 
                 {/* 2-Column Field Grid */}
                 <div className="grid grid-cols-2 gap-2.5">
-                  <label className="flex flex-col gap-1 text-[10px] text-slate-400 min-w-0">
-                    <span>Marking</span>
+                  <div className="flex flex-col gap-1 text-[10px] text-slate-400 min-w-0">
+                    <div className="flex items-center justify-between gap-1">
+                      <label htmlFor={`pcb-marking-${selectedComponent.refDes}`}>Marking</label>
+                      {onDecodeComponentMarking && (
+                        <button
+                          type="button"
+                          onClick={() => onDecodeComponentMarking(selectedComponent.refDes)}
+                          className="font-mono text-[9px] text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-0.5 cursor-pointer"
+                          title="Cross-check this marking against the 26-IC OEM Catalog and SMD Decoder"
+                        >
+                          <Sparkles className="w-2.5 h-2.5" />
+                          <span>Decode</span>
+                        </button>
+                      )}
+                    </div>
                     <input
+                      id={`pcb-marking-${selectedComponent.refDes}`}
                       type="text"
                       value={selectedComponent.marking}
                       onChange={(e) =>
@@ -378,7 +439,7 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
                       }
                       className="min-h-[31px] px-2 py-1 rounded-[3px] bg-[#0c0e12] border border-[#384150] text-slate-100 text-[11.5px] font-mono focus:outline-none focus:border-[#3b82f6]"
                     />
-                  </label>
+                  </div>
                   <label className="flex flex-col gap-1 text-[10px] text-slate-400 min-w-0">
                     <span>Package</span>
                     <input
@@ -452,6 +513,13 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
                     <span>Diagnostic assistant</span>
                   </button>
                 </div>
+
+                {/* Live Structured Bench Diagnostic Dossier (OEM IC / SMD Gauge & Shunt / Playbook) */}
+                <PcbComponentBenchDossier
+                  component={selectedComponent}
+                  isUploadedPhotoBoard={isUploadedPhotoBoard}
+                  onMacroCropComponent={onMacroCropComponent}
+                />
 
                 {selectedComponent.datasheetSummary && (
                   <div className="text-[10.5px] text-slate-300 bg-[#0c0e12] p-2.5 rounded-[3px] border border-[#2b313c] leading-relaxed shadow-inner">
@@ -889,6 +957,15 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
                 </span>
               )}
             </div>
+
+            {reliabilityReport && (
+              <PcbReliabilityAuditPanel
+                report={reliabilityReport}
+                onSelectCompRef={onSelectCompRef}
+                onSpeakText={onSpeakGuidance}
+                onSetStatusMessage={onSetStatusMessage}
+              />
+            )}
 
             {boardAuditFindings.length === 0 ? (
               <div className="text-[10.5px] text-[#4ade80] font-sans px-2.5 py-2.5 bg-[#10261a]/60 rounded-[2px] border border-[#22c55e]/50 text-center">

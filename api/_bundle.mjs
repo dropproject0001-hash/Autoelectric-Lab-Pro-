@@ -185,16 +185,35 @@ function isUnreadableOrUnknownMarker(value) {
   const upper = value.trim().toUpperCase();
   return upper.length === 0 || upper === "UNKNOWN" || upper === "UNREADABLE" || upper === "LOCAL-CV" || upper === "N/A" || upper === "NONE" || upper.startsWith("UNREADABLE") || upper.startsWith("UNVERIFIED");
 }
+function normalizeRotationDeg(value) {
+  if (value === void 0 || value === null) return void 0;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return void 0;
+  const snapped = (Math.round(n / 90) * 90 % 360 + 360) % 360;
+  if (snapped === 0 || snapped === 90 || snapped === 180 || snapped === 270) {
+    return snapped;
+  }
+  return void 0;
+}
 function buildPcbPromptText(documentName, isMacroCrop) {
   return `You are a Master Automotive ECU Electronics & PCB Reverse-Engineering Specialist.
 Analyze this ${isMacroCrop ? "HIGH-MAGNIFICATION MACRO CROP of an ECU PCB" : "automotive ECU PCB photograph"} (${documentName}).
+
+TECHNICAL EXTRACTION OBJECTIVES:
+- Populate "analysisSummary" with a concise technician brief (2\u20134 sentences) covering: (1) visible ECU functional blocks/stages (e.g., input protection/TVS, 5V LDO/SBC regulator, MCU + crystal clock, CAN/LIN transceiver, MOSFET/IGBT drivers, current-sense shunts, board edge connectors), (2) visible board construction (solder mask, copper pours, ground stitching, conformal coating), and (3) overall physical board condition (clean vs. flux residue, corrosion, bulging capacitors, heat discoloration).
+- Detect both major multi-pin ICs (MCU, SBC/LDO regulator, CAN/LIN/K-Line transceiver, injector/ignition/H-bridge drivers, EEPROM/Flash) AND key automotive power/passive/interface components (TVS/Schottky diodes, power inductors, low-ohm current-sense shunts like R010/R020/028, electrolytic/tantalum capacitors, crystals/oscillators, fuses, board connectors).
+- Read exact silkscreen reference designators (e.g., U1, Q1, D1, L1, R10, C12, X1, J1, F1) whenever printed next to a part.
+- ${isMacroCrop ? "MACRO CROP PRIORITY: Perform character-by-character OCR of laser-etched IC top markings (combine relevant part-number lines), SMD 3/4-digit or R-notation resistor/inductor codes, Pin-1 dot/chamfer/notch orientation, and cathode bands." : 'Read full legible laser-etched IC markings and SMD passive codes where sharp; mark blurry/unreadable markings as "UNREADABLE".'}
+- Report exact standard SMD/THT package names when visually identifiable (e.g., QFP-64, QFP-48, SOIC-8, SOIC-16, SSOP-24, TO-263-5, TO-252-3, SOT-23, DO-214AB, 2512, 1206, 0805, 0603, RADIAL_CAP, HEADER).
+- Report "rotationDeg" as 0, 90, 180, or 270 clockwise when a Pin-1 dot, bevel, notch, or cathode band is visibly discernible (0 = Pin-1 top-left or standard upright).
+- For every detected component, provide a concise, grounded "circuitFunction" and "datasheetSummary" strictly supported by the legible marking or unmistakable physical geometry (never invent ratings).
 
 HARD-CODED ANTI-FABRICATION RULES (STRICTLY MANDATORY \u2014 ZERO HALLUCINATION):
 1. ONLY report components, laser/silkscreen markings, copper traces, and faults you can DIRECTLY OBSERVE in this image.
 2. NEVER invent, guess, or autocomplete part numbers or SMD markings (e.g. TLE4275, TJA1050, BTS141) if the text is blurry, shadowed, or unreadable. If a marking cannot be clearly read, set "marking": "UNREADABLE" and "decodedValue": "Unreadable marking \u2014 Macro Crop required".
 3. NEVER fabricate "operatingVoltageRange", "maxCurrentRating", or "pinSpecs" (pinouts/voltages) when not supported by a clearly legible IC marking or visible PCB silkscreen pin label. Use "UNKNOWN" for unknown ratings, omit "pinSpecs" (or set "nominalVoltage": 0 and "connectedNetId": "NET_UNASSIGNED") when unknown, and NEVER assume 5V or 12V rails without visual/marking proof.
 4. Coordinate format: output EVERY bounding box and trace point in a STRICT 0 to 1000 normalized coordinate space where (0,0) is top-left and (1000,1000) is bottom-right of THIS image.
-5. ONLY include "nets" where copper tracks/pours are visibly traceable between components ("tracePoints" in 0..1000), and ONLY include "hotspots" for genuine visible physical anomalies (burnt carbonization, cracked solder joints, corrosion residue, lifted copper).
+5. ONLY include "nets" where copper tracks/pours are visibly traceable between components ("tracePoints" in 0..1000), and ONLY include "hotspots" for genuine visible physical anomalies (burnt carbonization, cracked solder joints, corrosion residue, bulging capacitor tops, lifted copper).
 6. If the image is blank, solid color, severely out of focus, or NOT a PCB/schematic, return empty "components": [], empty "nets": [], empty "hotspots": [], "confidenceScore": 0.1, and explain why extraction could not be verified in "warnings".`;
 }
 function normalizeVisionPayload(parsed, meta) {
@@ -225,6 +244,7 @@ function normalizeVisionPayload(parsed, meta) {
       };
     }) : void 0;
     const cleanTerminalIds = Array.isArray(c.terminalIds) && c.terminalIds.length > 0 ? c.terminalIds : pinSpecs?.map((p) => `${safeRef}-${p.pinName}`) || [];
+    const normalizedRotation = normalizeRotationDeg(c.rotationDeg);
     return {
       refDes: safeRef,
       category: (c.category || "").trim() || "UNIDENTIFIED_COMPONENT",
@@ -240,6 +260,7 @@ function normalizeVisionPayload(parsed, meta) {
       maxCurrentRating: (c.maxCurrentRating || "").trim() || "UNKNOWN",
       datasheetSummary: (c.datasheetSummary || c.notes || "").trim(),
       pinSpecs,
+      ...normalizedRotation !== void 0 ? { rotationDeg: normalizedRotation } : {},
       source: "AI"
     };
   });
@@ -1755,6 +1776,7 @@ function createGeminiImageAnalysisProvider() {
                         operatingVoltageRange: { type: Type.STRING },
                         maxCurrentRating: { type: Type.STRING },
                         datasheetSummary: { type: Type.STRING },
+                        rotationDeg: { type: Type.INTEGER },
                         terminalIds: {
                           type: Type.ARRAY,
                           items: { type: Type.STRING }
@@ -2007,12 +2029,12 @@ function resolveConfiguredMasterAdminPin(env = process.env) {
 }
 
 // src/server/services/firebaseAuthMiddleware.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
 
 // src/server/services/trialPinService.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -2056,13 +2078,13 @@ function hasFirebaseAdminRuntimeHints() {
 }
 async function getAdminAuth() {
   if (cachedAdminAuth) return cachedAdminAuth;
-  const [{ getApp, getApps, initializeApp }, { getAuth }] = await Promise.all([
+  const [{ getApp, getApps: getApps2, initializeApp: initializeApp2 }, { getAuth: getAuth2 }] = await Promise.all([
     import("firebase-admin/app"),
     import("firebase-admin/auth")
   ]);
   const resolvedProjectId = resolveFirebaseProjectId() || process.env.GOOGLE_CLOUD_PROJECT || void 0;
-  const adminApp = getApps().length ? getApp() : initializeApp(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
-  cachedAdminAuth = getAuth(adminApp);
+  const adminApp = getApps2().length ? getApp() : initializeApp2(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
+  cachedAdminAuth = getAuth2(adminApp);
   return cachedAdminAuth;
 }
 async function getAdminFirestore() {
@@ -2072,7 +2094,7 @@ async function getAdminFirestore() {
   }
   firestoreInitAttempted = true;
   try {
-    const [{ getApp, getApps, initializeApp }, { getFirestore }] = await Promise.all([
+    const [{ getApp, getApps: getApps2, initializeApp: initializeApp2 }, { getFirestore: getFirestore2 }] = await Promise.all([
       import("firebase-admin/app"),
       import("firebase-admin/firestore")
     ]);
@@ -2080,9 +2102,9 @@ async function getAdminFirestore() {
     if (!resolvedProjectId && !process.env.FIRESTORE_EMULATOR_HOST) {
       return null;
     }
-    const adminApp = getApps().length ? getApp() : initializeApp(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
+    const adminApp = getApps2().length ? getApp() : initializeApp2(resolvedProjectId ? { projectId: resolvedProjectId } : void 0);
     const databaseId = resolveServerFirestoreDatabaseId();
-    cachedAdminFirestore = databaseId ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
+    cachedAdminFirestore = databaseId ? getFirestore2(adminApp, databaseId) : getFirestore2(adminApp);
     return cachedAdminFirestore;
   } catch {
     return null;
@@ -2090,12 +2112,12 @@ async function getAdminFirestore() {
 }
 
 // src/server/services/trialPinCrypto.ts
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 function hashDeviceIdentifier(deviceId) {
-  return crypto.createHash("sha256").update(`vecl:dev:v1:${deviceId.trim()}`).digest("hex");
+  return crypto2.createHash("sha256").update(`vecl:dev:v1:${deviceId.trim()}`).digest("hex");
 }
 function hashDeviceFingerprint(fingerprint) {
-  return crypto.createHash("sha256").update(`vecl:fp:v1:${fingerprint.trim().toLowerCase()}`).digest("hex");
+  return crypto2.createHash("sha256").update(`vecl:fp:v1:${fingerprint.trim().toLowerCase()}`).digest("hex");
 }
 function maskDeviceIdentifier(deviceId) {
   const clean = (deviceId || "").trim();
@@ -2121,22 +2143,22 @@ function isValidTrialPinFormat(rawPin) {
   return /^\d{8}$/.test(normalizeTrialPin(rawPin));
 }
 function computePinLookupHash(normalizedPin) {
-  return crypto.createHash("sha256").update(`vecl:trial-lookup:v1:${normalizedPin}`).digest("hex");
+  return crypto2.createHash("sha256").update(`vecl:trial-lookup:v1:${normalizedPin}`).digest("hex");
 }
 function derivePinScryptDigest(normalizedPin, saltHex) {
-  return crypto.scryptSync(`vecl:trial:v1:${normalizedPin}`, saltHex, 32).toString("hex");
+  return crypto2.scryptSync(`vecl:trial:v1:${normalizedPin}`, saltHex, 32).toString("hex");
 }
 function constantTimeHexEquals(aHex, bHex) {
   if (!aHex || !bHex || aHex.length !== bHex.length) return false;
   const aBuf = Buffer.from(aHex, "hex");
   const bBuf = Buffer.from(bHex, "hex");
   if (aBuf.length !== bBuf.length) return false;
-  return crypto.timingSafeEqual(aBuf, bBuf);
+  return crypto2.timingSafeEqual(aBuf, bBuf);
 }
 function constantTimeUtf8DigestEquals(a, b) {
-  const aDigest = crypto.createHash("sha256").update(a, "utf8").digest();
-  const bDigest = crypto.createHash("sha256").update(b, "utf8").digest();
-  return crypto.timingSafeEqual(aDigest, bDigest);
+  const aDigest = crypto2.createHash("sha256").update(a, "utf8").digest();
+  const bDigest = crypto2.createHash("sha256").update(b, "utf8").digest();
+  return crypto2.timingSafeEqual(aDigest, bDigest);
 }
 function isTrivialPinSequence(pin) {
   if (/^(\d)\1{7}$/.test(pin)) return true;
@@ -2146,7 +2168,7 @@ function isTrivialPinSequence(pin) {
   return false;
 }
 function computeStatelessPinHmacTag(prefix4, secret) {
-  const digest = crypto.createHmac("sha256", secret).update(`vecl:stateless-trial-pin:v1:${prefix4}`, "utf8").digest();
+  const digest = crypto2.createHmac("sha256", secret).update(`vecl:stateless-trial-pin:v1:${prefix4}`, "utf8").digest();
   const num = digest.readUInt32BE(0) % 1e4;
   return String(num).padStart(4, "0");
 }
@@ -2197,11 +2219,11 @@ var cachedHmacSecret = null;
 var cachedDerivedPinFingerprint = null;
 var cachedDerivedPinSecret = null;
 var warnedPinDerivedHmacSecret = false;
-var PIN_DERIVATION_FINGERPRINT_KEY = crypto2.randomBytes(32);
+var PIN_DERIVATION_FINGERPRINT_KEY = crypto3.randomBytes(32);
 var isTrialStoreLoaded = false;
 function appendAuditEvent(params) {
   const entry = {
-    eventId: `evt_${crypto2.randomBytes(6).toString("hex")}`,
+    eventId: `evt_${crypto3.randomBytes(6).toString("hex")}`,
     timestampMs: params.timestampMs,
     eventType: params.eventType,
     trialId: params.record.trialId,
@@ -2303,7 +2325,7 @@ function getHmacSecret() {
   }
   const envAdminPin = resolveConfiguredMasterAdminPin().sanitized;
   if (envAdminPin.length >= 4) {
-    const pinFp = crypto2.createHmac("sha256", PIN_DERIVATION_FINGERPRINT_KEY).update(envAdminPin, "utf8").digest("hex");
+    const pinFp = crypto3.createHmac("sha256", PIN_DERIVATION_FINGERPRINT_KEY).update(envAdminPin, "utf8").digest("hex");
     if (cachedDerivedPinSecret && cachedDerivedPinFingerprint === pinFp) {
       return cachedDerivedPinSecret;
     }
@@ -2313,7 +2335,7 @@ function getHmacSecret() {
         "[TrialPinService] VECL_LICENSE_HMAC_SECRET is unset; deriving a scrypt-stretched fallback key from VECL_ADMIN_MASTER_PIN in non-strict mode. Set a dedicated 32+ character VECL_LICENSE_HMAC_SECRET for production."
       );
     }
-    const stretched = crypto2.scryptSync(envAdminPin, "vecl:derived-hmac-secret:scrypt:v2", 32, {
+    const stretched = crypto3.scryptSync(envAdminPin, "vecl:derived-hmac-secret:scrypt:v2", 32, {
       N: 16384,
       r: 8,
       p: 1
@@ -2335,15 +2357,15 @@ function getHmacSecret() {
       }
     }
     fs2.mkdirSync(path2.dirname(keyPath), { recursive: true });
-    const generated = crypto2.randomBytes(32).toString("hex");
-    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto2.randomBytes(6).toString("hex")}.tmp`;
+    const generated = crypto3.randomBytes(32).toString("hex");
+    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto3.randomBytes(6).toString("hex")}.tmp`;
     fs2.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
     fs2.renameSync(tmpKeyPath, keyPath);
     cachedHmacSecret = generated;
     return generated;
   } catch {
     if (!cachedHmacSecret) {
-      cachedHmacSecret = crypto2.randomBytes(32).toString("hex");
+      cachedHmacSecret = crypto3.randomBytes(32).toString("hex");
     }
     return cachedHmacSecret;
   }
@@ -2374,7 +2396,7 @@ function persistTrialStoreToDisk(nowMs = Date.now()) {
       })),
       adminSessionMinIssuedAtMs
     };
-    const tmpPath = `${filePath}.${process.pid}.${nowMs}.${crypto2.randomBytes(6).toString("hex")}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${nowMs}.${crypto3.randomBytes(6).toString("hex")}.tmp`;
     fs2.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -2580,7 +2602,7 @@ function generatePlainTrialPin(durationHours = 4) {
   }
   for (let i = 0; i < 64; i++) {
     if (secret) {
-      const seed3Num = crypto2.randomInt(100, 1e3);
+      const seed3Num = crypto3.randomInt(100, 1e3);
       const seed3 = String(seed3Num).padStart(3, "0");
       const d4 = isSelfServiceHalfHour ? String(8 + seed3Num % 2) : String((durIdx + seed3Num) % 8);
       const prefix4 = `${seed3}${d4}`;
@@ -2590,14 +2612,14 @@ function generatePlainTrialPin(durationHours = 4) {
         return digits;
       }
     } else {
-      const num = crypto2.randomInt(1e7, 1e8);
+      const num = crypto3.randomInt(1e7, 1e8);
       const digits = String(num).padStart(8, "0");
       if (!isTrivialPinSequence(digits)) {
         return digits;
       }
     }
   }
-  return String(crypto2.randomInt(1e7, 1e8)).padStart(8, "0");
+  return String(crypto3.randomInt(1e7, 1e8)).padStart(8, "0");
 }
 function verifyStatelessTrialPin(normalizedPin) {
   if (!/^\d{8}$/.test(normalizedPin) || isTrivialPinSequence(normalizedPin)) {
@@ -2698,7 +2720,7 @@ function toPublicTrialPinRecord(record, nowMs = Date.now()) {
 }
 function signHmacToken(prefix, payload) {
   const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto2.createHmac("sha256", getHmacSecret()).update(`${prefix}.${payloadB64}`).digest("base64url");
+  const sig = crypto3.createHmac("sha256", getHmacSecret()).update(`${prefix}.${payloadB64}`).digest("base64url");
   return `${prefix}.${payloadB64}.${sig}`;
 }
 function verifyHmacToken(token, expectedPrefix) {
@@ -2710,10 +2732,10 @@ function verifyHmacToken(token, expectedPrefix) {
     return { valid: false, reason: "Invalid token structure" };
   }
   const [, payloadB64, sig] = parts;
-  const expectedSig = crypto2.createHmac("sha256", getHmacSecret()).update(`${expectedPrefix}.${payloadB64}`).digest("base64url");
+  const expectedSig = crypto3.createHmac("sha256", getHmacSecret()).update(`${expectedPrefix}.${payloadB64}`).digest("base64url");
   const sigBuf = Buffer.from(sig, "utf8");
   const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (sigBuf.length !== expectedBuf.length || !crypto2.timingSafeEqual(sigBuf, expectedBuf)) {
+  if (sigBuf.length !== expectedBuf.length || !crypto3.timingSafeEqual(sigBuf, expectedBuf)) {
     return { valid: false, reason: "Invalid token cryptographic signature" };
   }
   try {
@@ -2774,8 +2796,8 @@ function setupFirstRunAdminPin(rawPin, nowMs = Date.now()) {
   if (!/^\d{6,12}$/.test(cleaned)) {
     throw new Error("INVALID_ADMIN_PIN_FORMAT");
   }
-  const salt = crypto2.randomBytes(16).toString("hex");
-  const scryptHash = crypto2.scryptSync(`vecl:admin:v1:${cleaned}`, salt, 32).toString("hex");
+  const salt = crypto3.randomBytes(16).toString("hex");
+  const scryptHash = crypto3.scryptSync(`vecl:admin:v1:${cleaned}`, salt, 32).toString("hex");
   storedAdminCredential = {
     salt,
     scryptHash,
@@ -2790,7 +2812,7 @@ function setupFirstRunAdminPin(rawPin, nowMs = Date.now()) {
     staffId: null,
     displayName: "Super Admin",
     email: null,
-    jti: crypto2.randomBytes(12).toString("hex"),
+    jti: crypto3.randomBytes(12).toString("hex"),
     issuedAtMs: nowMs,
     expiresAtMs
   });
@@ -2809,7 +2831,7 @@ function changeClaimedAdminPin(currentRawPin, newRawPin, nowMs = Date.now()) {
   if (!cleanedCurrent || cleanedCurrent.length < 4 || cleanedCurrent.length > 64) {
     throw new Error("INVALID_MASTER_PIN");
   }
-  const candidateHash = crypto2.scryptSync(`vecl:admin:v1:${cleanedCurrent}`, storedAdminCredential.salt, 32).toString("hex");
+  const candidateHash = crypto3.scryptSync(`vecl:admin:v1:${cleanedCurrent}`, storedAdminCredential.salt, 32).toString("hex");
   if (!constantTimeHexEquals(candidateHash, storedAdminCredential.scryptHash)) {
     throw new Error("INVALID_MASTER_PIN");
   }
@@ -2817,8 +2839,8 @@ function changeClaimedAdminPin(currentRawPin, newRawPin, nowMs = Date.now()) {
   if (!/^\d{6,12}$/.test(cleanedNew)) {
     throw new Error("INVALID_ADMIN_PIN_FORMAT");
   }
-  const salt = crypto2.randomBytes(16).toString("hex");
-  const scryptHash = crypto2.scryptSync(`vecl:admin:v1:${cleanedNew}`, salt, 32).toString("hex");
+  const salt = crypto3.randomBytes(16).toString("hex");
+  const scryptHash = crypto3.scryptSync(`vecl:admin:v1:${cleanedNew}`, salt, 32).toString("hex");
   storedAdminCredential = {
     salt,
     scryptHash,
@@ -2835,7 +2857,7 @@ function changeClaimedAdminPin(currentRawPin, newRawPin, nowMs = Date.now()) {
     staffId: null,
     displayName: "Super Admin",
     email: null,
-    jti: crypto2.randomBytes(12).toString("hex"),
+    jti: crypto3.randomBytes(12).toString("hex"),
     issuedAtMs,
     expiresAtMs
   });
@@ -2852,7 +2874,7 @@ function emitTrialAdminAuthTrace(trace) {
 }
 function verifyMasterAdminPinAndIssueToken(rawPin, nowMs = Date.now()) {
   const startedMs = Date.now();
-  const traceId = `tpin_${crypto2.randomBytes(4).toString("hex")}`;
+  const traceId = `tpin_${crypto3.randomBytes(4).toString("hex")}`;
   ensureTrialStoreLoaded();
   const rawString = String(rawPin || "");
   const withoutInvisible = rawString.replace(/[\u200B-\u200D\uFEFF]/g, "");
@@ -2960,7 +2982,7 @@ function verifyMasterAdminPinAndIssueToken(rawPin, nowMs = Date.now()) {
       });
       throw new Error("ADMIN_PIN_NOT_INITIALIZED");
     }
-    const candidateHash = crypto2.scryptSync(`vecl:admin:v1:${cleaned}`, storedAdminCredential.salt, 32).toString("hex");
+    const candidateHash = crypto3.scryptSync(`vecl:admin:v1:${cleaned}`, storedAdminCredential.salt, 32).toString("hex");
     const scryptMatched = constantTimeHexEquals(candidateHash, storedAdminCredential.scryptHash);
     comparisonTrace = {
       mode: "claimed_scrypt",
@@ -2997,7 +3019,7 @@ function verifyMasterAdminPinAndIssueToken(rawPin, nowMs = Date.now()) {
       staffId: null,
       displayName: "Super Admin",
       email: null,
-      jti: crypto2.randomBytes(12).toString("hex"),
+      jti: crypto3.randomBytes(12).toString("hex"),
       issuedAtMs: nowMs,
       expiresAtMs
     });
@@ -3158,21 +3180,21 @@ function resolveOwnerEmailSet() {
   return /* @__PURE__ */ new Set([...DEFAULT_OWNER_EMAILS, ...list]);
 }
 function deriveStaffPinScryptDigest(normalizedPin, saltHex) {
-  return crypto2.scryptSync(`vecl:staff:v1:${normalizedPin}`, saltHex, 32).toString("hex");
+  return crypto3.scryptSync(`vecl:staff:v1:${normalizedPin}`, saltHex, 32).toString("hex");
 }
 function generatePlainStaffPin() {
   for (let i = 0; i < 32; i++) {
-    const num = crypto2.randomInt(1e7, 1e8);
+    const num = crypto3.randomInt(1e7, 1e8);
     const digits = String(num).padStart(8, "0");
     if (!isTrivialPinSequence(digits)) {
       return digits;
     }
   }
-  return String(crypto2.randomInt(1e7, 1e8)).padStart(8, "0");
+  return String(crypto3.randomInt(1e7, 1e8)).padStart(8, "0");
 }
 function appendSystemAuditEvent(params) {
   const entry = {
-    eventId: `evt_${crypto2.randomBytes(6).toString("hex")}`,
+    eventId: `evt_${crypto3.randomBytes(6).toString("hex")}`,
     timestampMs: params.timestampMs,
     eventType: params.eventType,
     trialId: params.trialId,
@@ -3241,9 +3263,9 @@ function createStaffIssuerAccount(params) {
   } else {
     plainStaffPin = generatePlainStaffPin();
   }
-  const salt = crypto2.randomBytes(16).toString("hex");
+  const salt = crypto3.randomBytes(16).toString("hex");
   const pinScryptHash = deriveStaffPinScryptDigest(plainStaffPin, salt);
-  const staffId = `staff_${crypto2.randomBytes(8).toString("hex")}`;
+  const staffId = `staff_${crypto3.randomBytes(8).toString("hex")}`;
   const actor = sanitizeAuditActor(params.actor, "Super Admin");
   const record = {
     staffId,
@@ -3294,7 +3316,7 @@ function rotateStaffIssuerPin(params) {
   } else {
     plainStaffPin = generatePlainStaffPin();
   }
-  const salt = crypto2.randomBytes(16).toString("hex");
+  const salt = crypto3.randomBytes(16).toString("hex");
   record.pinSalt = salt;
   record.pinScryptHash = deriveStaffPinScryptDigest(plainStaffPin, salt);
   record.minSessionIssuedAtMs = nowMs + 1;
@@ -3385,7 +3407,7 @@ function verifyStaffOrMasterPinAndIssueToken(rawPin, nowMs = Date.now()) {
             staffId: staff.staffId,
             displayName: staff.displayName,
             email: staff.email,
-            jti: crypto2.randomBytes(12).toString("hex"),
+            jti: crypto3.randomBytes(12).toString("hex"),
             issuedAtMs,
             expiresAtMs
           });
@@ -3418,7 +3440,7 @@ function issueStaffSessionForVerifiedFirebaseUser(user, nowMs = Date.now()) {
       staffId: null,
       displayName: "Super Admin",
       email: normalizedEmail,
-      jti: crypto2.randomBytes(12).toString("hex"),
+      jti: crypto3.randomBytes(12).toString("hex"),
       issuedAtMs: nowMs,
       expiresAtMs
     });
@@ -3444,7 +3466,7 @@ function issueStaffSessionForVerifiedFirebaseUser(user, nowMs = Date.now()) {
         staffId: staff.staffId,
         displayName: staff.displayName,
         email: normalizedEmail,
-        jti: crypto2.randomBytes(12).toString("hex"),
+        jti: crypto3.randomBytes(12).toString("hex"),
         issuedAtMs,
         expiresAtMs
       });
@@ -3497,12 +3519,12 @@ function getDefaultFirestoreDeviceLockAdapter() {
     async findLock(docKeys) {
       if (docKeys.length === 0) return null;
       try {
-        const db2 = await getAdminFirestore();
-        if (!db2) return null;
+        const db3 = await getAdminFirestore();
+        if (!db3) return null;
         return await withTimeout(
           (async () => {
             for (const docKey of docKeys) {
-              const snap = await db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(docKey).get();
+              const snap = await db3.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(docKey).get();
               if (snap.exists) {
                 const data = snap.data();
                 if (data && typeof data.deviceIdHash === "string" && data.deviceIdHash.length >= 16) {
@@ -3530,8 +3552,8 @@ function getDefaultFirestoreDeviceLockAdapter() {
     },
     async saveLock(record) {
       try {
-        const db2 = await getAdminFirestore();
-        if (!db2) return;
+        const db3 = await getAdminFirestore();
+        if (!db3) return;
         const docData = {
           deviceIdHash: record.deviceIdHash,
           deviceFingerprintHash: record.deviceFingerprintHash ?? null,
@@ -3543,11 +3565,11 @@ function getDefaultFirestoreDeviceLockAdapter() {
           durationHours: record.durationHours ?? SELF_SERVICE_TRIAL_DURATION_HOURS
         };
         const writes = [
-          db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(`dev_${record.deviceIdHash}`).set(docData, { merge: true })
+          db3.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(`dev_${record.deviceIdHash}`).set(docData, { merge: true })
         ];
         if (record.deviceFingerprintHash) {
           writes.push(
-            db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(`fp_${record.deviceFingerprintHash}`).set(docData, { merge: true })
+            db3.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(`fp_${record.deviceFingerprintHash}`).set(docData, { merge: true })
           );
         }
         await withTimeout(Promise.all(writes).then(() => void 0), FIRESTORE_SYNC_TIMEOUT_MS, void 0);
@@ -3557,11 +3579,11 @@ function getDefaultFirestoreDeviceLockAdapter() {
     async deleteLock(docKeys) {
       if (docKeys.length === 0) return;
       try {
-        const db2 = await getAdminFirestore();
-        if (!db2) return;
+        const db3 = await getAdminFirestore();
+        if (!db3) return;
         await withTimeout(
           Promise.all(
-            docKeys.map((k) => db2.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(k).delete())
+            docKeys.map((k) => db3.collection(FIRESTORE_DEVICE_LOCKS_COLLECTION).doc(k).delete())
           ).then(() => void 0),
           FIRESTORE_SYNC_TIMEOUT_MS,
           void 0
@@ -3765,7 +3787,7 @@ function createTrialPinRecord(params) {
     lookupHash = computePinLookupHash(plainPin);
   }
   wipedLookupHashesInProcess.delete(lookupHash);
-  const salt = crypto2.randomBytes(16).toString("hex");
+  const salt = crypto3.randomBytes(16).toString("hex");
   const scryptHash = derivePinScryptDigest(plainPin, salt);
   const trialId = `trial_${lookupHash.slice(0, 16)}`;
   const cleanNotes = typeof params.notes === "string" ? params.notes.trim().slice(0, 200) : "";
@@ -3878,7 +3900,7 @@ async function redeemTrialPin(params) {
           existing = alreadyById;
           trialIdByLookupHash.set(lookupHash, reconstructedTrialId);
         } else {
-          const salt = crypto2.randomBytes(16).toString("hex");
+          const salt = crypto3.randomBytes(16).toString("hex");
           const scryptHash = derivePinScryptDigest(normalizedPin, salt);
           const reconstructed = {
             trialId: reconstructedTrialId,
@@ -3948,7 +3970,7 @@ async function redeemTrialPin(params) {
       newlyActivated = true;
     }
     if (newlyActivated || wasUnboundBeforeRedeem || isDifferentDevice || !record.activeSessionId) {
-      record.activeSessionId = crypto2.randomBytes(16).toString("hex");
+      record.activeSessionId = crypto3.randomBytes(16).toString("hex");
       record.sessionVersion = (record.sessionVersion ?? 0) + 1;
     }
     const resolvedDeviceLabel = rawDeviceLabel || (!isDifferentDevice ? record.boundDeviceLabel : null) || "Technician Workstation";
@@ -4796,7 +4818,7 @@ function importHistoricalAuditCsv(params) {
   if (importedEvents > 0 || importedTrials > 0) {
     const cleanFilename = (params.filename || "audit-log.csv").replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
     auditEvents.push({
-      eventId: `evt_${crypto2.randomBytes(6).toString("hex")}`,
+      eventId: `evt_${crypto3.randomBytes(6).toString("hex")}`,
       timestampMs: nowMs,
       eventType: "IMPORTED",
       trialId: "audit_restore",
@@ -4831,7 +4853,7 @@ var MAX_VAULT_TOKEN_CHARS = 24e4;
 var MAX_VAULT_DECOMPRESSED_BYTES = 512 * 1024;
 var MAX_VAULT_HEADER_BYTES = 8192;
 function deriveRegistryVaultKey() {
-  return crypto2.createHash("sha256").update(`vecl:registry-vault-key:v1:${getHmacSecret()}`, "utf8").digest();
+  return crypto3.createHash("sha256").update(`vecl:registry-vault-key:v1:${getHmacSecret()}`, "utf8").digest();
 }
 function computeVaultRetentionPriority(rec) {
   if (rec.revokedAtMs !== null) return 3;
@@ -4857,8 +4879,8 @@ function exportEncryptedRegistryVault(nowMs = Date.now()) {
       staffIssuers: Array.from(staffIssuersById.values()).slice(0, 100)
     };
     const compressed = zlib.deflateRawSync(Buffer.from(JSON.stringify(payload), "utf8"));
-    const iv = crypto2.randomBytes(12);
-    const cipher = crypto2.createCipheriv("aes-256-gcm", key, iv);
+    const iv = crypto3.randomBytes(12);
+    const cipher = crypto3.createCipheriv("aes-256-gcm", key, iv);
     const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
     const authTag = cipher.getAuthTag();
     return `${VAULT_TOKEN_PREFIX}.${iv.toString("base64url")}.${authTag.toString("base64url")}.${encrypted.toString("base64url")}`;
@@ -4883,7 +4905,7 @@ function hydrateRegistryFromVaultToken(vaultToken, nowMs = Date.now()) {
     if (iv.length !== 12 || authTag.length !== 16) {
       return { hydratedTrials: 0, hydratedEvents: 0 };
     }
-    const decipher = crypto2.createDecipheriv("aes-256-gcm", key, iv);
+    const decipher = crypto3.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(authTag);
     const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const rawJson = zlib.inflateRawSync(compressed, { maxOutputLength: MAX_VAULT_DECOMPRESSED_BYTES }).toString("utf8");
@@ -5213,11 +5235,11 @@ async function verifyFirebaseIdToken(token, expectedProjectId = resolveFirebaseP
   }
   let signatureValid = false;
   try {
-    const publicKey = crypto3.createPublicKey({
+    const publicKey = crypto4.createPublicKey({
       key: jwk,
       format: "jwk"
     });
-    const verifier = crypto3.createVerify("RSA-SHA256");
+    const verifier = crypto4.createVerify("RSA-SHA256");
     verifier.update(`${headerSeg}.${payloadSeg}`);
     verifier.end();
     signatureValid = verifier.verify(publicKey, decodeBase64UrlToBuffer(sigSeg));
@@ -6337,7 +6359,7 @@ async function fetchVehicleMakesAndWmiViaNhtsa(params) {
 }
 
 // src/server/routes/nhtsaVehicleRoutes.ts
-function registerNhtsaVehicleRoutes(app2, deps) {
+function registerNhtsaVehicleRoutes(app3, deps) {
   const { requireAuthOrTrialSession: requireAuthOrTrialSession2, nhtsaRateGuard } = deps;
   async function executeVinLookup(rawVin, modelYear, includeRecalls) {
     const vinResult = await decodeVinViaNhtsa(rawVin, modelYear);
@@ -6393,7 +6415,7 @@ function registerNhtsaVehicleRoutes(app2, deps) {
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     };
   }
-  app2.get(
+  app3.get(
     "/api/autoelectric/vin/:vin",
     requireAuthOrTrialSession2,
     nhtsaRateGuard,
@@ -6416,7 +6438,7 @@ function registerNhtsaVehicleRoutes(app2, deps) {
       }
     }
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/vehicle/decode-vin",
     requireAuthOrTrialSession2,
     nhtsaRateGuard,
@@ -6483,25 +6505,25 @@ function registerNhtsaVehicleRoutes(app2, deps) {
       });
     }
   };
-  app2.get(
+  app3.get(
     "/api/autoelectric/recalls",
     requireAuthOrTrialSession2,
     nhtsaRateGuard,
     (req, res) => handleVehicleRecallsOrComplaints(req, res, "ALL")
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/vehicle/recalls",
     requireAuthOrTrialSession2,
     nhtsaRateGuard,
     (req, res) => handleVehicleRecallsOrComplaints(req, res, "RECALLS_ONLY")
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/vehicle/complaints",
     requireAuthOrTrialSession2,
     nhtsaRateGuard,
     (req, res) => handleVehicleRecallsOrComplaints(req, res, "COMPLAINTS_ONLY")
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/vehicle/makes",
     requireAuthOrTrialSession2,
     nhtsaRateGuard,
@@ -22785,6 +22807,1772 @@ function buildEcuPcbComponentRepairReferences() {
   }));
 }
 
+// src/services/pcb/automotivePcbGuideKnowledgeService.ts
+import {
+  collection as collection2,
+  doc as doc3,
+  getDocs as getDocs2,
+  limit,
+  query as query2,
+  serverTimestamp as serverTimestamp2,
+  setDoc as setDoc2,
+  where as where2
+} from "firebase/firestore";
+
+// src/data/pcb/automotivePcbGuideCatalog.ts
+var AUTOMOTIVE_PCB_GUIDE_SOURCE_URL = "https://pcbandassembly.com/blog/automotive-pcb-guide/";
+var AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME = "PCBAndAssembly \u2014 Complete Automotive PCB Engineering Guide";
+var AUTOMOTIVE_PCB_GUIDE_RECORDS = [
+  {
+    id: "auto-pcb-guide-standards-compliance",
+    sectionSlug: "automotive-pcb-standards-and-compliance",
+    title: "Automotive PCB Standards, IPC-6012FA Class 3/A & Quality Compliance Matrix",
+    category: "STANDARDS_COMPLIANCE",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: [
+      "IATF 16949",
+      "IPC-6012FA (Class 3 / 3A)",
+      "IPC-A-610 Class 3",
+      "AEC-Q100 / AEC-Q101 / AEC-Q200",
+      "ISO 16750",
+      "CISPR 25",
+      "ISO 26262 (ASIL A-D)",
+      "PPAP"
+    ],
+    operatingTemperatureRange: "-40\xB0C to +150\xB0C (mission-profile dependent)",
+    summary: "Automotive ECUs mandate zero-defect manufacturing governed by IATF 16949, IPC-6012FA automotive addendum, IPC-A-610 Class 3 workmanship, AEC-Q component qualification, ISO 16750 environmental stress, CISPR 25 EMC limits, and ISO 26262 functional safety.",
+    keySpecs: [
+      "IPC-6012 Class 3 / IPC-6012FA requires >= 25 \xB5m (1 mil) average plated through-hole (PTH) copper barrel thickness to survive thermal cycling without barrel cracks.",
+      "IATF 16949 & PPAP enforce full lot traceability, SPC process control, and defect prevention across automotive PCB fabrication and assembly.",
+      "AEC-Q100 (ICs), AEC-Q101 (discrete semiconductors), and AEC-Q200 (passives) qualify components for extended temperature, humidity, and vibration stress.",
+      "ISO 16750 defines electrical load-dump transients, reverse polarity, cranking voltage dips, and thermal/mechanical environmental endurance.",
+      "CISPR 25 sets strict radiated and conducted EMI limits to protect in-vehicle RF receivers and ADAS radar from switching-regulator noise.",
+      "ISO 26262 mandates ASIL-rated hardware redundancy and fault coverage for safety-critical steering, braking, airbag, and powertrain ECUs."
+    ],
+    diagnosticCheckpoints: [
+      "Verify replacement ICs, MOSFETs, and passive SMD parts carry AEC-Q100/Q101/Q200 automotive grade ratings before bench rework.",
+      "Inspect plated through-holes and power vias for copper barrel integrity (Class 3 minimum >= 25 \xB5m plating; avoid overheating pads during rework).",
+      "Check EMI choke, ferrite bead, and TVS protection integrity after load-dump or jump-start events per ISO 16750."
+    ],
+    failureSignatures: [
+      "Premature field failure when consumer-grade non-AEC-Q capacitors or regulators are installed during ECU repair.",
+      "Intermittent open vias or reset faults on power/ground barrels after thermal cycling.",
+      "CAN bus bit errors or RF noise complaints when CISPR 25 common-mode chokes are bypassed or damaged."
+    ],
+    repairAndBenchGuidance: [
+      "Never substitute commercial 85\xB0C electrolytic or MLCC parts into an under-hood ECU rated for 125\xB0C\u2013150\xB0C.",
+      "Preserve ground-plane stitching vias and shield cans during hot-air rework to maintain CISPR 25 EMC compliance.",
+      "Document board part number, hardware revision, and AEC-Q replacement part numbers in the diagnostic report."
+    ],
+    tags: [
+      "iatf 16949",
+      "ipc-6012",
+      "ipc-6012fa",
+      "ipc-a-610",
+      "class 3",
+      "aec-q100",
+      "aec-q101",
+      "aec-q200",
+      "iso 16750",
+      "cispr 25",
+      "iso 26262",
+      "ppap",
+      "pth plating",
+      "automotive pcb standards"
+    ],
+    voiceSummary: "Automotive ECUs follow IPC-6012FA Class 3 and IATF 16949 standards, requiring at least 25 microns of plated through-hole copper and AEC-Q qualified components so boards survive load dumps, EMI, and 10 to 20 years of thermal cycling."
+  },
+  {
+    id: "auto-pcb-guide-thermal-zones-substrates",
+    sectionSlug: "thermal-zones-and-substrate-materials",
+    title: "Automotive Thermal Zones & Substrate Materials (High-Tg FR-4, IMS & Rogers)",
+    category: "THERMAL_SUBSTRATES",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: ["IPC-4101", "IPC-6012FA", "ISO 16750-4", "UL 94 V-0"],
+    operatingTemperatureRange: "Cabin -40\xB0C..+85\xB0C | Under-Hood -40\xB0C..+125\xB0C / +150\xB0C",
+    summary: "Substrate choice is governed by vehicle thermal zone: cabin modules operate up to +85\xB0C using mid-Tg FR-4, whereas under-hood engine/transmission ECUs face +125\xB0C to +150\xB0C and require High-Tg (Tg >= 170\xB0C, Td >= 340\xB0C) low-CTE laminates, Insulated Metal Substrates (IMS), or ceramic/PTFE (Rogers) for 77 GHz ADAS radar.",
+    keySpecs: [
+      "Cabin / Interior Zone (-40\xB0C to +85\xB0C): Standard or Mid-Tg FR-4 (Tg 140\xB0C\u2013150\xB0C) used for infotainment, HVAC, instrument clusters, and BCMs.",
+      "Under-Hood / Engine Bay Zone (-40\xB0C to +125\xB0C continuous, +150\xB0C peak): Requires High-Tg FR-4 with Tg >= 170\xB0C, decomposition temperature Td >= 340\xB0C, and low Z-axis CTE to protect via barrels.",
+      "Insulated Metal Substrate (IMS / Aluminum or Copper Core): Used for high-power LED headlamps, DC-DC converters, and powertrain drivers requiring rapid lateral/vertical heat extraction.",
+      "RF / Ceramic / PTFE Laminates (e.g., Rogers RO4350B / RO3003): Low dielectric loss (Df) and stable Dk mandatory for 24 GHz and 77 GHz ADAS millimeter-wave radar PCBs."
+    ],
+    diagnosticCheckpoints: [
+      "Identify whether the scanned ECU mounts in the passenger cabin (-40\xB0C..+85\xB0C) or engine bay (-40\xB0C..+150\xB0C) before assessing thermal margins.",
+      "Inspect around power MOSFETs, LDO regulators, and ignition IGBTs for darkened laminate resin, measling, or heat-sink pad delamination.",
+      "On IMS aluminum-core LED/power boards, verify high dielectric breakdown isolation between power traces and the metal core backing."
+    ],
+    failureSignatures: [
+      "Browned or blistered FR-4 laminate under high-dissipation power drivers indicating localized thermal runaway above Tg.",
+      "Intermittent cold-soak or hot-soak no-start caused by Z-axis CTE expansion cracking inner-layer vias.",
+      "Degraded radar detection range on ADAS modules caused by moisture ingress shifting substrate dielectric constant."
+    ],
+    repairAndBenchGuidance: [
+      "Always preheat High-Tg multilayer and IMS boards (120\xB0C\u2013150\xB0C bottom preheat) before hot-air desoldering to prevent pad lifting and delamination.",
+      "Restore thermal interface pads or automotive thermal paste between power stages and aluminum ECU housings after bench repair.",
+      "Use thermal IR overlay or a real thermal camera under current-limited bench power to catch abnormal heat spots early."
+    ],
+    tags: [
+      "high-tg",
+      "tg 170",
+      "td 340",
+      "fr-4",
+      "ims",
+      "aluminum pcb",
+      "rogers",
+      "ptfe",
+      "77 ghz",
+      "adas radar",
+      "under-hood",
+      "cabin thermal zone",
+      "cte",
+      "delamination"
+    ],
+    voiceSummary: "Cabin modules run from minus 40 to plus 85 degrees Celsius on mid-Tg FR-4, while under-hood ECUs see up to 150 degrees and need High-Tg 170 degree laminates, IMS metal-core boards for high heat, or Rogers substrates for 77 gigahertz ADAS radar."
+  },
+  {
+    id: "auto-pcb-guide-architectures-heavy-copper",
+    sectionSlug: "pcb-architectures-rigid-flex-hdi-heavy-copper",
+    title: "Automotive PCB Architectures: Heavy Copper (>= 3 oz), Rigid-Flex & HDI Microvias",
+    category: "ARCHITECTURES_HEAVY_COPPER",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: ["IPC-2152", "IPC-6012FA", "IPC-6013 (Rigid-Flex)", "IPC-2226 (HDI)"],
+    operatingTemperatureRange: "-40\xB0C to +150\xB0C (vibration-hardened)",
+    summary: "Modern vehicles combine Heavy Copper PCBs (3 oz/ft\xB2 and above) for high-current power distribution and thermal planes, Rigid-Flex polyimide assemblies to eliminate failure-prone wiring harnesses under vibration, and HDI microvia boards for high-pin-count ADAS and domain-controller BGAs.",
+    keySpecs: [
+      "Heavy Copper PCBs (>= 3 oz/ft\xB2, >= 105 \xB5m copper thickness): Carry high traction, EPS, starter/alternator, and BMS currents while acting as integrated thermal spreaders.",
+      "Rigid-Flex PCBs (Polyimide flex zones bonded to rigid FR-4): Eliminate bulky board-to-board connectors and solder-joint vibration failures in tight transmissions, steering columns, and mirror/camera modules.",
+      "HDI (High-Density Interconnect): Uses laser-drilled microvias, blind/buried vias, and via-in-pad plated over (VIPPO) to fan out fine-pitch BGA MCUs and ADAS SoCs.",
+      "Heavy copper etching requires wider trace/space clearances and controlled sidewall profiles to prevent bridging or undercut."
+    ],
+    diagnosticCheckpoints: [
+      "On Heavy Copper power rails and current-sense shunts, perform Kelvin 4-wire or voltage-drop millivolt checks under load rather than simple continuity beeps.",
+      "Inspect Rigid-Flex transition stiffeners and bend radii for hairline copper cracks when diagnosing intermittent transmission or steering-angle faults.",
+      "Verify thermal-relief spoke connections on ground pads; heavy copper planes act as massive heat sinks that can cause cold solder joints during rework."
+    ],
+    failureSignatures: [
+      "Cold or grainy solder joints on heavy-copper power MOSFET drains and shunt resistors due to insufficient preheating during rework.",
+      "Open-circuit flex traces at rigid-to-flex transition edges after repeated mechanical shock or improper handling.",
+      "Microvia open faults beneath fine-pitch BGAs manifesting as temperature-sensitive MCU resets or CAN dropouts."
+    ],
+    repairAndBenchGuidance: [
+      "Use high-thermal-capacity soldering stations plus bottom board preheating when servicing 3 oz+ heavy copper power ECUs.",
+      "Never sharply crease or pull polyimide rigid-flex sections when opening sealed transmission or ADAS housings.",
+      "Verify shunt resistor values (e.g., R010 = 10 m\u03A9, R050 = 50 m\u03A9) using precision milliohm or known-current voltage drop measurements."
+    ],
+    tags: [
+      "heavy copper",
+      "3 oz copper",
+      "rigid-flex",
+      "polyimide",
+      "hdi",
+      "microvia",
+      "blind via",
+      "buried via",
+      "vippo",
+      "ipc-2152",
+      "ipc-6013",
+      "shunt",
+      "power distribution"
+    ],
+    voiceSummary: "Powertrain and EV modules rely on 3 ounce or heavier copper planes for high current and heat spreading, rigid-flex polyimide circuits to survive vibration without extra connectors, and HDI microvias to route fine-pitch BGA processors."
+  },
+  {
+    id: "auto-pcb-guide-ev-hv-cti-creepage",
+    sectionSlug: "high-voltage-ev-cti-creepage-and-clearance",
+    title: "High-Voltage EV Isolation: 400V/800V Creepage, Clearance & CTI >= 600V",
+    category: "EV_HV_ISOLATION_CTI",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: ["IEC 60664-1", "IPC-2221B", "UL 746A (CTI)", "ISO 6469", "ISO 26262"],
+    operatingTemperatureRange: "-40\xB0C to +125\xB0C (400V / 800V DC Traction Systems)",
+    summary: "400V and 800V EV battery management systems (BMS), onboard chargers (OBC), and traction inverters require Material Group I laminates with Comparative Tracking Index (CTI) >= 600V, wide creepage/clearance isolation slots, and reinforced galvanic barriers to prevent high-voltage surface tracking and arcing.",
+    keySpecs: [
+      "Comparative Tracking Index (CTI): High-voltage EV PCBs require PLC 0 / Material Group I laminates with CTI >= 600V, compared to standard FR-4 (Group IIIa, CTI 175V\u2013250V).",
+      "Creepage (shortest surface path across insulator) and Clearance (shortest path through air) scale sharply for 400V and 800V DC rails under Pollution Degree 2 environments.",
+      "Milled isolation slots / cutouts between HV DC bus and LV 12V/5V logic domains extend creepage distance and break surface contamination paths.",
+      "Digital isolators, isolated gate drivers, and optocouplers bridge the HV/LV barrier and must maintain clean, flux-free keep-out zones underneath."
+    ],
+    diagnosticCheckpoints: [
+      "CRITICAL SAFETY: Verify HV DC-link bus capacitors are fully discharged (< 60V DC) with a CAT III/IV meter before touching any EV BMS, OBC, or inverter PCB.",
+      "Inspect HV/LV isolation barriers, milled slots, and areas beneath isolated gate drivers for carbon tracking, flux residue, moisture, or metallic debris.",
+      "Confirm insulation resistance between HV bus and LV chassis ground meets OEM megaohm thresholds before re-energizing."
+    ],
+    failureSignatures: [
+      "Isolation fault DTCs (e.g., P0AA6 / HV isolation loss) triggered by conductive flux residue, coolant mist, or dendritic tracking across HV creepage zones.",
+      "Charred carbonized tracks bridging HV shunt or BMS cell-tap pins on under-rated CTI laminates.",
+      "Blown isolated gate driver or punctured isolation barrier causing secondary 12V/5V logic rail destruction."
+    ],
+    repairAndBenchGuidance: [
+      "Thoroughly clean all flux residue around HV isolation boundaries using electronics-grade solvent; ionic flux lowers effective CTI and causes HV arcing.",
+      "Never route jumper wires across HV/LV isolation slots or under isolated gate drivers/optocouplers.",
+      "Maintain strict separation between virtual bench simulation mode and physical HV automotive hardware."
+    ],
+    tags: [
+      "ev",
+      "400v",
+      "800v",
+      "bms",
+      "inverter",
+      "obc",
+      "cti",
+      "cti 600v",
+      "creepage",
+      "clearance",
+      "iec 60664",
+      "ipc-2221",
+      "isolation",
+      "arc tracking",
+      "p0aa6"
+    ],
+    voiceSummary: "For 400-volt and 800-volt EV battery management and inverter boards, look for high-CTI 600-volt laminates, milled isolation slots, and clean creepage barriers. Always confirm HV capacitors are discharged below 60 volts and remove all flux residue around isolation boundaries."
+  },
+  {
+    id: "auto-pcb-guide-surface-finish-conformal-coating",
+    sectionSlug: "surface-finishes-enig-and-conformal-coating",
+    title: "Surface Finishes (ENIG / Hard Gold) & Conformal Coating Standards (IPC-A-610)",
+    category: "SURFACE_FINISH_COATING",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: ["IPC-4552 (ENIG)", "IPC-A-610 Sec 10.8", "IPC-CC-830"],
+    operatingTemperatureRange: "-40\xB0C to +150\xB0C (humidity, salt spray, fuel/oil exposure)",
+    summary: "ENIG (Electroless Nickel Immersion Gold) is the dominant automotive PCB surface finish for flat coplanarity on fine-pitch BGAs/QFPs and oxidation resistance, paired with Hard Gold on edge fingers and IPC-A-610 Section 10.8 conformal coatings (25\u2013250 \xB5m) to seal assemblies against moisture, salt fog, and chemical splash.",
+    keySpecs: [
+      "ENIG (Electroless Nickel Immersion Gold): Delivers ultra-flat solderable pads for fine-pitch QFP/BGA/QFN ICs, strong oxidation resistance, and aluminum wire-bond compatibility.",
+      "Hard Gold: Specified on high-wear edge connectors and contact pads; HASL is avoided on fine-pitch automotive BGAs due to uneven pad height.",
+      "Conformal Coating Thickness (IPC-A-610 Section 10.8): Typically 25\u201375 \xB5m for acrylic/polyurethane/epoxy and 50\u2013210 \xB5m (up to 250 \xB5m) for silicone, verified under UV inspection.",
+      "Coating Chemistries: Silicone (highest thermal endurance up to 200\xB0C for under-hood ECUs), Polyurethane (strong chemical/fuel resistance), Acrylic (easiest field rework), Parylene (pinhole-free vapor deposition).",
+      "Strict Keep-Out Zones: Connector pins, test points, optical lenses, MEMS pressure ports, and heatsink thermal contact pads must remain uncoated."
+    ],
+    diagnosticCheckpoints: [
+      "Check for clear conformal coating before probing with DMM needles; thin coating film causes false open-circuit or high-resistance readings.",
+      "Inspect coating under UV or oblique light for peeling, bubbles, cracks, or missing coverage over high-voltage or damp-zone IC legs.",
+      "Check ENIG BGA/QFP pads during rework for black-pad nickel corrosion (brittle dark gray pad surface causing poor solder wetting)."
+    ],
+    failureSignatures: [
+      "False open-circuit DMM probe readings because technician probed on top of intact acrylic/silicone conformal coating.",
+      "Green/white salt-spray corrosion bridging IC pins where conformal coating cracked or was not re-applied after previous repair.",
+      'Solder joint fracture at ENIG pad interface caused by hyper-corrosion ("black pad") on defective fabrication lots.'
+    ],
+    repairAndBenchGuidance: [
+      "Gently pierce or locally strip conformal coating only at the targeted rework area using an appropriate solvent or micro-abrasive tool\u2014never scrape forcefully across fine traces.",
+      "Clean reworked areas with isopropyl alcohol and re-seal with automotive-grade silicone or acrylic conformal coating (25\u2013250 \xB5m) after bench verification.",
+      "Mask ECU header pins, barometric pressure sensor vents, and thermal pads before re-coating."
+    ],
+    tags: [
+      "enig",
+      "hard gold",
+      "surface finish",
+      "black pad",
+      "conformal coating",
+      "ipc-a-610",
+      "ipc-cc-830",
+      "silicone coating",
+      "acrylic coating",
+      "polyurethane",
+      "uv inspection",
+      "corrosion",
+      "salt spray"
+    ],
+    voiceSummary: "Automotive PCBs typically use flat ENIG surface finish for fine-pitch ICs and 25 to 250 micron conformal coating per IPC-A-610 Section 10.8. Remember that intact conformal coating insulates meter probes, and always re-seal reworked joints while masking connector pins and pressure vents."
+  },
+  {
+    id: "auto-pcb-guide-failure-mechanisms",
+    sectionSlug: "automotive-pcb-failure-mechanisms-and-root-causes",
+    title: "Critical Automotive PCB Failure Mechanisms: Solder Fatigue, ECM Dendrites & Tin Whiskers",
+    category: "FAILURE_MECHANISMS",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: ["IPC-9701", "IPC-A-610 Class 3", "JEDEC JESD201 (Tin Whiskers)", "AEC-Q200"],
+    operatingTemperatureRange: "Cyclic thermal shock -40\xB0C <-> +150\xB0C + 10\u20132000 Hz vibration",
+    summary: "Automotive PCBs fail primarily from thermo-mechanical solder-joint fatigue driven by CTE mismatch, Electrochemical Migration (ECM) metallic dendrites under bias and moisture, spontaneous tin whiskers, PCB delamination, BGA voiding/head-in-pillow, and flex-cracked MLCC capacitors.",
+    keySpecs: [
+      "Solder Joint Thermal Fatigue: Repeated -40\xB0C to +150\xB0C cycles create shear stress between ceramic/silicon packages and FR-4 laminate, initiating micro-cracks at QFP heels, BGA corner balls, and heavy power leads.",
+      "Electrochemical Migration (ECM) & Dendrite Growth: Moisture + ionic contaminants + DC bias voltage dissolve copper/tin/silver ions that grow conductive metallic dendrites across adjacent pins, causing intermittent leakage or dead shorts.",
+      "Tin Whiskers: Compressive stress in pure matte-tin finishes grows conductive hair-like crystals capable of bridging fine-pitch IC leads; mitigated via reflow, nickel underplate, or matte-tin annealing.",
+      "MLCC Flex Cracking: Board bending during ECU cover prying or mounting torque fractures brittle ceramic capacitors, frequently causing delayed dead shorts on VBAT or 5V rails.",
+      "PTH Barrel Cracking & Laminate Delamination: Excess Z-axis CTE expansion tears plated via barrels or separates internal resin layers under thermal shock."
+    ],
+    diagnosticCheckpoints: [
+      "Inspect high-mass components (electrolytic caps, inductors, TO-263/D2PAK MOSFETs, ECU header pins) under magnification for circumferential ring cracks in solder fillets.",
+      "Check between VBAT and GND pins near water-ingress edges or connector headers for white/green ionic residue or dendritic shorts (ECM).",
+      "When a 5V or VBAT rail measures < 5 \u03A9 to ground with power OFF, suspect a flex-cracked MLCC decoupling capacitor near board mounting screws or pry points."
+    ],
+    failureSignatures: [
+      "Fault disappears when tapping the ECU housing or warming/cooling the board with freeze spray (classic cracked solder joint or PTH barrel crack).",
+      "Parasitic current draw or fluctuating sensor offset voltages that worsen in humid weather (ECM dendrite leakage).",
+      "Sudden dead short on VBAT/5V rail immediately after prying open a glued ECU cover (flex-cracked SMD MLCC near board edge)."
+    ],
+    repairAndBenchGuidance: [
+      "Perform power-OFF diode-mode and low-ohms checks on VBAT, 5V, and 3.3V rails before energizing any suspect ECU.",
+      "Reflow cracked header/MOSFET joints with fresh leaded or automotive SAC305/SnAgCu-Bi alloy and flux, then clean thoroughly to prevent future ECM.",
+      "Replace flex-cracked MLCCs with AEC-Q200 soft-termination (flex-term) ceramic capacitors oriented parallel to board flex axes."
+    ],
+    tags: [
+      "solder fatigue",
+      "cracked solder",
+      "cte mismatch",
+      "ecm",
+      "electrochemical migration",
+      "dendrite",
+      "tin whisker",
+      "delamination",
+      "bga void",
+      "head in pillow",
+      "mlcc flex crack",
+      "barrel crack",
+      "short circuit",
+      "intermittent fault"
+    ],
+    voiceSummary: "Top automotive PCB failures are thermal solder-joint cracks from CTE mismatch, moisture-driven electrochemical dendrites causing leakage shorts, tin whiskers bridging fine leads, and flex-cracked ceramic capacitors near ECU mounting screws or pry edges."
+  },
+  {
+    id: "auto-pcb-guide-inspection-reliability-testing",
+    sectionSlug: "automotive-pcb-inspection-and-reliability-testing",
+    title: "Multi-Tier Inspection & Reliability Validation (AOI, 3D AXI, ICT, FCT & Thermal Shock)",
+    category: "INSPECTION_RELIABILITY_TEST",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: ["IPC-A-610 Class 3", "ISO 16750-3 (Vibration)", "ISO 16750-4 (Thermal)", "AEC-Q"],
+    operatingTemperatureRange: "1,000+ cycles (-40\xB0C to +150\xB0C) | 10\u20132000 Hz vibration",
+    summary: "Automotive PCBs pass multi-layered screening: Automated Optical Inspection (AOI) and Conformal Coating Inspection (CCI) for surface parts, 3D Automated X-Ray Inspection (AXI) for hidden BGA/QFN voids and PTH fill, In-Circuit Testing (ICT) for passive values/shorts, Functional Testing (FCT) over CAN/LIN, plus thermal shock and vibration qualification.",
+    keySpecs: [
+      "AOI (Automated Optical Inspection) & CCI: Detects tombstoning, skewed parts, wrong polarity/Pin-1 orientation, solder bridges, and conformal coating voids.",
+      "AXI (3D Automated X-Ray Inspection): Required for BGA, QFN, and bottom-terminated power pads to inspect hidden solder voids (target < 25% void area) and Class 3 >= 75% vertical THT barrel fill.",
+      "ICT (In-Circuit Testing): Bed-of-nails power-OFF testing verifying discrete resistor/capacitor values, diode orientations, and open/short net continuity.",
+      "FCT (Functional Circuit Testing): Powered bench testing exercising ECU communication buses (CAN, LIN, FlexRay), sensor inputs, and actuator load drivers.",
+      "Reliability Stress Testing: 1,000+ thermal shock cycles (-40\xB0C to +150\xB0C), 85\xB0C / 85% RH damp-heat bias testing, and 10\u20132000 Hz multi-axis road vibration testing."
+    ],
+    diagnosticCheckpoints: [
+      "Replicate the factory test pyramid on the repair bench: 1) Optical/Macro inspection (Pin-1, markings, damage), 2) Power-OFF ICT-style diode/ohms checks, 3) Current-limited powered FCT bench checks.",
+      "When diagnosing unreadable SMD markings in a whole-board photo, run Macro Crop zoom (3x\u20135x) to mimic AOI optical clarity before assuming part identity.",
+      "After repairing an intermittent thermal fault, validate ECU stability across gentle heat-gun warming and freeze-spray cooling cycles on the bench."
+    ],
+    failureSignatures: [
+      "QFN or D2PAK power driver overheating despite intact perimeter fillets due to excessive hidden voiding (> 25%) under the central thermal pad.",
+      "Board passes power-OFF ohms checks (ICT) yet drops CAN frames or resets under actuator load during powered FCT.",
+      "Misoriented Pin-1 IC or reversed diode/tantalum capacitor installed during prior shop rework."
+    ],
+    repairAndBenchGuidance: [
+      "Always confirm Pin-1 dot/chamfer alignment before soldering multi-pin ICs and match rotation on the PCB Scanner overlay.",
+      "Perform power-OFF checks first; never use resistance or continuity mode on an energized ECU board.",
+      "When energizing for FCT, start with a current-limited bench power supply (typically 0.5A\u20131.0A for logic wake-up) and monitor standby current draw."
+    ],
+    tags: [
+      "aoi",
+      "axi",
+      "x-ray",
+      "ict",
+      "fct",
+      "cci",
+      "thermal shock",
+      "vibration",
+      "85/85",
+      "bga voids",
+      "pin-1",
+      "barrel fill",
+      "testing",
+      "inspection"
+    ],
+    voiceSummary: "Mirror the automotive factory test pyramid on your bench: start with optical macro inspection for markings and Pin-1 orientation, run power-off resistance and diode checks like ICT, then energize under a current-limited bench supply for functional CAN and driver testing."
+  },
+  {
+    id: "auto-pcb-guide-ecu-applications-benchmarks",
+    sectionSlug: "automotive-ecu-applications-and-lifespan-benchmarks",
+    title: "Automotive ECU Application Profiles & 10\u201320 Year Reliability Benchmarks",
+    category: "ECU_APPLICATIONS_BENCHMARKS",
+    sourceUrl: AUTOMOTIVE_PCB_GUIDE_SOURCE_URL,
+    sourceName: AUTOMOTIVE_PCB_GUIDE_SOURCE_NAME,
+    ingestedAtIso: "2026-12-05T00:00:00.000Z",
+    applicableStandards: ["IATF 16949", "ISO 26262", "IPC-6012FA", "CISPR 25"],
+    operatingTemperatureRange: "10\u201320 year service life / 150,000+ miles",
+    summary: "Automotive PCBs are engineered for 10 to 20 years of continuous reliability across five primary vehicle domains\u2014Powertrain/Engine ECUs, EV BMS & Traction Inverters, ADAS Radar/Vision Modules, Exterior LED Lighting, and Cabin Infotainment/BCM\u2014each with distinct electrical, thermal, and diagnostic footprints.",
+    keySpecs: [
+      "Powertrain / Engine & Transmission ECUs: High-Tg FR-4 or Heavy Copper, high-energy ignition IGBTs, injector MOSFETs, 5V/3.3V SBC regulators, CAN/K-Line transceivers, operating up to +150\xB0C.",
+      "EV BMS, OBC & Traction Inverters: Heavy copper (>= 3 oz), CTI >= 600V laminates, precision current-sense shunts, galvanic isolators, and 400V/800V creepage barriers.",
+      "ADAS Radar, LiDAR & Camera ECUs: Hybrid FR-4 + Rogers PTFE/ceramic RF layers, HDI microvias, tight impedance control, and ASIL-B/D redundant power rails.",
+      "Exterior LED Headlamps & Taillights: Aluminum/Copper IMS metal-core boards for high lumen heat dissipation and thermal-foldback constant-current LED drivers.",
+      "Cabin BCM, Instrument Cluster & Infotainment: Mid-Tg FR-4, high-speed DDR/LVDS/Ethernet routing, LIN/CAN gateways, protected against electrostatic discharge (ESD)."
+    ],
+    diagnosticCheckpoints: [
+      "Classify the scanned board into its ECU domain first to anticipate expected power rails (5V/3.3V logic, 12V VBAT, or 400V/800V HV isolation).",
+      "Cross-verify board part number and OEM ECU identity before comparing expected pinout voltages\u2014never extrapolate a universal trainer pinout to a factory OEM ECU.",
+      "Check subsystem stage balance on the PCB Scanner: Power Supply, MCU/Memory, Comm Transceivers, Power Drivers, and Passive Protection."
+    ],
+    failureSignatures: [
+      "Powertrain ECU: Shorted ignition IGBT or injector MOSFET pulling down VBAT or blowing main ECU fuse.",
+      "EV BMS: Blown cell-balancing resistor, open sensing fuse, or degraded HV isolation resistance.",
+      "Cabin BCM / LED Driver: Open-circuit thermal-fatigued MOSFET or shorted ESD/TVS clamp on exterior lamp output."
+    ],
+    repairAndBenchGuidance: [
+      "Match repair parts and testing thresholds to the exact vehicle domain and operating temperature profile.",
+      "Export the structured PCB diagnostic report with component stage breakdown, reliability checks, and DMM verification results for workshop traceability."
+    ],
+    tags: [
+      "powertrain ecu",
+      "engine ecu",
+      "ev bms",
+      "traction inverter",
+      "adas",
+      "led lighting",
+      "bcm",
+      "infotainment",
+      "lifespan",
+      "zero defect",
+      "automotive domains"
+    ],
+    voiceSummary: "Automotive boards are engineered for 10 to 20 years of service across powertrain ECUs, EV BMS inverters, ADAS radar modules, LED metal-core drivers, and cabin BCMs. Always classify the ECU domain first so you know which voltage rails, thermal limits, and safety barriers apply."
+  }
+];
+
+// src/lib/firebase.ts
+import { initializeApp, getApps } from "firebase/app";
+import {
+  getAuth,
+  GoogleAuthProvider
+} from "firebase/auth";
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore
+} from "firebase/firestore";
+var clientEnv = typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {};
+var FIRESTORE_DATABASE_ID_REGEX = /^[a-z][a-z0-9-]{2,62}$/;
+function sanitizeFirestoreDatabaseId(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || trimmed === "(default)") return "(default)";
+  if (FIRESTORE_DATABASE_ID_REGEX.test(trimmed)) return trimmed;
+  return "(default)";
+}
+function deriveProjectIdFromAuthDomain(authDomain) {
+  const clean = String(authDomain || "").trim().toLowerCase();
+  if (!clean) return "";
+  const match = clean.match(/^([a-z0-9-]+)\.(?:firebaseapp\.com|web\.app)$/);
+  return match ? match[1] : "";
+}
+function resolveFirebaseClientConfig(fileCfg, env) {
+  const fileProjectId = (fileCfg.projectId || "").trim();
+  const fileApiKey = (fileCfg.apiKey || "").trim();
+  const hasProvisionedFileConfig = Boolean(fileProjectId && fileApiKey);
+  if (hasProvisionedFileConfig) {
+    return {
+      projectId: fileProjectId,
+      appId: (fileCfg.appId || "").trim(),
+      apiKey: fileApiKey,
+      authDomain: (fileCfg.authDomain || "").trim(),
+      firestoreDatabaseId: sanitizeFirestoreDatabaseId(fileCfg.firestoreDatabaseId),
+      storageBucket: (fileCfg.storageBucket || "").trim(),
+      messagingSenderId: (fileCfg.messagingSenderId || "").trim()
+    };
+  }
+  const resolvedAuthDomain = (env.VITE_FIREBASE_AUTH_DOMAIN || "").trim() || (fileCfg.authDomain || "").trim() || "";
+  const resolvedProjectId = (env.VITE_FIREBASE_PROJECT_ID || "").trim() || fileProjectId || deriveProjectIdFromAuthDomain(resolvedAuthDomain) || "";
+  return {
+    projectId: resolvedProjectId,
+    appId: (env.VITE_FIREBASE_APP_ID || "").trim() || (fileCfg.appId || "").trim() || "",
+    apiKey: (env.VITE_FIREBASE_API_KEY || "").trim() || fileApiKey || "",
+    authDomain: resolvedAuthDomain,
+    firestoreDatabaseId: sanitizeFirestoreDatabaseId(
+      env.VITE_FIREBASE_DATABASE_ID || fileCfg.firestoreDatabaseId
+    ),
+    storageBucket: (env.VITE_FIREBASE_STORAGE_BUCKET || "").trim() || (fileCfg.storageBucket || "").trim() || "",
+    messagingSenderId: (env.VITE_FIREBASE_MESSAGING_SENDER_ID || "").trim() || (fileCfg.messagingSenderId || "").trim() || ""
+  };
+}
+function loadFirebaseAppletConfig() {
+  try {
+    const configModules = import.meta.glob(
+      "/firebase-applet-config.json",
+      { eager: true, import: "default" }
+    );
+    const matched = Object.values(configModules)[0];
+    if (matched && typeof matched === "object") {
+      return matched;
+    }
+  } catch {
+  }
+  try {
+    const nodeProc = globalThis.process;
+    if (nodeProc && typeof nodeProc.getBuiltinModule === "function" && typeof nodeProc.cwd === "function") {
+      const fsMod = nodeProc.getBuiltinModule("node:fs");
+      const pathMod = nodeProc.getBuiltinModule("node:path");
+      if (fsMod?.existsSync && fsMod.readFileSync && pathMod?.resolve) {
+        const configPath = pathMod.resolve(nodeProc.cwd(), "firebase-applet-config.json");
+        if (fsMod.existsSync(configPath)) {
+          return JSON.parse(fsMod.readFileSync(configPath, "utf8"));
+        }
+      }
+    }
+  } catch {
+  }
+  return {};
+}
+var fileConfig = loadFirebaseAppletConfig();
+var resolvedFirebaseConfig = resolveFirebaseClientConfig(fileConfig, clientEnv);
+var isFirebaseConfigured = Boolean(
+  resolvedFirebaseConfig.apiKey && resolvedFirebaseConfig.projectId
+);
+var app = null;
+var firestoreInstance = null;
+var authInstance = null;
+if (isFirebaseConfigured && typeof window !== "undefined") {
+  app = getApps().length ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
+  try {
+    authInstance = getAuth(app);
+  } catch {
+    authInstance = null;
+  }
+  try {
+    firestoreInstance = initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      resolvedFirebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    firestoreInstance = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
+  }
+}
+var googleAuthProvider = new GoogleAuthProvider();
+googleAuthProvider.setCustomParameters({ prompt: "select_account" });
+async function validateFirestoreConnection() {
+  const databaseId = resolvedFirebaseConfig.firestoreDatabaseId || "(default)";
+  if (!isFirebaseConfigured || !firestoreInstance) {
+    return {
+      reachable: false,
+      offline: false,
+      permissionDenied: false,
+      quotaExceeded: false,
+      databaseId,
+      errorMessage: "Firebase is not configured for this environment."
+    };
+  }
+  try {
+    await getDocFromServer(doc(firestoreInstance, "test", "connection"));
+    return {
+      reachable: true,
+      offline: false,
+      permissionDenied: false,
+      quotaExceeded: false,
+      databaseId
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code || "") : "";
+    if (message.includes("the client is offline")) {
+      console.error("Please check your Firebase configuration.");
+      return {
+        reachable: false,
+        offline: true,
+        permissionDenied: false,
+        quotaExceeded: false,
+        databaseId,
+        errorMessage: message
+      };
+    }
+    if (code === "resource-exhausted" || message.includes("Quota exceeded") || message.includes("Free daily read units")) {
+      return {
+        reachable: false,
+        offline: false,
+        permissionDenied: false,
+        quotaExceeded: true,
+        databaseId,
+        errorMessage: message
+      };
+    }
+    if (code === "permission-denied" || message.includes("Missing or insufficient permissions") || message.includes("permission-denied")) {
+      return {
+        reachable: true,
+        offline: false,
+        permissionDenied: true,
+        quotaExceeded: false,
+        databaseId
+      };
+    }
+    return {
+      reachable: false,
+      offline: false,
+      permissionDenied: false,
+      quotaExceeded: false,
+      databaseId,
+      errorMessage: message
+    };
+  }
+}
+if (typeof window !== "undefined" && isFirebaseConfigured && firestoreInstance) {
+  void validateFirestoreConnection();
+}
+
+// src/services/benchStorageService.ts
+import {
+  collection,
+  doc as doc2,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteField,
+  writeBatch,
+  onSnapshot,
+  query,
+  runTransaction,
+  where,
+  serverTimestamp,
+  Timestamp
+} from "firebase/firestore";
+
+// src/simulation/telemetry/telemetryTypes.ts
+var DEFAULT_PEAK_HOLD = {
+  maxRpm: null,
+  maxSpeedKmh: null,
+  maxBoostBar: null,
+  maxMafGps: null,
+  maxCoolantC: null,
+  minSupplyV: null,
+  maxSupplyV: null
+};
+var DEFAULT_GAUGE_MONITOR_STATE = {
+  transportMode: "STOPPED",
+  intakeTempCelsius: 32,
+  mapCalibrationPreset: "BAR_1_NA",
+  engineDisplacementLiters: 2,
+  volumetricEfficiency: 0.85,
+  selectedGear: "2",
+  finalDriveRatio: 3.9,
+  tireCircumferenceMm: 1980,
+  speedKmhOverride: null,
+  showPeakHold: true,
+  peakHold: { ...DEFAULT_PEAK_HOLD }
+};
+
+// src/simulation/engine/MatrixSolver.ts
+var MatrixSolver = class {
+  static {
+    this.GMIN_REGULARIZATION = 1e-12;
+  }
+  static {
+    this.SINGULAR_THRESHOLD = 1e-18;
+  }
+  static {
+    this.DEFAULT_RESIDUAL_TOLERANCE = 1e-5;
+  }
+  /**
+   * Solves the linear system A * x = b with full numerical diagnostics:
+   * - Detects floating / singular rows before Gmin regularization
+   * - Detects non-finite (NaN / Infinity) inputs and outputs
+   * - Validates the solution residual ||A*x - b||_inf against tolerance
+   * - Never silently converts an unresolved index into a valid 0V reading in validatedSolution
+   */
+  static solveWithDiagnostics(A, b, options = {}) {
+    const n = b.length;
+    if (n === 0) {
+      return {
+        solution: [],
+        validatedSolution: [],
+        status: "VALID",
+        unresolvedIndices: [],
+        maxResidual: 0,
+        isResidualValid: true,
+        hasNonFinite: false,
+        conditionEstimate: 1,
+        warnings: []
+      };
+    }
+    if (A.length !== n || A.some((row) => !Array.isArray(row) || row.length !== n)) {
+      throw new Error(`Matrix dimension mismatch: A is ${A.length}x${A[0]?.length || 0}, b is ${n}`);
+    }
+    const singularThreshold = options.singularThreshold ?? this.SINGULAR_THRESHOLD;
+    const residualTolerance = options.residualTolerance ?? this.DEFAULT_RESIDUAL_TOLERANCE;
+    const allowRegularization = options.allowRegularization ?? true;
+    const warnings = [];
+    const unresolvedSet = /* @__PURE__ */ new Set();
+    let hasNonFiniteInput = false;
+    for (let i = 0; i < n; i++) {
+      if (!Number.isFinite(b[i])) {
+        hasNonFiniteInput = true;
+      }
+      let rowMaxAbs = 0;
+      let colMaxAbs = 0;
+      for (let j = 0; j < n; j++) {
+        const aij = A[i][j];
+        const aji = A[j][i];
+        if (!Number.isFinite(aij)) {
+          hasNonFiniteInput = true;
+        }
+        if (Math.abs(aij) > rowMaxAbs) rowMaxAbs = Math.abs(aij);
+        if (Math.abs(aji) > colMaxAbs) colMaxAbs = Math.abs(aji);
+      }
+      if (colMaxAbs < singularThreshold) {
+        unresolvedSet.add(i);
+      }
+    }
+    if (hasNonFiniteInput) {
+      return {
+        solution: new Array(n).fill(NaN),
+        validatedSolution: new Array(n).fill(null),
+        status: "NON_FINITE",
+        unresolvedIndices: Array.from({ length: n }, (_, idx) => idx),
+        maxResidual: Infinity,
+        isResidualValid: false,
+        hasNonFinite: true,
+        conditionEstimate: Infinity,
+        warnings: ["Non-finite values (NaN or Infinity) detected in input matrix A or vector b."]
+      };
+    }
+    const M = Array.from({ length: n }, (_, i) => [...A[i]]);
+    const rhs = [...b];
+    const rowPermutation = Array.from({ length: n }, (_, i) => i);
+    let minPivotAbs = Infinity;
+    let maxPivotAbs = 0;
+    for (let k = 0; k < n; k++) {
+      let maxRow = k;
+      let maxVal = Math.abs(M[k][k]);
+      for (let i = k + 1; i < n; i++) {
+        const val = Math.abs(M[i][k]);
+        if (val > maxVal) {
+          maxVal = val;
+          maxRow = i;
+        }
+      }
+      if (maxRow !== k) {
+        const tempRow = M[k];
+        M[k] = M[maxRow];
+        M[maxRow] = tempRow;
+        const tempRhs = rhs[k];
+        rhs[k] = rhs[maxRow];
+        rhs[maxRow] = tempRhs;
+        const tempIdx = rowPermutation[k];
+        rowPermutation[k] = rowPermutation[maxRow];
+        rowPermutation[maxRow] = tempIdx;
+      }
+      const rawPivotAbs = Math.abs(M[k][k]);
+      if (rawPivotAbs < singularThreshold) {
+        unresolvedSet.add(k);
+        warnings.push(
+          `Singular or floating pivot detected at step ${k} (original equation ${rowPermutation[k]}, |pivot|=${rawPivotAbs.toExponential(2)}).`
+        );
+        if (allowRegularization) {
+          M[k][k] = this.GMIN_REGULARIZATION;
+        }
+      } else {
+        if (rawPivotAbs < minPivotAbs) minPivotAbs = rawPivotAbs;
+        if (rawPivotAbs > maxPivotAbs) maxPivotAbs = rawPivotAbs;
+      }
+      const pivot = M[k][k];
+      if (Math.abs(pivot) < singularThreshold) {
+        continue;
+      }
+      for (let i = k + 1; i < n; i++) {
+        const subVal = M[i][k];
+        if (subVal !== 0) {
+          const factor = subVal / pivot;
+          rhs[i] -= factor * rhs[k];
+          M[i][k] = 0;
+          for (let j = k + 1; j < n; j++) {
+            M[i][j] -= factor * M[k][j];
+          }
+        }
+      }
+    }
+    const x = new Array(n).fill(0);
+    let hasNonFiniteOutput = false;
+    for (let i = n - 1; i >= 0; i--) {
+      let sum = rhs[i];
+      for (let j = i + 1; j < n; j++) {
+        sum -= M[i][j] * x[j];
+      }
+      const diag = M[i][i];
+      if (Math.abs(diag) < singularThreshold) {
+        unresolvedSet.add(i);
+        x[i] = allowRegularization ? 0 : NaN;
+      } else {
+        x[i] = sum / diag;
+      }
+      if (!Number.isFinite(x[i])) {
+        hasNonFiniteOutput = true;
+      }
+    }
+    let maxResidual = 0;
+    if (!hasNonFiniteOutput) {
+      for (let i = 0; i < n; i++) {
+        let ax = 0;
+        for (let j = 0; j < n; j++) {
+          ax += A[i][j] * x[j];
+        }
+        const res = Math.abs(ax - b[i]);
+        if (!Number.isFinite(res)) {
+          hasNonFiniteOutput = true;
+          maxResidual = Infinity;
+          break;
+        }
+        if (res > maxResidual) {
+          maxResidual = res;
+        }
+      }
+    } else {
+      maxResidual = Infinity;
+    }
+    const conditionEstimate = minPivotAbs > 0 && Number.isFinite(minPivotAbs) && maxPivotAbs > 0 ? maxPivotAbs / minPivotAbs : Infinity;
+    const isResidualValid = !hasNonFiniteOutput && maxResidual <= residualTolerance;
+    if (!isResidualValid && !hasNonFiniteOutput) {
+      warnings.push(
+        `Residual validation warning: maxResidual=${maxResidual.toExponential(3)} exceeds tolerance ${residualTolerance.toExponential(1)}.`
+      );
+    }
+    const unresolvedIndices = Array.from(unresolvedSet).sort((a, b2) => a - b2);
+    let status = "VALID";
+    if (hasNonFiniteOutput) {
+      status = "NON_FINITE";
+    } else if (unresolvedIndices.length > 0) {
+      status = "UNRESOLVED";
+    } else if (!isResidualValid || conditionEstimate > 1e14) {
+      status = "UNSTABLE";
+      if (conditionEstimate > 1e14) {
+        warnings.push(
+          `Ill-conditioned system detected (condition estimate ~${conditionEstimate.toExponential(2)}).`
+        );
+      }
+    }
+    const validatedSolution = x.map((val, idx) => {
+      if (hasNonFiniteOutput || !Number.isFinite(val)) return null;
+      if (unresolvedSet.has(idx)) return null;
+      return val;
+    });
+    return {
+      solution: x,
+      validatedSolution,
+      status,
+      unresolvedIndices,
+      maxResidual,
+      isResidualValid,
+      hasNonFinite: hasNonFiniteOutput,
+      conditionEstimate,
+      warnings
+    };
+  }
+  /**
+   * Solves the linear system A * x = b without mutating the input arrays.
+   * @param A Square matrix of size N x N (conductances and branch incidence)
+   * @param b Right-hand side vector of size N (currents and voltage sources)
+   * @returns Solution vector x of size N (node voltages and branch currents)
+   */
+  static solve(A, b) {
+    const n = b.length;
+    if (n === 0) return [];
+    if (A.length !== n) {
+      throw new Error(`Matrix dimension mismatch: A is ${A.length}x${A[0]?.length || 0}, b is ${n}`);
+    }
+    const M = Array.from({ length: n }, (_, i) => [...A[i]]);
+    const rhs = [...b];
+    return this.solveInPlace(M, rhs);
+  }
+  /**
+   * Solves the linear system M * x = rhs in place, mutating M and rhs to avoid duplicate NxN allocations.
+   */
+  static solveInPlace(M, rhs) {
+    const n = rhs.length;
+    if (n === 0) return [];
+    if (M.length !== n) {
+      throw new Error(`Matrix dimension mismatch: A is ${M.length}x${M[0]?.length || 0}, b is ${n}`);
+    }
+    for (let k = 0; k < n; k++) {
+      let maxRow = k;
+      let maxVal = Math.abs(M[k][k]);
+      for (let i = k + 1; i < n; i++) {
+        const val = Math.abs(M[i][k]);
+        if (val > maxVal) {
+          maxVal = val;
+          maxRow = i;
+        }
+      }
+      if (maxRow !== k) {
+        const tempRow = M[k];
+        M[k] = M[maxRow];
+        M[maxRow] = tempRow;
+        const tempRhs = rhs[k];
+        rhs[k] = rhs[maxRow];
+        rhs[maxRow] = tempRhs;
+      }
+      if (Math.abs(M[k][k]) < this.SINGULAR_THRESHOLD) {
+        M[k][k] = this.GMIN_REGULARIZATION;
+      }
+      const pivot = M[k][k];
+      for (let i = k + 1; i < n; i++) {
+        const subVal = M[i][k];
+        if (subVal !== 0) {
+          const factor = subVal / pivot;
+          rhs[i] -= factor * rhs[k];
+          M[i][k] = 0;
+          for (let j = k + 1; j < n; j++) {
+            M[i][j] -= factor * M[k][j];
+          }
+        }
+      }
+    }
+    const x = new Array(n).fill(0);
+    for (let i = n - 1; i >= 0; i--) {
+      let sum = rhs[i];
+      for (let j = i + 1; j < n; j++) {
+        sum -= M[i][j] * x[j];
+      }
+      const diag = M[i][i];
+      if (Math.abs(diag) < this.SINGULAR_THRESHOLD) {
+        x[i] = 0;
+      } else {
+        x[i] = sum / diag;
+      }
+    }
+    return x;
+  }
+};
+
+// src/simulation/electrical/CircuitNetwork.ts
+function inspectNodeMeasurement(solution, nodeName) {
+  const norm = String(nodeName ?? "").trim().toLowerCase();
+  if (!norm) {
+    return {
+      nodeId: "",
+      status: "UNAVAILABLE",
+      isValid: false,
+      isFloatingOrUnresolved: false,
+      voltage: null,
+      displayText: "---",
+      warning: "No probe terminal attached."
+    };
+  }
+  if (norm === "0" || norm === "gnd" || norm === "chassis-gnd") {
+    return {
+      nodeId: norm,
+      status: "VALID",
+      isValid: true,
+      isFloatingOrUnresolved: false,
+      voltage: 0,
+      displayText: "0.00 V"
+    };
+  }
+  const explicitStatus = solution.nodeMeasurementStatuses?.[norm];
+  const isUnresolvedList = solution.unresolvedNodes?.includes(norm) ?? false;
+  if (!solution.isSolved || solution.solverStatus === "NON_FINITE") {
+    return {
+      nodeId: norm,
+      status: "UNAVAILABLE",
+      isValid: false,
+      isFloatingOrUnresolved: true,
+      voltage: null,
+      displayText: "ERR (SOLVER)",
+      warning: "Circuit solver did not converge to a finite solution."
+    };
+  }
+  if (explicitStatus === "UNRESOLVED" || isUnresolvedList) {
+    return {
+      nodeId: norm,
+      status: "UNRESOLVED",
+      isValid: false,
+      isFloatingOrUnresolved: true,
+      voltage: null,
+      displayText: "OPEN / FLOATING",
+      warning: `Node "${norm}" is electrically floating with no DC reference path to ground (KL31). Cannot treat as a valid 0V measurement.`
+    };
+  }
+  if (explicitStatus === "UNAVAILABLE" || !(norm in solution.nodeVoltages)) {
+    return {
+      nodeId: norm,
+      status: "UNAVAILABLE",
+      isValid: false,
+      isFloatingOrUnresolved: true,
+      voltage: null,
+      displayText: "UNRESOLVED",
+      warning: `Node "${norm}" is not registered or connected in the active circuit network.`
+    };
+  }
+  const rawV = solution.nodeVoltages[norm];
+  if (!Number.isFinite(rawV)) {
+    return {
+      nodeId: norm,
+      status: "UNAVAILABLE",
+      isValid: false,
+      isFloatingOrUnresolved: true,
+      voltage: null,
+      displayText: "ERR (NaN)",
+      warning: `Non-finite voltage computed at node "${norm}".`
+    };
+  }
+  if (explicitStatus === "UNSTABLE" || solution.solverStatus === "UNSTABLE") {
+    return {
+      nodeId: norm,
+      status: "UNSTABLE",
+      isValid: false,
+      isFloatingOrUnresolved: false,
+      voltage: rawV,
+      displayText: `${rawV.toFixed(2)} V (UNSTABLE)`,
+      warning: `Numerical instability / high residual detected while solving node "${norm}".`
+    };
+  }
+  return {
+    nodeId: norm,
+    status: "VALID",
+    isValid: true,
+    isFloatingOrUnresolved: false,
+    voltage: rawV,
+    displayText: `${rawV.toFixed(2)} V`
+  };
+}
+var CircuitNetwork = class _CircuitNetwork {
+  // >= 500 MΩ treated as open-circuit isolation for DC reference check
+  constructor() {
+    this.nodeMap = /* @__PURE__ */ new Map();
+    this.reverseNodeMap = /* @__PURE__ */ new Map();
+    this.nextNodeIndex = 1;
+    this.resistors = /* @__PURE__ */ new Map();
+    this.voltageSources = /* @__PURE__ */ new Map();
+    this.currentSources = /* @__PURE__ */ new Map();
+    this.gMin = 1e-9;
+    this.reset();
+  }
+  static {
+    // 1 GΩ shunt conductance to ground for numerical stability on floating nodes
+    this.OPEN_CIRCUIT_RESISTANCE_THRESHOLD = 5e8;
+  }
+  reset() {
+    this.nodeMap.clear();
+    this.reverseNodeMap.clear();
+    this.nextNodeIndex = 1;
+    this.resistors.clear();
+    this.voltageSources.clear();
+    this.currentSources.clear();
+    this.nodeMap.set("0", 0);
+    this.nodeMap.set("gnd", 0);
+    this.nodeMap.set("chassis-gnd", 0);
+    this.reverseNodeMap.set(0, "chassis-gnd");
+  }
+  /**
+   * Registers a node name or retrieves its integer index.
+   */
+  getOrCreateNode(name) {
+    const normalized = String(name ?? "").trim().toLowerCase();
+    const existing = this.nodeMap.get(normalized);
+    if (existing !== void 0) {
+      return existing;
+    }
+    const newIndex = this.nextNodeIndex++;
+    this.nodeMap.set(normalized, newIndex);
+    this.reverseNodeMap.set(newIndex, String(name));
+    return newIndex;
+  }
+  /**
+   * Adds or updates a resistor branch.
+   * Supports both (id, nodeA, nodeB, resistanceOhms) and (nodeA, nodeB, resistanceOhms).
+   */
+  addResistor(arg1, arg2, arg3, arg4) {
+    let id;
+    let nodeA;
+    let nodeB;
+    let resistanceOhms;
+    if (typeof arg3 === "number" && arg4 === void 0) {
+      nodeA = arg1;
+      nodeB = arg2;
+      resistanceOhms = arg3;
+      id = `res_${nodeA}_${nodeB}_${this.resistors.size}`;
+    } else {
+      id = arg1;
+      nodeA = arg2;
+      nodeB = String(arg3);
+      resistanceOhms = arg4 ?? 1e-4;
+    }
+    const safeR = Number.isFinite(resistanceOhms) ? resistanceOhms : 1e9;
+    const validR = Math.max(1e-4, safeR);
+    const idxA = this.getOrCreateNode(nodeA);
+    const idxB = this.getOrCreateNode(nodeB);
+    this.resistors.set(id, { id, nodeA, nodeB, idxA, idxB, resistanceOhms: validR });
+  }
+  /**
+   * Adds or updates an independent voltage source branch.
+   */
+  addVoltageSource(id, posNode, negNode, voltageVolts, internalResistanceOhms = 0.05) {
+    const idxPos = this.getOrCreateNode(posNode);
+    const idxNeg = this.getOrCreateNode(negNode);
+    const safeV = Number.isFinite(voltageVolts) ? voltageVolts : 0;
+    const safeR = Number.isFinite(internalResistanceOhms) ? internalResistanceOhms : 0.05;
+    this.voltageSources.set(id, {
+      id,
+      posNode,
+      negNode,
+      idxPos,
+      idxNeg,
+      voltageVolts: safeV,
+      internalResistanceOhms: Math.max(1e-4, safeR)
+    });
+  }
+  /**
+   * Updates an existing voltage source's EMF in-place without altering circuit topology.
+   */
+  updateVoltageSource(id, voltageVolts) {
+    const existing = this.voltageSources.get(id);
+    if (!existing) return false;
+    existing.voltageVolts = Number.isFinite(voltageVolts) ? voltageVolts : 0;
+    return true;
+  }
+  /**
+   * Adds an independent current source or sink.
+   */
+  addCurrentSource(id, fromNode, toNode, currentAmps) {
+    const idxFrom = this.getOrCreateNode(fromNode);
+    const idxTo = this.getOrCreateNode(toNode);
+    const safeI = Number.isFinite(currentAmps) ? currentAmps : 0;
+    this.currentSources.set(id, { id, fromNode, toNode, idxFrom, idxTo, currentAmps: safeI });
+  }
+  /**
+   * Identifies all node indices that have a physical DC conductive reference path to Ground (node 0).
+   * Excludes open-circuit cut-wire placeholders (>= 500 MΩ) and artificial Gmin regularization.
+   */
+  findGroundReferencedNodeIndices() {
+    const adjacency = /* @__PURE__ */ new Map();
+    const addEdge = (u, v) => {
+      if (!adjacency.has(u)) adjacency.set(u, /* @__PURE__ */ new Set());
+      if (!adjacency.has(v)) adjacency.set(v, /* @__PURE__ */ new Set());
+      adjacency.get(u).add(v);
+      adjacency.get(v).add(u);
+    };
+    for (const res of this.resistors.values()) {
+      if (Number.isFinite(res.resistanceOhms) && res.resistanceOhms < _CircuitNetwork.OPEN_CIRCUIT_RESISTANCE_THRESHOLD) {
+        addEdge(res.idxA, res.idxB);
+      }
+    }
+    for (const vs of this.voltageSources.values()) {
+      addEdge(vs.idxPos, vs.idxNeg);
+    }
+    const visited = /* @__PURE__ */ new Set([0]);
+    const queue = [0];
+    while (queue.length > 0) {
+      const curr = queue.shift();
+      const neighbors = adjacency.get(curr);
+      if (!neighbors) continue;
+      for (const next of neighbors) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    return visited;
+  }
+  /**
+   * Solves the complete DC circuit using Modified Nodal Analysis (MNA).
+   * Constructs the conductance matrix G, incidence matrices B & C, and RHS vector.
+   */
+  solve() {
+    const nonGroundNodes = this.nextNodeIndex - 1;
+    const numVSources = this.voltageSources.size;
+    const totalUnknowns = nonGroundNodes + numVSources;
+    if (nonGroundNodes <= 0) {
+      return {
+        nodeVoltages: { "chassis-gnd": 0 },
+        validatedNodeVoltages: { "chassis-gnd": 0 },
+        nodeMeasurementStatuses: { "chassis-gnd": "VALID", "0": "VALID", gnd: "VALID" },
+        unresolvedNodes: [],
+        solverStatus: "VALID",
+        maxResidual: 0,
+        isResidualValid: true,
+        branchCurrentsAmps: {},
+        sourceCurrentDrawAmps: 0,
+        isSolved: true,
+        warnings: []
+      };
+    }
+    const groundReferencedIndices = this.findGroundReferencedNodeIndices();
+    const A = Array.from({ length: totalUnknowns }, () => new Array(totalUnknowns).fill(0));
+    const b = new Array(totalUnknowns).fill(0);
+    for (let i = 0; i < nonGroundNodes; i++) {
+      A[i][i] += this.gMin;
+    }
+    for (const res of this.resistors.values()) {
+      const idxA = res.idxA;
+      const idxB = res.idxB;
+      const G = 1 / res.resistanceOhms;
+      if (idxA !== 0) {
+        const rowA = idxA - 1;
+        A[rowA][rowA] += G;
+        if (idxB !== 0) {
+          A[rowA][idxB - 1] -= G;
+        }
+      }
+      if (idxB !== 0) {
+        const rowB = idxB - 1;
+        A[rowB][rowB] += G;
+        if (idxA !== 0) {
+          A[rowB][idxA - 1] -= G;
+        }
+      }
+    }
+    for (const cs of this.currentSources.values()) {
+      if (cs.idxFrom !== 0) {
+        b[cs.idxFrom - 1] -= cs.currentAmps;
+      }
+      if (cs.idxTo !== 0) {
+        b[cs.idxTo - 1] += cs.currentAmps;
+      }
+    }
+    let vSourceIdx = 0;
+    const vSourceEntries = [];
+    for (const vs of this.voltageSources.values()) {
+      const idxPos = vs.idxPos;
+      const idxNeg = vs.idxNeg;
+      const vEquationRow = nonGroundNodes + vSourceIdx;
+      vSourceEntries.push({ id: vs.id, branchIdx: vEquationRow });
+      if (idxPos !== 0) {
+        const posCol = idxPos - 1;
+        A[posCol][vEquationRow] += 1;
+        A[vEquationRow][posCol] += 1;
+      }
+      if (idxNeg !== 0) {
+        const negCol = idxNeg - 1;
+        A[negCol][vEquationRow] -= 1;
+        A[vEquationRow][negCol] -= 1;
+      }
+      if (vs.internalResistanceOhms > 0) {
+        A[vEquationRow][vEquationRow] = -vs.internalResistanceOhms;
+      }
+      b[vEquationRow] = vs.voltageVolts;
+      vSourceIdx++;
+    }
+    let diagResult;
+    try {
+      diagResult = MatrixSolver.solveWithDiagnostics(A, b);
+    } catch {
+      return {
+        nodeVoltages: {},
+        validatedNodeVoltages: {},
+        nodeMeasurementStatuses: {},
+        unresolvedNodes: Array.from(this.nodeMap.keys()).filter((k) => k !== "0" && k !== "gnd" && k !== "chassis-gnd"),
+        solverStatus: "NON_FINITE",
+        maxResidual: Infinity,
+        isResidualValid: false,
+        branchCurrentsAmps: {},
+        sourceCurrentDrawAmps: 0,
+        isSolved: false,
+        warnings: ["Matrix solver divergence: check for ungrounded circuits or extreme resistances."]
+      };
+    }
+    if (diagResult.hasNonFinite) {
+      return {
+        nodeVoltages: {},
+        validatedNodeVoltages: {},
+        nodeMeasurementStatuses: {},
+        unresolvedNodes: Array.from(this.nodeMap.keys()).filter((k) => k !== "0" && k !== "gnd" && k !== "chassis-gnd"),
+        solverStatus: "NON_FINITE",
+        maxResidual: diagResult.maxResidual,
+        isResidualValid: false,
+        branchCurrentsAmps: {},
+        sourceCurrentDrawAmps: 0,
+        isSolved: false,
+        warnings: [...diagResult.warnings, "Non-finite result detected in circuit solver."]
+      };
+    }
+    const x = diagResult.solution;
+    const solverUnresolvedSet = new Set(diagResult.unresolvedIndices);
+    const nodeVoltages = {};
+    const validatedNodeVoltages = {};
+    const nodeMeasurementStatuses = {};
+    const unresolvedNodes = [];
+    const warnings = [...diagResult.warnings];
+    for (const [name, index] of this.nodeMap.entries()) {
+      if (index === 0) {
+        nodeVoltages[name] = 0;
+        validatedNodeVoltages[name] = 0;
+        nodeMeasurementStatuses[name] = "VALID";
+      } else {
+        const eqIdx = index - 1;
+        const rawV = x[eqIdx] ?? 0;
+        const cleanV = Math.abs(rawV) < 1e-6 ? 0 : rawV;
+        nodeVoltages[name] = cleanV;
+        const originalName = this.reverseNodeMap.get(index);
+        if (originalName && originalName !== name) {
+          nodeVoltages[originalName] = cleanV;
+        }
+        const isFloatingTopologically = !groundReferencedIndices.has(index);
+        const isSolverSingular = solverUnresolvedSet.has(eqIdx);
+        if (isFloatingTopologically || isSolverSingular) {
+          validatedNodeVoltages[name] = null;
+          nodeMeasurementStatuses[name] = "UNRESOLVED";
+          unresolvedNodes.push(name);
+          if (originalName && originalName !== name) {
+            validatedNodeVoltages[originalName] = null;
+            nodeMeasurementStatuses[originalName] = "UNRESOLVED";
+            unresolvedNodes.push(originalName);
+          }
+          warnings.push(
+            `Node "${name}" is unresolved / floating (no DC reference path to ground KL31).`
+          );
+        } else if (diagResult.status === "UNSTABLE") {
+          validatedNodeVoltages[name] = cleanV;
+          nodeMeasurementStatuses[name] = "UNSTABLE";
+          if (originalName && originalName !== name) {
+            validatedNodeVoltages[originalName] = cleanV;
+            nodeMeasurementStatuses[originalName] = "UNSTABLE";
+          }
+        } else {
+          validatedNodeVoltages[name] = cleanV;
+          nodeMeasurementStatuses[name] = "VALID";
+          if (originalName && originalName !== name) {
+            validatedNodeVoltages[originalName] = cleanV;
+            nodeMeasurementStatuses[originalName] = "VALID";
+          }
+        }
+      }
+    }
+    const branchCurrents = {};
+    for (const res of this.resistors.values()) {
+      const vA = res.idxA === 0 ? 0 : Math.abs(x[res.idxA - 1] ?? 0) < 1e-6 ? 0 : x[res.idxA - 1] ?? 0;
+      const vB = res.idxB === 0 ? 0 : Math.abs(x[res.idxB - 1] ?? 0) < 1e-6 ? 0 : x[res.idxB - 1] ?? 0;
+      branchCurrents[res.id] = (vA - vB) / res.resistanceOhms;
+    }
+    let totalDrawAmps = 0;
+    for (const entry of vSourceEntries) {
+      const currentThroughVSource = Math.abs(x[entry.branchIdx] || 0);
+      branchCurrents[entry.id] = currentThroughVSource;
+      totalDrawAmps += currentThroughVSource;
+    }
+    const overallStatus = unresolvedNodes.length > 0 && diagResult.status === "VALID" ? "UNRESOLVED" : diagResult.status;
+    return {
+      nodeVoltages,
+      validatedNodeVoltages,
+      nodeMeasurementStatuses,
+      unresolvedNodes,
+      solverStatus: overallStatus,
+      maxResidual: diagResult.maxResidual,
+      isResidualValid: diagResult.isResidualValid,
+      branchCurrentsAmps: branchCurrents,
+      sourceCurrentDrawAmps: totalDrawAmps,
+      isSolved: true,
+      warnings
+    };
+  }
+  /**
+   * Calculates equivalent Thevenin/Norton resistance between two probe terminals.
+   * Directly stamps passive conductances & de-energized voltage-source internal conductances
+   * with a 1mA test injection without instantiating a shadow CircuitNetwork.
+   */
+  calculateEquivalentResistance(nodeA, nodeB) {
+    const normA = String(nodeA ?? "").trim().toLowerCase();
+    const normB = String(nodeB ?? "").trim().toLowerCase();
+    if (normA === normB) return 0;
+    const idxA = this.nodeMap.get(normA);
+    const idxB = this.nodeMap.get(normB);
+    if (idxA === void 0 || idxB === void 0) {
+      return Infinity;
+    }
+    const nonGroundNodes = this.nextNodeIndex - 1;
+    if (nonGroundNodes <= 0) return 0;
+    const GMat = Array.from(
+      { length: nonGroundNodes },
+      () => new Array(nonGroundNodes).fill(0)
+    );
+    const rhs = new Array(nonGroundNodes).fill(0);
+    for (let i = 0; i < nonGroundNodes; i++) {
+      GMat[i][i] += this.gMin;
+    }
+    for (const res of this.resistors.values()) {
+      const g = 1 / res.resistanceOhms;
+      if (res.idxA !== 0) {
+        const rowA = res.idxA - 1;
+        GMat[rowA][rowA] += g;
+        if (res.idxB !== 0) {
+          GMat[rowA][res.idxB - 1] -= g;
+        }
+      }
+      if (res.idxB !== 0) {
+        const rowB = res.idxB - 1;
+        GMat[rowB][rowB] += g;
+        if (res.idxA !== 0) {
+          GMat[rowB][res.idxA - 1] -= g;
+        }
+      }
+    }
+    for (const vs of this.voltageSources.values()) {
+      const g = 1 / Math.max(1e-4, vs.internalResistanceOhms || 0.05);
+      if (vs.idxPos !== 0) {
+        const rowPos = vs.idxPos - 1;
+        GMat[rowPos][rowPos] += g;
+        if (vs.idxNeg !== 0) {
+          GMat[rowPos][vs.idxNeg - 1] -= g;
+        }
+      }
+      if (vs.idxNeg !== 0) {
+        const rowNeg = vs.idxNeg - 1;
+        GMat[rowNeg][rowNeg] += g;
+        if (vs.idxPos !== 0) {
+          GMat[rowNeg][vs.idxPos - 1] -= g;
+        }
+      }
+    }
+    const iTest = 1e-3;
+    if (idxB !== 0) rhs[idxB - 1] -= iTest;
+    if (idxA !== 0) rhs[idxA - 1] += iTest;
+    let x;
+    try {
+      x = MatrixSolver.solveInPlace(GMat, rhs);
+    } catch {
+      return Infinity;
+    }
+    const rawVA = idxA === 0 ? 0 : x[idxA - 1] ?? 0;
+    const rawVB = idxB === 0 ? 0 : x[idxB - 1] ?? 0;
+    const vA = Math.abs(rawVA) < 1e-12 ? 0 : rawVA;
+    const vB = Math.abs(rawVB) < 1e-12 ? 0 : rawVB;
+    const deltaV = Math.abs(vA - vB);
+    const rEq = deltaV / iTest;
+    return rEq > 1e7 ? Infinity : rEq;
+  }
+  inspectNodeMeasurement(solution, nodeName) {
+    return inspectNodeMeasurement(solution, nodeName);
+  }
+};
+
+// src/simulation/ecu/BenchCircuitSolver.ts
+var DEFAULT_WIRES = [
+  { id: "wire-1", sourcePinId: "ecu-pin-5", targetPinId: "tps-vcc", color: "#eab308", label: "5V VREF -> TPS VCC", isCut: false, resistance: 0.05 },
+  { id: "wire-2", sourcePinId: "ecu-pin-7", targetPinId: "tps-sig", color: "#22c55e", label: "TPS SIG -> ECU Pin 7", isCut: false, resistance: 0.05 },
+  { id: "wire-3", sourcePinId: "ecu-pin-6", targetPinId: "tps-gnd", color: "#78716c", label: "TPS GND -> ECU SGND", isCut: false, resistance: 0.05 },
+  { id: "wire-4", sourcePinId: "ecu-pin-5", targetPinId: "map-vcc", color: "#eab308", label: "5V VREF -> MAP VCC", isCut: false, resistance: 0.05 },
+  { id: "wire-5", sourcePinId: "ecu-pin-8", targetPinId: "map-sig", color: "#06b6d4", label: "MAP SIG -> ECU Pin 8", isCut: false, resistance: 0.05 },
+  { id: "wire-6", sourcePinId: "ecu-pin-6", targetPinId: "map-gnd", color: "#78716c", label: "MAP GND -> ECU SGND", isCut: false, resistance: 0.05 },
+  { id: "wire-7", sourcePinId: "ecu-pin-9", targetPinId: "ect-sig", color: "#f97316", label: "ECT SIG -> ECU Pin 9", isCut: false, resistance: 0.05 },
+  { id: "wire-8", sourcePinId: "ecu-pin-6", targetPinId: "ect-gnd", color: "#78716c", label: "ECT GND -> ECU SGND", isCut: false, resistance: 0.05 },
+  { id: "wire-9", sourcePinId: "ecu-pin-10", targetPinId: "inj-ctrl", color: "#3b82f6", label: "ECU INJ1 -> Injector Sink", isCut: false, resistance: 0.05 },
+  { id: "wire-10", sourcePinId: "ecu-pin-13", targetPinId: "can-term-h", color: "#6366f1", label: "CAN_H -> Bus Terminator", isCut: false, resistance: 0.05 },
+  { id: "wire-11", sourcePinId: "ecu-pin-14", targetPinId: "can-term-l", color: "#a855f7", label: "CAN_L -> Bus Terminator", isCut: false, resistance: 0.05 }
+];
+
+// src/utils/wireLabelUtils.ts
+var DEFAULT_WIRE_ID_SET = new Set(DEFAULT_WIRES.map((wire) => wire.id));
+
+// src/simulation/faults/faultSequenceService.ts
+var MAX_IMPORT_JSON_BYTES = 128 * 1024;
+
+// src/services/benchStorageService.ts
+var FORD_OEM_PINOUTS_SUMMARY_TEXT = [
+  "For the Ranger and Everest T6, power goes to Pin C1E148, switched ignition to Pin C1E142, and grounds to Pins C1E139 and C1E140.",
+  "For the Next-Gen Ranger and Everest EcoBlue, constant power connects to Pin CBR pin 1, ignition to CBR pin 3, and grounds to CBR pins 2 and 4.",
+  "For the EcoSport and Fiesta 1.5L, connect power to Pin 1, ignition to Pin 2, and ground to Pins 3 and 4.",
+  "The Focus and EcoSport GDI require power on Pin 61, ignition on Pin 16, and ground on Pin 32.",
+  "For the PowerShift TCM, power is applied to Pins 1 and 2, ignition to Pin 3, and grounds to Pins 4 and 5.",
+  "The Territory 1.5L EcoBoost uses Pin 8 for power, Pin 9 for ignition, and Pins 10 and 11 for ground.",
+  "Connecting the Ranger 2.5L NA requires power on Pin 1, ignition on Pin 2, and ground on Pins 3 and 4.",
+  "Older Escape, Focus, and Duratec models take power on Pin 15, ignition on Pin 6, and ground on Pin 61.",
+  "For the Explorer, power goes to Pin 103, ignition to Pin 105, and ground to Pin 116.",
+  "Finally, the Transit 2.2L TDCi needs power on Pin B20, ignition on Pin B22, and ground on Pins B23 and B24."
+].join("\n");
+var TOYOTA_OEM_PINOUTS_SUMMARY_TEXT = [
+  "\u26A0\uFE0F WARNING: Pinout Verification & Polarity: Always cross-check the exact Denso/Fujitsu Ten part number on the ECU case and verify ground continuity with a multimeter before applying +12V bench power. Toyota connectors (A/B/C/D or E1\u2013E6) vary slightly across model years and emissions tiers (Euro 2 vs. Euro 4).",
+  "1. Hilux / Fortuner / Innova (2.8L 1GD-FTV & 2.4L 2GD-FTV, Denso): Constant Power (+B / +B2): A1, A2 | Switched Ignition (IGSW): A28 | Ground (GND / E1 / ME01): A3, A4, B1 | CAN Bus: A41 (H) / A42 (L) | NE+ (CKP): B14 | G2+ (CMP): B15 | PCR1 (FRP): B32 | SCV+: B48.",
+  "2. Hilux / Fortuner / Hiace (3.0L 1KD-FTV & 2.5L 2KD-FTV, Denso): Constant Power (+B / +B2): E5-1, E5-2 | Switched Ignition (IGSW): E5-9 | Ground (GND / E1 / ME01): E5-3, E6-1 | CAN Bus: E5-23 (H) / E5-24 (L) | NE+ (CKP): E6-12 | G2+ (CMP): E6-13 | PCR1 (FRP): E6-25 | SCV+: E6-31.",
+  "3. Innova (2.0L 1TR-FE VVT-i Gasoline, Denso): Constant Power (+B): A1, A2 | Switched Ignition (IGSW): A18 | Ground (GND / E1): A3, B1 | CAN Bus: A33 (H) / A34 (L) | NE+ (CKP): B11 | G2+ (CMP): B12 | VTA1 (TPS): B21 | IGT1: B36.",
+  "4. Hiace Commuter / GL Grandia (2.8L 1GD-FTV, Denso): Constant Power (+B / +B2): A1, A2 | Switched Ignition (IGSW): A28 | Ground (GND / E1): A3, A4, B1 | CAN Bus: A41 (H) / A42 (L) | NE+ (CKP): B14 | G2+ (CMP): B15 | PCR1 (FRP): B32 | EGR PWM: B54.",
+  "5. Vios / Yaris (1.5L 1NZ-FE & 1.3L 2NZ-FE, Denso): Constant Power (+B / BATT): A1, A2 | Switched Ignition (IGSW): A15 | Ground (GND / E1): A3, B1 | CAN Bus: A27 (H) / A28 (L) | NE+ (CKP): B10 | G2+ (CMP): B11 | VTA1 (TPS): B19 | IGT1: B32.",
+  "6. Vios / Yaris (1.5L 2NR-FE & 1.3L 1NR-FE Dual VVT-i, Denso): Constant Power (+B / BATT): A1, A2 | Switched Ignition (IGSW): A21 | Ground (GND / E1): A3, A4, B1 | CAN Bus: A37 (H) / A38 (L) | NE+ (CKP): B12 | G2+ (CMP): B13 | VTA1 (TPS): B24 | IGT1: B40.",
+  "7. Wigo / Agya (1.0L 1KR-FE / 1KR-VE, Denso): Constant Power (+B / BATT): A1, A2 | Switched Ignition (IGSW): A12 | Ground (GND / E1): A3, B1 | CAN Bus: A22 (H) / A23 (L) | NE+ (CKP): B8 | G2+ (CMP): B9 | PIM (MAP): B16 | IGT1: B28.",
+  "8. Avanza / Rush (1.5L 2NR-VE & 1.3L 1NR-VE, Denso): Constant Power (+B / BATT): A1, A2 | Switched Ignition (IGSW): A19 | Ground (GND / E1): A3, B1 | CAN Bus: A31 (H) / A32 (L) | NE+ (CKP): B11 | G2+ (CMP): B12 | PIM (MAP): B20 | IGT1: B35.",
+  "9. Corolla Altis (1.6L 1ZR-FE & 1.8L 2ZR-FE Dual VVT-i, Denso): Constant Power (+B / +B2): A1, A2 | Switched Ignition (IGSW): A24 | Ground (GND / E1): A3, A4, B1 | CAN Bus: A39 (H) / A40 (L) | NE+ (CKP): B13 | G2+ (CMP): B14 | VG (MAF): B22 | IGT1: B42.",
+  "10. Fortuner / Hilux 6AT TCM (Aisin AC60E / AC60F): Constant Power (+B): Pin 1, Pin 2 | Switched Ignition (IG): Pin 11 | Ground (GND / E1): Pin 15, Pin 16 | CAN Bus: Pin 21 (H) / Pin 22 (L) | NT (Input Spd): Pin 5 | SP2 (Output Spd): Pin 6 | SL1: Pin 12."
+].join("\n");
+var TOYOTA_OEM_PCB_SPECS_SUMMARY_TEXT = [
+  "# Toyota OEM ECU PCB Layouts & Component Specifications (PH Market \u2014 10 Platforms)",
+  "Motherboard Architectures & Landmark Identification:",
+  "\u2022 Denso 275922-022 / 275922-450 (1GD-FTV / 2GD-FTV Hilux, Fortuner, Innova, Hiace): Low-ESR SMD electrolytic filter caps (100-220\xB5F, 35V/50V) on +12V rail; Renesas/NEC 76F0085 32-bit RISC MCU (16.000/20.000 MHz crystal); DPAK N-ch power MOSFETs for SCV, EGR, VNT turbo.",
+  "\u2022 Denso 175822-887 / 175822-799 (1KD-FTV / 2KD-FTV Hilux, Fortuner, Hiace): Dual NEC 76F0038AGD / 76F0040AGD processors; 27V/600W SMB TVS diode & 220\xB5F/35V SMD filter caps on +B/IGSW; 93C86 SOIC-8 EEPROM (mask L86/S330); TJA1050 / PCA82C250 CAN transceiver.",
+  "\u2022 Fujitsu Ten 211941-32200930 / Denso 275036-1152 (1NZ-FE / 2NZ-FE Vios & Yaris): Fujitsu MB91F362 / NEC 76F0038GD MCU (16.000 MHz); custom multi-reg system LSI (3.3V/5V/8V); BA6285/SE616 ETC H-bridge; 93C56 EEPROM (mask S220); 4\xD7 60V/10A SOT-223 injector drivers.",
+  "\u2022 Denso 275236-0011 / 275036-9170 (2NR-FE / 1NR-FE / 1ZR-FE Dual VVT-i): Renesas 76F0038GD/76F0085 MCU (20.000 MHz); Denso SE811 power/pre-driver LSI; dual PWM low-side drivers with 40V/3A Schottky flyback diodes; 93C66 TSSOP-8/SOIC-8 EEPROM.",
+  "",
+  "10 Platforms Component & Hardware Specifications:",
+  "1. Hilux/Fortuner/Innova 1GD/2GD: PCB Denso 275922-022, 275922-450 | MCU Renesas/NEC 76F0085 | EEPROM 93C86 | Power LSI Denso SE811/SE921 | CAN TJA1051/V230 | EDU Trigger to ext 89871-71010 | Bulk Caps 4\xD7 220\xB5F/35V Low-ESR SMD | CAN Term 2\xD7 60.4\u03A9 + 4.7nF | SCV/VNT FETs N-Ch 60V/30A DPAK | Crystal 16.000 MHz SMD.",
+  "2. Hilux/Fortuner/Hiace 1KD/2KD: PCB Denso 175822-887, 175822-799 | Dual MCU NEC 76F0038AGD/76F0040AGD | EEPROM 93C86 (L86/S330) | System Power IC Denso SE627 (5V/3.3V + watchdog) | CAN TJA1050/PCA82C250 | VC Ref 5.0V LDO | Bulk Caps 3\xD7 220\xB5F/35V + 2\xD7 100\xB5F/35V | TVS Diode 27V/600W SMB | Shunts 0.02\u03A9 (R020) 1W | Crystal 20.000 MHz.",
+  "3. Innova 2.0L 1TR-FE Gasoline: PCB Denso 175822-666, 275036-2880 | MCU NEC 76F0039GD/76F0040GD | EEPROM 93C56/93C66 | ETC H-Bridge Denso SE616/TLE6209R | Inj/Coil Driver Denso SE654 Octal | CAN TJA1050 | Bulk Caps 2\xD7 220\xB5F/35V + 2\xD7 47\xB5F/35V | IGT Pull-ups 1.0k\u03A9 to 5V | O2 Heater FET N-Ch 60V/15A SOT-223 | Crystal 16.000 MHz.",
+  "4. Hiace Commuter/GL Grandia 1GD-FTV: PCB Denso 275922-022, 276100-6832 | MCU Renesas 76F0085/76F0196 | EEPROM 93C86 | Power/System LSI Denso SE921 | EGR H-Bridge integrated IC | LIN TJA1020 + CAN TJA1051 | Bulk Caps 4\xD7 220\xB5F/35V SMD | EGR Sense 0.015\u03A9 (R015) 2W | NE/G2 Filters 1.0k\u03A9 + 1000pF | Crystal 20.000 MHz.",
+  "5. Vios/Yaris 1NZ/2NZ-FE: PCB Fujitsu Ten 211941-32200930, Denso 275036-1152 | MCU Fujitsu MB91F362 / NEC 76F0038GD | EEPROM 93C56 (S220) | System LSI Fujitsu Ten multi-reg | ETC BA6285/SE616 | CAN V230/TJA1050 | Bulk Caps 3\xD7 100\xB5F/35V + 1\xD7 220\xB5F/25V | Inj Drivers 4\xD7 N-Ch 60V/10A SOT-223 | Knock Filter 6.5-7.5 kHz RC | Crystal 16.000 MHz.",
+  "6. Vios/Yaris 2NR/1NR-FE Dual VVT-i: PCB Denso 275236-0011, 275036-9170 | MCU Renesas/NEC 76F0038GD/76F0085 | EEPROM 93C66 | Power LSI Denso SE811 | Dual VVT OCV low-side drivers | CAN TJA1051 | Bulk Caps 3\xD7 220\xB5F/35V SMD | OCV Flyback 40V/3A Schottky | TPS/MAP Pull-downs 10k\u03A9 1% | Crystal 20.000 MHz.",
+  "7. Wigo/Agya 1.0L 1KR-FE/1KR-VE: PCB Denso 275036-7341, 112700-3410 | MCU NEC 76F0038GD/76F0039AGD | EEPROM 93C56 | Power IC Denso SE627 | 3-Cyl Driver Denso SE654 | CAN TJA1050 | Bulk Caps 2\xD7 100\xB5F/35V + 1\xD7 220\xB5F/25V | Coil Triggers (IGT1-3) 470\u03A9 + 100pF | TVS Diode 24V/600W SMB | Crystal 16.000 MHz.",
+  "8. Avanza/Rush 2NR/1NR-VE: PCB Denso 275236-0011, 89560-BZxxx | MCU Renesas/NEC 76F0038GD | EEPROM 93C66 | Power LSI Denso SE811 | ETC H-Bridge IC | CAN TJA1051 | Bulk Caps 3\xD7 220\xB5F/35V SMD | VC Sensor Ref 5.00V \xB1 0.05V (10\xB5F bypass) | Inj Clamps 45V active Zener clamp | Crystal 20.000 MHz.",
+  "9. Corolla Altis 1ZR/2ZR-FE Dual VVT-i: PCB Denso 275036-9050, 275236-0011 | MCU Renesas/NEC 76F0038GD/76F0085 | EEPROM 93C66 | System LSI Denso SE811/SE921 | Valvematic/VVT PWM IC | CAN TJA1051 | Bulk Caps 3\xD7 220\xB5F/35V SMD | MAF Input 2.2k\u03A9 + 4.7nF | A/F Shunt 100\u03A9 diff | Crystal 20.000 MHz.",
+  "10. Fortuner/Hilux 6AT TCM AC60E/AC60F: PCB Aisin AW / Denso 89530-71xxx | MCU Renesas SH7058/76F0038 | EEPROM 93C66 | Solenoid Drivers 4\xD7 closed-loop PWM ICs (SL1-SL4, SLU, SLT) | CAN TJA1050 | Bulk Caps 2\xD7 220\xB5F/35V High-Temp (125\xB0C) | Solenoid Sense 0.05\u03A9 (R050) 1% | Speed Pull-ups 2.2k\u03A9 to 5V | Crystal 16.000 MHz.",
+  "",
+  "Key Bench-Repair & Diagnostic Checks on Toyota Denso PCBs:",
+  "1. No Power / No Comm (+B / IGSW Dead): 27V SMD TVS diode across +B & E1 near header shorts dead-to-ground on jump-start polarity reversal, blowing EFI MAIN fuse. Replace diode.",
+  "2. 5V Reference (VC) Shorted: 10\xB5F/16V ceramic MLCC bypass capacitor near SE627/SE811 cracks, pulling VC < 2.0V and killing CKP, CMP, FRP, TPS outputs simultaneously.",
+  "3. Cylinder Misfire / Injector Stuck Open (1GD/2GD/1KD): Common-rail injectors driven by external EDU (89871-71010). Verify 5V square-wave IJt#1-#4 triggers & IJf feedback from ECM before replacing ECM."
+].join("\n");
+var FORD_OEM_PCB_SPECS_SUMMARY_TEXT = [
+  "# Ford OEM ECU PCB Layouts & Component Specifications (PH Market \u2014 10 Platforms)",
+  "Motherboard Architectures & Landmark Identification:",
+  "\u2022 Continental SID208 / SID209 (2.2L & 3.2L Duratorq TDCi Ranger T6, Everest, Transit): Infineon Tricore TC1797 BGA-292 MCU (4MB Flash + 64KB D-Flash); high-energy DC-DC boost converter (toroidal inductor + 2\xD7 47\xB5F/250V boost caps) providing 110V-180V for Continental piezo injectors; IRF640 / STD25NF20 high-side MOSFETs; Continental ATIC91 / TLE7368 system IC.",
+  "\u2022 Continental SID212 / Bosch MD1CS005 (2.0L EcoBlue Single & Bi-Turbo Next-Gen Ranger & Everest): Multi-core Infineon Aurix TC297TP/TC277 BGA processor (8MB P-Flash); dual-stage synchronous buck regulators with shielded ferrite inductors; Bosch 40184 / CJ327 system power ICs; TJA1043 / TJA1145 FD-CAN transceivers; 0.010\u03A9 (R010) 2W current shunts; 28V/1500W SMC TVS protection.",
+  "\u2022 Continental EMS2211 / EMS2510 (1.5L Ti-VCT & GDI EcoSport, Fiesta, Focus): Infineon Tricore TC1738 / TC1782 QFP MCU; ATIC111 / TLE8888 multi-output power/injector LSI; 4\xD7 400V/18A SOT-223 IGBT ignition coil drivers (ISL9V3040D3S / STGD18N40LZ); TLE7209-2R ETC H-bridge; TJA1042 CAN.",
+  "\u2022 Continental PowerShift 6DCT250 (DPS6) TCM (Fiesta, EcoSport, Focus): Infineon Tricore TC1766 BGA-176 MCU; 8\xD7 N-ch 40V/90A DPAK MOSFETs (BSC016N04LS / IPD90N04S4) driving Shift Drum Motors A & B; 2\xD7 0.005\u03A9 (R005) 3W current-sense shunts; TLE7183F / TLE7189F gate drivers; 4\xD7 100\xB5F/35V high-temp caps.",
+  "",
+  "10 Platforms Component & Hardware Specifications:",
+  "1. Ranger/Everest T6 2.2L/3.2L TDCi: PCB Continental SID208, SID209 | MCU Infineon Tricore TC1797 | Memory 4MB Flash + 64KB D-Flash | System IC ATIC91 / TLE7368 | Piezo High-Side IRF640 / STD25NF20 | CAN TJA1041 / TJA1042 | Bulk Caps 3\xD7 220\xB5F/35V SMD | Piezo Boost 2\xD7 47\xB5F/250V + 100\xB5H coil | CAN Term 2\xD7 60.4\u03A9 + 4.7nF | Crystal 20.000 MHz SMD.",
+  "2. Next-Gen Ranger/Everest 2.0L EcoBlue: PCB Continental SID212, Bosch MD1CS005 | MCU Infineon Aurix TC297TP/TC277 | Memory 8MB P-Flash + emulated EEPROM | Power/Driver Bosch 40184 / CJ327 | Injector Dual-bank driver IC | CAN-FD TJA1043 / TJA1145 | Bulk Caps 4\xD7 220\xB5F/35V Low-ESR | Shunts 0.010\u03A9 (R010) 2W 1% | TVS Diode 28V/1500W SMC | Crystal 20.000 MHz.",
+  "3. EcoSport/Fiesta 1.5L Ti-VCT: PCB Continental EMS2211, EMS2510 | MCU Infineon Tricore TC1738/TC1782 | Memory 2MB/2.5MB Flash + D-Flash | Multi-Function ATIC111 / TLE8888 | ETC H-Bridge TLE7209-2R | CAN TJA1042 | Bulk Caps 2\xD7 220\xB5F/35V SMD | Coil Drivers 4\xD7 400V/18A IGBT (SOT-223) | TPS Pull-ups 4.7k\u03A9 1% | Crystal 20.000 MHz.",
+  "4. Focus/EcoSport GDI 2.0L/1.5L: PCB Bosch MED17.0/MED17.2, Continental EMS2511 | MCU Infineon Tricore TC1767/TC1793 | Memory Flash + 64KB EEPROM | System IC Bosch 30622 / 40048 | GDI High-Volt Bosch 30682 (65V boost) | CAN TJA1040 | Bulk Caps 3\xD7 220\xB5F/35V SMD | GDI Boost Cap 100\xB5F/100V + 47\xB5H coil | Fuel Press Shunt 0.02\u03A9 (R020) 1W | Crystal 20.000 MHz.",
+  "5. PowerShift 6AT TCM 6DCT250 DPS6: PCB Continental A2C53377498, AE8Z-7Z369-F | MCU Infineon Tricore TC1766 | Memory 1.5MB Flash + 32KB D-Flash | Gate Driver TLE7183F/TLE7189F | Transceiver TLE6251DS | Motor FETs 8\xD7 N-Ch 40V/90A DPAK | Shunts 2\xD7 0.005\u03A9 (R005) 3W | Filter Caps 4\xD7 100\xB5F/35V High-Temp | Crystal 20.000 MHz.",
+  "6. Territory 1.5L EcoBoost 4G15T6: PCB Bosch MED17.8.10, FoMoCo JS1-12A650 | MCU Infineon Tricore TC1728/TC1782 | Memory 1.5MB/2.5MB Flash | Power/Driver Bosch 40076 / 40114 | GDI Boost Bosch 30682 | CAN TJA1042 | Bulk Caps 3\xD7 220\xB5F/35V SMD | Wastegate FET N-Ch 60V/20A DPAK | MAP Filter 1.0k\u03A9 + 10nF MLCC | Crystal 20.000 MHz.",
+  "7. Ranger 2.5L NA Duratec: PCB FoMoCo/Continental EMS2204, AB39-12A650 | MCU Infineon Tricore TC1738 | Memory 2MB Flash + emulated EEPROM | System IC ATIC111 / TLE7368 | ETC Driver TLE7209-2R | CAN TJA1041 | Bulk Caps 2\xD7 220\xB5F/35V + 1\xD7 100\xB5F/35V | Ignition Drivers 4\xD7 400V/15A IGBTs | VCT Diode 40V/3A Schottky | Crystal 20.000 MHz.",
+  "8. Escape/Focus Older Gen 2.0L/2.3L & 2.0L TDCi: PCB Visteon ESU-131/ESU-411, Siemens SID803A | MCU Motorola/NXP MPC561/MPC555 | Memory External AM29BL802C + 95320 EEPROM | Power IC TLE6240GP + TLE6209R | Coil Drivers 4\xD7 5503DM IGBTs | CAN TJA1050 | Bulk Caps 3\xD7 220\xB5F/35V | Sensor 5V Ref 5.00V LDO + 10\xB5F tantalum | CKP Filter 2.2k\u03A9 + 4.7nF diff | Crystal 4.000/20.000 MHz.",
+  "9. Explorer 2.0L/2.3L EcoBoost & 3.5L V6: PCB Bosch MEDG17.0, FoMoCo/Continental | MCU Infineon Tricore TC1797 | Memory 4MB Flash + 64KB EEPROM | System Power Bosch 30622 / 40048 | GDI/Coil Driver Bosch 30682 + 6\xD7 IGBTs | CAN Dual TJA1042 (HS1/HS2) | Bulk Caps 4\xD7 220\xB5F/35V SMD | GDI FETs 60V/35A DPAK | O2 Pump Shunt 61.9\u03A9 0.1% | Crystal 20.000 MHz.",
+  "10. Transit Van 2.2L TDCi: PCB Continental SID208, Visteon DCU-102/DCU-201 | MCU Infineon TC1797 or ST10F276 | Memory Internal Flash | Power IC ATIC91 / TLE6240GP | SCV Driver Low-side PWM MOSFET | CAN TJA1041 / TJA1050 | Bulk Caps 3\xD7 220\xB5F/35V SMD | Piezo Boost 47\xB5F/250V (SID208) | TVS Diode 27V/600W SMB | Crystal 20.000 MHz.",
+  "",
+  "Key Bench-Repair & Diagnostic Checks on Ford PCBs:",
+  "1. Ranger/Everest SID208 No-Start / Piezo Fault (P0201-P0204 / P062D): Check DC-DC piezo boost stage near toroidal inductor. Shorted IRF640 / STD25NF20 high-side FET or open 0.01\u03A9 sense resistor collapses 110V-180V rail and disables all 4 piezo injectors simultaneously.",
+  "2. PowerShift 6DCT250 TCM Loss of Comm / Clutch Motor Codes (U0100 / P0902 / P090C): Inspect 8\xD7 40V/90A DPAK MOSFETs forming motor H-bridges & 0.005\u03A9 (R005) shunts. Thermal fatigue on TC1766 BGA solder balls or cracked sense resistors causes intermittent loss of gear selection.",
+  "3. EcoSport/Fiesta EMS2211 Misfire / No Ignition Pulse (P0351-P0354): Check 4\xD7 400V/18A SOT-223 ignition IGBTs for C-to-E shorting. Shorted coil primary burns IGBT & opens 100\u03A9 gate resistor from ATIC111 driver IC."
+].join("\n");
+var MITSUBISHI_OEM_PCB_SPECS_SUMMARY_TEXT = [
+  "# Mitsubishi OEM ECU PCB Layouts & Component Specifications (PH Market \u2014 10 Platforms)",
+  "Motherboard Architectures & Landmark Identification:",
+  "\u2022 Denso 275700-7422 / 1860C711 / 1860D215 (Montero Sport Gen 3 & Strada 2.4L 4N15 MIVEC Clean Diesel): Renesas SH72543R 32-bit QFP MCU (2MB Flash + 128KB D-Flash); central bank of 9\xD7 100-220\xB5F/35V low-ESR SMD electrolytic caps for piezo/solenoid boost; 6\xD7 DPAK N-ch 100V/30A power MOSFETs; Denso SE921 / SE811 system power IC; 16.000 MHz crystal.",
+  "\u2022 Denso 1860B556 / 275800-8833 / 1860A698 (Montero Sport Gen 2, Strada, L300 Euro 4 2.5L 4D56 & 3.2L 4M41 DI-D): Dual Renesas SH7058 / SH7059 QFP processors; 93C86 SOIC-8 EEPROM (injector QR codes & immobilizer); Denso SE627 (5V/3.3V LDO + watchdog); 85V DC-DC boost stage; 6\xD7 220\xB5F/35V + 2\xD7 100\xB5F/100V caps; 27V/600W SMB TVS diode on +B; 16.000 / 20.000 MHz crystal.",
+  "\u2022 Melco E6T79xxx / 1860C298 / 1860D284 (Mirage, Mirage G4, Xpander 1.2L 3A92 & 1.5L 4A91 MIVEC): Centrally mounted Mitsubishi MH8115F / MH8106F 32-bit QFP MCU (1MB-1.5MB Flash); discrete DPAK IGBTs & FETs for ignition and electronic throttle; TLE7209-2R / BA6285 ETC H-bridge; Melco custom multi-rail regulator LSI; 16.000 MHz crystal.",
+  "\u2022 Mitsubishi / Jatco CVT-ECU 10GOD38S / 8631A867 / 8631B152 (INVECS-III CVT Mirage, Lancer EX, ASX): Renesas SH7055 / SH7058 QFP MCU; 93C66 / 93C86 EEPROM; 6\xD7 constant-current PWM MOSFETs for pulley pressure and lockup; 0.05\u03A9 (R050) 1% shunts; 2\xD7 220\xB5F/35V 125\xB0C high-temp caps; 16.000 MHz crystal.",
+  "",
+  "10 Platforms Component & Hardware Specifications:",
+  "1. Montero Sport / Strada 2.4L 4N15: PCB Denso 275700-7422, 1860C711 | MCU Renesas SH72543R | Memory 2MB Flash + 128KB D-Flash | Power IC Denso SE921 / SE811 | Injector Boost Integrated DC-DC | CAN TJA1051 | Bulk Caps 9\xD7 100-220\xB5F/35V SMD | Injector FETs 6\xD7 100V/30A DPAK | SCV Shunt 0.02\u03A9 (R020) 1W | Crystal 16.000 MHz SMD.",
+  "2. Montero Sport / Strada 2.5L 4D56 & 3.2L 4M41: PCB Denso 1860B556, 275800-8833 | Dual MCU Renesas SH7058/SH7059 | EEPROM 93C86 | Power IC Denso SE627 | Injector Boost 85V DC-DC | CAN TJA1050 | Bulk Caps 6\xD7 220\xB5F/35V + 2\xD7 100\xB5F/100V | TVS Diode 27V/600W SMB | CAN Term 2\xD7 60.4\u03A9 + 4.7nF | Crystal 16.000 / 20.000 MHz.",
+  "3. L300 Exceed / FB Euro 4 2.2L 4N14: PCB Denso 1860D118, 275700-6911 | MCU Renesas SH72531/SH72543R | Memory Flash + emulated EEPROM | Power LSI Denso SE811 | EGR/VGT Full H-bridge + PWM FET | CAN TJA1051 | Bulk Caps 4\xD7 220\xB5F/35V Low-ESR | EGR Shunt 0.015\u03A9 (R015) 2W | CKP/CMP Filters 1.0k\u03A9 + 1000pF | Crystal 16.000 MHz.",
+  "4. Xpander / Xpander Cross 1.5L 4A91: PCB Melco 1860D284, E6T83xxx | MCU Mitsubishi MH8115F (QFP-144) | Memory 1.5MB Flash + EEPROM | Power IC Melco custom multi-reg + watchdog | ETC H-Bridge TLE7209-2R / BA6285 | CAN TJA1042 | Bulk Caps 4\xD7 220\xB5F/35V SMD | Coil Drivers 4\xD7 400V/15A IGBTs (DPAK) | TPS Pull-downs 10k\u03A9 1% | Crystal 16.000 MHz.",
+  "5. Mirage / Mirage G4 1.2L 3A92: PCB Melco 1860C298, E6T79xxx, 1860B947 | MCU Mitsubishi MH8115F/MH8106F | Memory 1MB/1.5MB Flash | Power IC Melco 5V/3.3V LSI | 3-Cyl Ignition/Inj Discrete DPAK IGBTs & FETs | CAN TJA1040/TJA1050 | Bulk Caps 6\xD7 100\xB5F/35V + 2\xD7 220\xB5F/25V | Coil IGBTs 3\xD7 400V/15A DPAK | O2 Heater FET N-Ch 60V/15A DPAK | Crystal 16.000 MHz.",
+  "6. Adventure / L300 Older 2.5L 4D56 (Euro 2): PCB Melco E6T38xxx, MD37xxxx | MCU Mitsubishi MH7203FA/MH8206F | Memory 128KB-256KB Flash | Power Regulator 5.0V LDO (TA78L05/NJM2396) | Solenoid Drivers STA509A / M5269L | Bulk Caps 2\xD7 100\xB5F/50V + 1\xD7 47\xB5F/35V | EGR/Glow Drivers N-Ch 60V/20A TO-252 | TVS Diode 24V/600W Zener | Crystal 12.000 / 16.000 MHz.",
+  "7. Lancer EX / ASX 2.0L 4B11 & 1.6L 4A92: PCB Melco 1860A867, 1860B428, E6T76xxx | MCU Mitsubishi MH8106F (QFP-144) | Memory 1MB Flash | Power IC Melco multi-rail LSI | ETC H-Bridge TLE6209R/TLE7209 | CAN TJA1050 | Bulk Caps 4\xD7 220\xB5F/35V SMD | Coil Drivers 4\xD7 400V/18A IGBTs | MIVEC OCV Diode 40V/3A Schottky | Crystal 16.000 MHz.",
+  "8. Pajero BK Gen 4 3.2L 4M41: PCB Denso 1860A751, 275800-5442 | MCU Dual Renesas SH7058 | EEPROM 93C86 | Power LSI Denso SE627 | Injector Driver 85V boost converter + high/low FETs | CAN TJA1050 | Bulk Caps 4\xD7 220\xB5F/35V + 2\xD7 100\xB5F/100V | Boost Inductor 47\xB5H shielded ferrite | Current Shunts 0.02\u03A9 (R020) 1W | Crystal 20.000 MHz.",
+  "9. Canter FE71 / FE84 Fuso 3.0L 4P10 & 3.9L 4D34: PCB Bosch EDC17CP52 / Denso 275800-xxxx (24V) | MCU Infineon TC1797 or Renesas SH7058 | Memory Flash | System IC Bosch 30622 / 40048 (24V rated) | CAN Dual TJA1042 | Bulk Caps 4\xD7 220\xB5F/50V (24V spec) | TVS Protection 36V/1500W SMC Zener | Current Shunts 0.01\u03A9 (R010) 2W | Crystal 20.000 MHz.",
+  "10. Mirage / Lancer EX CVT-ECU (Jatco JF015E/JF011E/F1CJC): PCB Mitsubishi 8631A867, 8631B152, 10GOD38S | MCU Renesas SH7055/SH7058 | EEPROM 93C66/93C86 | Linear Solenoid Drivers 6\xD7 PWM MOSFETs | Power/CAN TJA1050 + 5V LDO | Bulk Caps 2\xD7 220\xB5F/35V 125\xB0C High-Temp | Solenoid Shunts 0.05\u03A9 (R050) 1% | Speed Pull-ups 2.2k\u03A9 to 5V | Crystal 16.000 MHz.",
+  "",
+  "Key Bench-Repair & Diagnostic Checks on Mitsubishi PCBs:",
+  "1. Montero / Strada 4D56 / 4M41 Injector Misfire or Boost Fault (P0201\u2013P0204 / P0628): On Denso 1860B556 boards, inspect 100\xB5F/100V high-voltage boost caps and 100V/30A DPAK boost switching MOSFET. Leaking electrolyte corrodes adjacent vias under capacitor pads, cutting the 85V injector opening pulse.",
+  "2. Mirage / Xpander Melco E6T79xxx No-Start / Throttle Limp Mode (P2119 / P0606): Check TLE7209-2R / BA6285 ETC H-bridge driver IC and 5.0V sensor reference rail. Water intrusion through cowl seal oxidizes pins along black harness header, shorting 5V TPS/MAP supply to ground.",
+  "3. Older Adventure / L300 Melco E6T38xxx Dead Module / No Check-Engine Light: Inspect radial/SMD electrolytic caps (100\xB5F/50V & 47\xB5F/35V). Aged caps leak alkaline electrolyte onto PCB traces around 5.0V LDO regulator and watchdog reset line, preventing MCU boot."
+].join("\n");
+var NISSAN_OEM_PCB_SPECS_SUMMARY_TEXT = [
+  "# Nissan OEM ECU PCB Layouts & Component Specifications (PH Market \u2014 10 Platforms)",
+  "Motherboard Architectures & Landmark Identification:",
+  "\u2022 Denso 275800-xxxx / 23710-4JAxx (Navara NP300/D40 & NV350 Urvan 2.5L YD25DDTi Common Rail): Renesas SH7058 / SH7059 QFP-256 MCU (16.000/20.000 MHz crystal); 8 perimeter 100-220\xB5F/35V SMD electrolytic caps; 93C86 SOIC-8 EEPROM (injector QR codes & NATS immobilizer); Denso SE627 / SE811 system power LSI; 85V DC-DC boost stage with DPAK MOSFETs driving SCV and VNT turbo actuator; 27V/600W SMB TVS diode on +B.",
+  "\u2022 Bosch EDC17C84 / MD1CS006 (Terra & Navara Pro-4X 2.3L YS23DDT / YS23DDTT Twin-Turbo): Infineon Tricore TC1782 / TC277 BGA processor (2.5MB-4MB Flash + D-Flash); dual-stage synchronous buck regulators with 6 shielded power inductors; Bosch 40114 / 30622 system power ICs; high-speed TJA1042 / TJA1043 CAN transceivers; 6\xD7 220\xB5F/35V Low-ESR caps; 0.010\u03A9 (R010) 2W 1% shunts; 20.000 MHz SMD crystal.",
+  "\u2022 Hitachi MEC90 / MEC100 / MEC110 / BED410 (Almera, Sylphy, X-Trail 1.5L HR15DE, 1.6L HR16DE, 2.0L MR20DD, 2.5L QR25DE): Renesas SH7055 / SH7058 / SH72531 QFP MCU; 93C66 / 95320 / 95640 serial EEPROM; Hitachi L9302-AD / STA509A / L9779WD driver array; MC33186 / TLE6209R electronic throttle H-bridge; TJA1050 CAN; 4\xD7 400V/15A DPAK coil drivers; 16.000 / 20.000 MHz crystal.",
+  "\u2022 Hitachi BED434 / BED50x / BED310 / Jatco 31036-xxxx (Almera 1.0L Turbo, Kicks e-Power, Patrol Y62 V8, Xtronic CVT): Infineon Tricore TC1767/TC1782 (BED434) or Aurix TC275/TC277 (BED50x e-Power) or Dual Renesas SH72543R (Patrol Y62); 30682 GDI boost IC; TLF35584 safety PMIC; dual CAN-FD on Kicks; closed-loop PWM drivers + quad-phase step motor driver on Jatco CVT TCM.",
+  "",
+  "10 Platforms Component & Hardware Specifications:",
+  "1. Navara NP300 / D40 2.5L YD25DDTi: PCB Denso 275800-xxxx, 23710-4JA0A / 5X21B | MCU Renesas SH7058/SH7059 | EEPROM 93C86 | Power LSI Denso SE627/SE811 | Injector Stage 85V DC-DC boost + FETs | CAN TJA1050/TJA1051 | Bulk Caps 6\xD7 220\xB5F/35V + 2\xD7 100\xB5F/100V | SCV Shunt 0.02\u03A9 (R020) 1W | TVS Diode 27V/600W SMB | Crystal 16.000 / 20.000 MHz.",
+  "2. Terra / Navara Pro-4X 2.3L YS23: PCB Bosch EDC17C84, Bosch MD1CS006 | MCU Infineon Tricore TC1782/TC277 | Memory 2.5MB-4MB Flash + D-Flash | System IC Bosch 40114 / 30622 | Solenoid/Piezo Dual-bank driver ICs | CAN TJA1042/TJA1043 | Bulk Caps 6\xD7 220\xB5F/35V Low-ESR | Shunts 0.010\u03A9 (R010) 2W 1% | CAN Term 2\xD7 60.4\u03A9 + 4.7nF | Crystal 20.000 MHz SMD.",
+  "3. NV350 Urvan 2.5L YD25 Euro 4: PCB Denso 275700-xxxx, 23710-3XN0A / 5YA0A | MCU Renesas SH7058/SH72531 | EEPROM 93C86 | Power LSI Denso SE811 | EGR/VNT Full H-bridge + PWM FET | CAN TJA1051 | Bulk Caps 4\xD7 220\xB5F/35V + 2\xD7 100\xB5F/100V | EGR Shunt 0.015\u03A9 (R015) 2W | CKP/CMP Filters 1.0k\u03A9 + 1000pF | Crystal 20.000 MHz.",
+  "4. Almera N17 1.5L HR15DE & 1.2L HR12DE: PCB Hitachi MEC90-xxx, MEC100, 23710-3BAxx | MCU Renesas SH7055/SH7058 | EEPROM 93C66/95320 | Driver LSI Hitachi L9302-AD / STA509A | ETC H-Bridge MC33186/TLE6209R | CAN TJA1050 | Bulk Caps 4\xD7 220\xB5F/35V SMD | Coil Triggers 1.0k\u03A9 + 100pF | TPS Pull-downs 10k\u03A9 1% | Crystal 16.000 MHz.",
+  "5. Almera N18 1.0L Turbo DIG-T: PCB Hitachi BED434-xxx, 23710-6LAxx | MCU Infineon Tricore TC1767/TC1782 | Memory 2MB-2.5MB Flash | Power IC Hitachi/Bosch 30682 GDI boost | ETC / Wastegate Dual H-bridge drivers | CAN TJA1042 | Bulk Caps 6\xD7 220\xB5F/35V Radial High-Temp | GDI Boost Cap 100\xB5F/100V + 47\xB5H coil | Coil IGBTs 3\xD7 400V/18A DPAK | Crystal 20.000 MHz.",
+  "6. Kicks e-Power 1.2L HR12DE Series-Hybrid: PCB Hitachi BED50x / VCM 23710-5RYxx | MCU Infineon Aurix TC275/TC277 | Memory 4MB Flash + D-Flash | System Power IC TLF35584 safety PMIC | e-Power Dual isolated CAN-FD | CAN TJA1043/TJA1145 | Bulk Caps 4\xD7 220\xB5F/35V Low-ESR | Coil Drivers 3\xD7 400V/15A DPAK | Sensor Ref 5.00V \xB1 0.02V | Crystal 20.000 MHz.",
+  "7. X-Trail T32 / T31 2.0L MR20DD & 2.5L QR25DE: PCB Hitachi BED410 / MEC107, 23710-4BAxx / JGxx | MCU Renesas SH72531/SH7058 | EEPROM 95320/95640 | GDI/Driver IC Hitachi custom 65V GDI boost + L9302 | ETC H-Bridge MC33186/TLE7209 | CAN TJA1050/TJA1042 | Bulk Caps 5\xD7 220\xB5F/35V SMD | GDI Boost Cap 100\xB5F/100V Low-ESR | IVT OCV Diodes 40V/3A Schottky | Crystal 20.000 MHz.",
+  "8. Sylphy / Juke / Livina 1.6L HR16 & 1.8L MRA8: PCB Hitachi MEC93 / MEC110, 23710-3SHxx / 1KAxx | MCU Renesas SH7058/SH72531 | EEPROM 93C66/95320 | System Power/Driver Hitachi L9779WD / L9302 | ETC H-Bridge MC33186 | CAN TJA1050 | Bulk Caps 4\xD7 220\xB5F/35V SMD | Coil Drivers 4\xD7 400V/15A DPAK | O2 Heater FET N-Ch 60V/15A DPAK | Crystal 16.000 / 20.000 MHz.",
+  "9. Patrol Royale Y62 5.6L VK56VD V8 DIG: PCB Hitachi BED310 / MEC120, 23710-1LBxx | Dual MCU Renesas SH72543R | EEPROM 95640 | GDI High-Volt Driver Dual 65V boost stages (Bank 1 & 2) | VVEL Actuator Dedicated H-bridge | CAN Dual TJA1042 | Bulk Caps 6\xD7 220\xB5F/35V + 4\xD7 100\xB5F/100V | V8 Coil Triggers 8\xD7 1.0k\u03A9 + 100pF | Current Shunts 0.015\u03A9 (R015) 2W | Crystal 20.000 MHz.",
+  "10. Jatco Xtronic CVT TCM (JF011E/JF015E/JF016E/JF017E): PCB Hitachi / Jatco 31036-xxxx, ETC94-xxxN | MCU Renesas SH7055/SH72531 | EEPROM 93C66/95640 (valve body calibration) | Linear Solenoid Drivers 5\xD7 Closed-loop PWM drivers | Step Motor Driver Quad-phase unipolar driver (JF011E) | CAN TJA1050 | Bulk Caps 3\xD7 220\xB5F/35V 125\xB0C High-Temp | Solenoid Shunts 0.05\u03A9 (R050) 1% | Speed Pull-ups 2.2k\u03A9 to 5V | Crystal 16.000 MHz.",
+  "",
+  "Key Bench-Repair & Diagnostic Checks on Nissan PCBs:",
+  "1. Navara / Urvan YD25DDTi No-Start / Injector Driver Fault (P0201\u2013P0204 / P0628): On Denso 275800-xxxx boards, check 100\xB5F/100V high-voltage boost caps and 85V boost switching MOSFET. Shorted injector harnesses on engine frequently burn bank-select DPAK MOSFETs and open 0.02\u03A9 (R020) current-sense shunt resistor.",
+  "2. Almera / Sylphy / X-Trail Hitachi MEC Throttle Limp Mode (P2101 / P1122 / P1126): Inspect MC33186 / TLE6209R electronic throttle H-bridge driver IC and ignition/throttle relay power trace. Sticky throttle body draws excessive stall current, overheating driver IC and blowing internal thermal shutdown latch.",
+  "3. Jatco Xtronic CVT TCM Step-Motor or Pressure Solenoid Codes (P1778 / P0746 / P0868): On Hitachi 31036-xxxx TCMs, inspect 0.05\u03A9 (R050) solenoid current-sense resistors and quad-driver IC traces. Note: JF016E/JF017E TCMs store unique valve-body calibration QR data in 95640 EEPROM that must be transferred if cloning replacement board."
+].join("\n");
+
+// src/services/pcb/automotivePcbGuideKnowledgeService.ts
+function normalizeKeyText(value) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function normalizeUrlAndSlug(sourceUrl, sectionSlug) {
+  const cleanUrl = sourceUrl.trim().toLowerCase().replace(/\/+$/, "");
+  const cleanSlug = sectionSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  return `${cleanUrl}#${cleanSlug}`;
+}
+function computeAutomotivePcbGuideContentHash(record) {
+  const canonical = [
+    normalizeKeyText(record.title),
+    record.category,
+    normalizeKeyText(record.summary),
+    record.applicableStandards.map(normalizeKeyText).sort().join("|"),
+    record.keySpecs.map(normalizeKeyText).join("|"),
+    record.failureSignatures.map(normalizeKeyText).join("|")
+  ].join("::");
+  let h1 = 2166136261;
+  let h2 = 16777619;
+  for (let i = 0; i < canonical.length; i++) {
+    const ch = canonical.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch + (i & 255);
+    h2 = Math.imul(h2, 2246822507);
+  }
+  const partA = (h1 >>> 0).toString(16).padStart(8, "0");
+  const partB = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `pcbguide_${partA}${partB}`;
+}
+function buildTitleStandardSignature(record) {
+  const normTitle = normalizeKeyText(record.title);
+  const topStandard = normalizeKeyText(record.applicableStandards[0] || "");
+  return `${normTitle}|${topStandard}`;
+}
+function deduplicateAutomotivePcbGuideRecords(incomingRecords, existingRecords = []) {
+  const byId = /* @__PURE__ */ new Map();
+  const byUrlSlug = /* @__PURE__ */ new Map();
+  const byHash = /* @__PURE__ */ new Map();
+  const byTitleSig = /* @__PURE__ */ new Map();
+  const registerExisting = (rec) => {
+    const hash = computeAutomotivePcbGuideContentHash(rec);
+    byId.set(rec.id, rec);
+    byUrlSlug.set(normalizeUrlAndSlug(rec.sourceUrl, rec.sectionSlug), rec.id);
+    byHash.set(hash, rec.id);
+    byTitleSig.set(buildTitleStandardSignature(rec), rec.id);
+  };
+  for (const existing of existingRecords) {
+    registerExisting(existing);
+  }
+  let addedCount = 0;
+  let updatedCount = 0;
+  let skippedDuplicateCount = 0;
+  const duplicateIds = [];
+  const duplicateReasons = [];
+  for (const rec of incomingRecords) {
+    const urlSlugKey = normalizeUrlAndSlug(rec.sourceUrl, rec.sectionSlug);
+    const contentHash = computeAutomotivePcbGuideContentHash(rec);
+    const titleSig = buildTitleStandardSignature(rec);
+    const existingById = byId.get(rec.id);
+    if (existingById) {
+      const existingHash = computeAutomotivePcbGuideContentHash(existingById);
+      if (existingHash === contentHash) {
+        skippedDuplicateCount += 1;
+        duplicateIds.push(rec.id);
+        duplicateReasons.push(`Layer 1/2 exact duplicate ID & hash (${rec.id})`);
+        continue;
+      }
+      registerExisting(rec);
+      updatedCount += 1;
+      continue;
+    }
+    const urlSlugOwner = byUrlSlug.get(urlSlugKey);
+    if (urlSlugOwner) {
+      skippedDuplicateCount += 1;
+      duplicateIds.push(rec.id);
+      duplicateReasons.push(`Layer 1 duplicate sourceUrl+sectionSlug matches ${urlSlugOwner}`);
+      continue;
+    }
+    const hashOwner = byHash.get(contentHash);
+    if (hashOwner) {
+      skippedDuplicateCount += 1;
+      duplicateIds.push(rec.id);
+      duplicateReasons.push(`Layer 2 identical content fingerprint matches ${hashOwner}`);
+      continue;
+    }
+    const titleOwner = byTitleSig.get(titleSig);
+    if (titleOwner) {
+      skippedDuplicateCount += 1;
+      duplicateIds.push(rec.id);
+      duplicateReasons.push(`Layer 3 duplicate title+standard signature matches ${titleOwner}`);
+      continue;
+    }
+    registerExisting(rec);
+    addedCount += 1;
+  }
+  return {
+    uniqueRecords: Array.from(byId.values()),
+    addedCount,
+    updatedCount,
+    skippedDuplicateCount,
+    duplicateIds,
+    duplicateReasons
+  };
+}
+var cachedDeduplicatedGuide = null;
+function ensureGuideLoaded() {
+  if (!cachedDeduplicatedGuide) {
+    cachedDeduplicatedGuide = deduplicateAutomotivePcbGuideRecords(AUTOMOTIVE_PCB_GUIDE_RECORDS);
+  }
+  return cachedDeduplicatedGuide;
+}
+function getAllAutomotivePcbGuideEntries() {
+  return ensureGuideLoaded().uniqueRecords;
+}
+function buildAutomotivePcbGuideRepairReferences(existingReferences = []) {
+  const existingIds = new Set(existingReferences.map((r) => r.id.toLowerCase()));
+  const existingTitleUrlKeys = new Set(
+    existingReferences.map(
+      (r) => `${normalizeKeyText(r.title)}|${(r.source?.originalUrl || "").toLowerCase().replace(/\/+$/, "")}`
+    )
+  );
+  const output = [];
+  for (const entry of getAllAutomotivePcbGuideEntries()) {
+    const refId = `ref-${entry.id}`;
+    const titleUrlKey = `${normalizeKeyText(entry.title)}|${entry.sourceUrl.toLowerCase().replace(/\/+$/, "")}`;
+    if (existingIds.has(refId.toLowerCase()) || existingTitleUrlKeys.has(titleUrlKey)) {
+      continue;
+    }
+    const contentHash = computeAutomotivePcbGuideContentHash(entry);
+    output.push({
+      id: refId,
+      vehicleId: "universal-automotive-ecu-pcb",
+      make: "Universal Automotive",
+      model: "ECU / BMS / ADAS PCB",
+      years: "All Years",
+      systemCategoryId: "engine_management_ecu",
+      title: entry.title,
+      summary: `${entry.summary} Standards: ${entry.applicableStandards.join(", ")}. Key specs: ${entry.keySpecs.slice(0, 2).join(" ")}`,
+      referenceType: "training_guide",
+      verified: true,
+      tags: Array.from(
+        /* @__PURE__ */ new Set([
+          ...entry.tags,
+          "automotive-pcb-guide",
+          "pcbandassembly",
+          contentHash,
+          ...entry.applicableStandards.map((s) => s.toLowerCase())
+        ])
+      ),
+      source: {
+        sourceName: entry.sourceName,
+        sourceType: "technical_guide",
+        originalUrl: `${entry.sourceUrl}#${entry.sectionSlug}`,
+        collectedAt: entry.ingestedAtIso,
+        language: "en",
+        verificationStatus: "verified_source",
+        confidenceScore: 0.94
+      },
+      ecuIdentity: {
+        manufacturer: "Universal Automotive",
+        ecuModel: "Automotive ECU PCB Architecture",
+        hardwareId: entry.applicableStandards[0] || "IPC-6012FA"
+      },
+      provenance: {
+        sourceDocument: entry.sourceName,
+        pageOrSection: `${entry.sectionSlug} (${entry.sourceUrl})`,
+        revision: entry.applicableStandards[0] || "IPC-6012FA",
+        captureDate: entry.ingestedAtIso,
+        verificationStatus: "TECHNICIAN_CONFIRMED",
+        evidenceType: "TECHNICIAN_CONFIRMED",
+        testConditions: entry.operatingTemperatureRange,
+        versionHistory: [
+          {
+            version: 1,
+            updatedAt: entry.ingestedAtIso,
+            actor: "AutoElectric Lab Pro Knowledge Governance",
+            lifecycleStatus: "TECHNICIAN_CONFIRMED",
+            changeSummary: "Deduplicated ingestion from pcbandassembly.com Automotive PCB Guide."
+          }
+        ]
+      }
+    });
+  }
+  return output;
+}
+
 // src/data/phOemBracketCatalog.filtered.json
 var phOemBracketCatalog_filtered_default = {
   schema_version: "3.0-filtered",
@@ -24377,6 +26165,15 @@ function buildEnrichedDefaultCatalog() {
   const pcbComponentRefs = buildEcuPcbComponentRepairReferences();
   const phBracketVehicles = buildPhOemBracketVehicleModels();
   const phBracketRefs = buildPhOemBracketRepairReferences();
+  const baseRepairRefs = [
+    ...INITIAL_AUTOMOTIVE_CATALOG.repairReferences,
+    ...compiled.knowledgeIndexEntries || [],
+    ...oscWaveformRefs,
+    ...pcbComponentRefs,
+    ...archiveOrgRefs,
+    ...phBracketRefs
+  ];
+  const automotivePcbGuideRefs = buildAutomotivePcbGuideRepairReferences(baseRepairRefs);
   const deduplicated = deduplicateCatalog({
     ...INITIAL_AUTOMOTIVE_CATALOG,
     generatedAt: pickLatestIsoTimestamp(
@@ -24390,14 +26187,7 @@ function buildEnrichedDefaultCatalog() {
       ...archiveOrgVehicles,
       ...phBracketVehicles
     ],
-    repairReferences: [
-      ...INITIAL_AUTOMOTIVE_CATALOG.repairReferences,
-      ...compiled.knowledgeIndexEntries || [],
-      ...oscWaveformRefs,
-      ...pcbComponentRefs,
-      ...archiveOrgRefs,
-      ...phBracketRefs
-    ]
+    repairReferences: [...baseRepairRefs, ...automotivePcbGuideRefs]
   });
   const { migratedCatalog } = migrateCatalogV1ToV2(deduplicated, deduplicated.generatedAt);
   return {
@@ -24638,14 +26428,14 @@ function listAdaptiveKnowledgeQueue() {
 }
 
 // src/server/routes/adminAiControlRoutes.ts
-function registerAdminAiControlRoutes(app2, deps) {
+function registerAdminAiControlRoutes(app3, deps) {
   const {
     requirePinOrFirebaseAdmin,
     requireAuthOrTrialSession: requireAuthOrTrialSession2,
     smallJsonParser,
     resolveAdminActor
   } = deps;
-  app2.get("/api/autoelectric/admin/ai/overview", requirePinOrFirebaseAdmin, (_req, res) => {
+  app3.get("/api/autoelectric/admin/ai/overview", requirePinOrFirebaseAdmin, (_req, res) => {
     const gateway = getGatewayUsageSnapshot();
     const knowledgeQueue = listAdaptiveKnowledgeQueue();
     const auditLog2 = getGatewayAuditLog();
@@ -24663,7 +26453,7 @@ function registerAdminAiControlRoutes(app2, deps) {
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     });
   });
-  app2.post(
+  app3.post(
     "/api/autoelectric/admin/ai/allowlist",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -24689,7 +26479,7 @@ function registerAdminAiControlRoutes(app2, deps) {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/admin/ai/shutoff",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -24706,7 +26496,7 @@ function registerAdminAiControlRoutes(app2, deps) {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/admin/ai/quota",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -24723,7 +26513,7 @@ function registerAdminAiControlRoutes(app2, deps) {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/admin/ai/credential-rotation",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -24740,7 +26530,7 @@ function registerAdminAiControlRoutes(app2, deps) {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/admin/ai/knowledge/approve",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -24772,7 +26562,7 @@ function registerAdminAiControlRoutes(app2, deps) {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/admin/ai/knowledge/reject",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -24803,14 +26593,14 @@ function registerAdminAiControlRoutes(app2, deps) {
       });
     }
   );
-  app2.get("/api/autoelectric/admin/ai/audit-log", requirePinOrFirebaseAdmin, (_req, res) => {
+  app3.get("/api/autoelectric/admin/ai/audit-log", requirePinOrFirebaseAdmin, (_req, res) => {
     return res.json({
       status: "SUCCESS",
       auditLog: getGatewayAuditLog(),
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     });
   });
-  app2.get(
+  app3.get(
     "/api/autoelectric/ai/quota-status",
     requireAuthOrTrialSession2,
     (_req, res) => {
@@ -24959,7 +26749,7 @@ function getDb() {
   }
   return global._drizzleDb;
 }
-var db = new Proxy({}, {
+var db2 = new Proxy({}, {
   get(_target, prop, receiver) {
     const instance = getDb();
     const value = Reflect.get(instance, prop, receiver);
@@ -24973,7 +26763,7 @@ async function getOrCreateUser(uid, email, displayName) {
     const cleanEmail = (email || "").trim();
     const cleanName = typeof displayName === "string" && displayName.trim() ? displayName.trim() : null;
     const now = /* @__PURE__ */ new Date();
-    const result = await db.insert(users).values({
+    const result = await db2.insert(users).values({
       uid,
       email: cleanEmail,
       displayName: cleanName,
@@ -24994,7 +26784,7 @@ async function getOrCreateUser(uid, email, displayName) {
 }
 async function listDiagnosticSessionsByUid(uid) {
   try {
-    const rows = await db.select({
+    const rows = await db2.select({
       id: diagnosticSessions.id,
       sessionKey: diagnosticSessions.sessionKey,
       vehicleMake: diagnosticSessions.vehicleMake,
@@ -25016,7 +26806,7 @@ async function upsertDiagnosticSessionForUid(uid, email, input) {
   const userRecord = await getOrCreateUser(uid, email);
   try {
     const now = /* @__PURE__ */ new Date();
-    const result = await db.insert(diagnosticSessions).values({
+    const result = await db2.insert(diagnosticSessions).values({
       userId: userRecord.id,
       sessionKey: input.sessionKey.trim().slice(0, 128),
       vehicleMake: input.vehicleMake.trim().slice(0, 64),
@@ -25046,9 +26836,9 @@ async function upsertDiagnosticSessionForUid(uid, email, input) {
 }
 
 // src/server/routes/cloudSqlRoutes.ts
-function registerCloudSqlRoutes(app2, deps) {
+function registerCloudSqlRoutes(app3, deps) {
   const { sqlRateGuard, smallJsonParser } = deps;
-  app2.get("/api/sql/me", requireAuth, sqlRateGuard, async (req, res) => {
+  app3.get("/api/sql/me", requireAuth, sqlRateGuard, async (req, res) => {
     try {
       const uid = req.user?.uid;
       if (!uid) {
@@ -25068,7 +26858,7 @@ function registerCloudSqlRoutes(app2, deps) {
       });
     }
   });
-  app2.get("/api/sql/diagnostic-sessions", requireAuth, sqlRateGuard, async (req, res) => {
+  app3.get("/api/sql/diagnostic-sessions", requireAuth, sqlRateGuard, async (req, res) => {
     try {
       const uid = req.user?.uid;
       if (!uid) {
@@ -25084,7 +26874,7 @@ function registerCloudSqlRoutes(app2, deps) {
       });
     }
   });
-  app2.post(
+  app3.post(
     "/api/sql/diagnostic-sessions",
     requireAuth,
     sqlRateGuard,
@@ -25128,13 +26918,13 @@ function registerCloudSqlRoutes(app2, deps) {
 }
 
 // src/server/services/licenseService.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 import fs4 from "node:fs";
 import os2 from "node:os";
 import path5 from "node:path";
 
 // src/server/services/adminMasterPinService.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 var MASTER_ADMIN_ACTOR_UID = "master-pin-admin:env";
 var MIN_ENV_ADMIN_PIN_LENGTH_STRICT2 = 10;
 var MIN_ENV_ADMIN_PIN_LENGTH_DEV = 4;
@@ -25143,7 +26933,7 @@ var IP_FAILURE_WINDOW_MS = 5 * 60 * 1e3;
 var IP_FAILURE_MAX_ATTEMPTS = 8;
 var GLOBAL_FAILURE_WINDOW_MS = 15 * 60 * 1e3;
 var GLOBAL_FAILURE_MAX_ATTEMPTS = 40;
-var PROCESS_FINGERPRINT_KEY = crypto4.randomBytes(32);
+var PROCESS_FINGERPRINT_KEY = crypto5.randomBytes(32);
 var PROOF_BRAND = /* @__PURE__ */ Symbol("vecl:master-admin-env-proof");
 var validMasterAdminProofs = /* @__PURE__ */ new WeakSet();
 var ipFailureBuckets = /* @__PURE__ */ new Map();
@@ -25151,7 +26941,7 @@ var globalFailureTimestamps = [];
 var cachedEnvRecord = null;
 var warnedWeakEnvAdminPin2 = false;
 function computeEnvFingerprint(envPin) {
-  return crypto4.createHmac("sha256", PROCESS_FINGERPRINT_KEY).update(envPin, "utf8").digest("hex");
+  return crypto5.createHmac("sha256", PROCESS_FINGERPRINT_KEY).update(envPin, "utf8").digest("hex");
 }
 var INVISIBLE_PIN_CHARS_REGEX2 = /[\u200B-\u200D\uFEFF]/g;
 function classifyPinFormat(value) {
@@ -25167,7 +26957,7 @@ function normalizeNumericPin(value) {
   return value.replace(/[\s-]+/g, "");
 }
 function deriveMasterPinScrypt(domain, pinValue, saltHex) {
-  return crypto4.scryptSync(`vecl:master-admin:v1:${domain}:${pinValue}`, saltHex, 32);
+  return crypto5.scryptSync(`vecl:master-admin:v1:${domain}:${pinValue}`, saltHex, 32);
 }
 function emitMasterPinAuthTrace(trace) {
   console.info("[MasterAdminPinAuthTrace]", JSON.stringify(trace));
@@ -25253,7 +27043,7 @@ function getOrBuildHashedEnvRecord(nowMs) {
       }
     };
   }
-  const salt = crypto4.randomBytes(16).toString("hex");
+  const salt = crypto5.randomBytes(16).toString("hex");
   const rawScryptHash = deriveMasterPinScrypt("raw", envPin, salt);
   let normalizedNumericScryptHash = null;
   if (isNumericFormattedPin(envPin)) {
@@ -25349,7 +27139,7 @@ function isValidMasterAdminProof(value) {
 }
 function verifyMasterAdminPinAgainstEnvHash(rawPin, options) {
   const startedMs = Date.now();
-  const traceId = `mpin_${crypto4.randomBytes(4).toString("hex")}`;
+  const traceId = `mpin_${crypto5.randomBytes(4).toString("hex")}`;
   const nowMs = options?.nowMs ?? startedMs;
   const ipKey = (options?.ipKey || "unknown").trim() || "unknown";
   const source = options?.source || "direct";
@@ -25444,7 +27234,7 @@ function verifyMasterAdminPinAgainstEnvHash(rawPin, options) {
   }
   const { record } = envCheck;
   const candidateRawHash = deriveMasterPinScrypt("raw", trimmed, record.salt);
-  const rawHashMatched = candidateRawHash.length === record.rawScryptHash.length && crypto4.timingSafeEqual(candidateRawHash, record.rawScryptHash);
+  const rawHashMatched = candidateRawHash.length === record.rawScryptHash.length && crypto5.timingSafeEqual(candidateRawHash, record.rawScryptHash);
   let normalizedHashCompareRan = false;
   let normalizedHashMatched = false;
   if (!rawHashMatched && record.normalizedNumericScryptHash && isNumericFormattedPin(trimmed)) {
@@ -25452,7 +27242,7 @@ function verifyMasterAdminPinAgainstEnvHash(rawPin, options) {
     if (normalized.length >= MIN_ENV_ADMIN_PIN_LENGTH_DEV) {
       normalizedHashCompareRan = true;
       const candidateNumHash = deriveMasterPinScrypt("num", normalized, record.salt);
-      normalizedHashMatched = candidateNumHash.length === record.normalizedNumericScryptHash.length && crypto4.timingSafeEqual(candidateNumHash, record.normalizedNumericScryptHash);
+      normalizedHashMatched = candidateNumHash.length === record.normalizedNumericScryptHash.length && crypto5.timingSafeEqual(candidateNumHash, record.normalizedNumericScryptHash);
     }
   }
   const matched = rawHashMatched || normalizedHashMatched;
@@ -25647,15 +27437,15 @@ function getHmacSecret2() {
       }
     }
     fs4.mkdirSync(path5.dirname(keyPath), { recursive: true });
-    const generated = crypto5.randomBytes(32).toString("hex");
-    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
+    const generated = crypto6.randomBytes(32).toString("hex");
+    const tmpKeyPath = `${keyPath}.${process.pid}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
     fs4.writeFileSync(tmpKeyPath, generated, { encoding: "utf8", mode: 384 });
     fs4.renameSync(tmpKeyPath, keyPath);
     cachedGeneratedHmacSecret = generated;
     return generated;
   } catch {
     if (!cachedGeneratedHmacSecret) {
-      cachedGeneratedHmacSecret = crypto5.randomBytes(32).toString("hex");
+      cachedGeneratedHmacSecret = crypto6.randomBytes(32).toString("hex");
     }
     return cachedGeneratedHmacSecret;
   }
@@ -25671,7 +27461,7 @@ function persistLicenseStoreToDisk() {
       activeLicenseIdByUid: Object.fromEntries(activeLicenseIdByUid.entries()),
       verifiedAdminUids: Array.from(verifiedAdminUids.values())
     };
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto5.randomBytes(6).toString("hex")}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
     fs4.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -25764,7 +27554,7 @@ function isValidLicenseCodeFormat(code) {
 }
 function hashLicenseCode(rawCode) {
   const normalized = normalizeLicenseCode(rawCode);
-  return crypto5.createHash("sha256").update(`vecl:license:v1:${normalized}`).digest("hex");
+  return crypto6.createHash("sha256").update(`vecl:license:v1:${normalized}`).digest("hex");
 }
 function maskLicenseCode(rawCode) {
   const normalized = normalizeLicenseCode(rawCode);
@@ -25776,7 +27566,7 @@ function generatePlainLicenseCode() {
   const segments = ["VECL"];
   for (let s = 0; s < 3; s++) {
     let seg = "";
-    const bytes = crypto5.randomBytes(4);
+    const bytes = crypto6.randomBytes(4);
     for (let i = 0; i < 4; i++) {
       seg += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
     }
@@ -25825,7 +27615,7 @@ function createLicenseCodeRecord(params) {
     plainCode = generatePlainLicenseCode();
     codeHash = hashLicenseCode(plainCode);
   }
-  const licenseId = `lic_${crypto5.randomBytes(8).toString("hex")}`;
+  const licenseId = `lic_${crypto6.randomBytes(8).toString("hex")}`;
   const record = {
     licenseId,
     codeHash,
@@ -25854,7 +27644,7 @@ function createLicenseCodeRecord(params) {
 }
 function signOfflineLeaseToken(payload) {
   const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto5.createHmac("sha256", getHmacSecret2()).update(payloadB64).digest("base64url");
+  const sig = crypto6.createHmac("sha256", getHmacSecret2()).update(payloadB64).digest("base64url");
   return `${payloadB64}.${sig}`;
 }
 function checkRedeemRateLimit(key, nowMs = Date.now()) {
@@ -26142,7 +27932,7 @@ function requireActiveLicense(req, res, next) {
 }
 
 // src/server/services/offlineLicenseCrypto.ts
-import crypto6 from "node:crypto";
+import crypto7 from "node:crypto";
 import fs5 from "node:fs";
 import os3 from "node:os";
 import path6 from "node:path";
@@ -26198,7 +27988,7 @@ function persistLedgerToDisk() {
       updatedAtMs: Date.now(),
       issuedLedger: issuedLedger.slice(0, 200)
     };
-    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
+    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.${crypto7.randomBytes(6).toString("hex")}.tmp`;
     fs5.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), {
       encoding: "utf8",
       mode: 384
@@ -26214,8 +28004,8 @@ function parseP256PrivateKeyFromEnv(envJwkRaw) {
     if (!parsedPrivate || typeof parsedPrivate !== "object" || Array.isArray(parsedPrivate)) {
       throw new Error("NOT_AN_OBJECT");
     }
-    const privateKey = crypto6.createPrivateKey({ key: parsedPrivate, format: "jwk" });
-    const publicKey = crypto6.createPublicKey(privateKey);
+    const privateKey = crypto7.createPrivateKey({ key: parsedPrivate, format: "jwk" });
+    const publicKey = crypto7.createPublicKey(privateKey);
     const publicKeyJwk = publicKey.export({ format: "jwk" });
     if (privateKey.asymmetricKeyType !== "ec" || publicKeyJwk.crv !== "P-256") {
       throw new Error("UNSUPPORTED_CURVE");
@@ -26247,22 +28037,22 @@ function getOrInitializeServerSigningKeys() {
   try {
     if (fs5.existsSync(keyFilePath)) {
       const storedJwk = JSON.parse(fs5.readFileSync(keyFilePath, "utf8"));
-      const privateKey2 = crypto6.createPrivateKey({ key: storedJwk, format: "jwk" });
-      const publicKey2 = crypto6.createPublicKey(privateKey2);
+      const privateKey2 = crypto7.createPrivateKey({ key: storedJwk, format: "jwk" });
+      const publicKey2 = crypto7.createPublicKey(privateKey2);
       const publicKeyJwk2 = publicKey2.export({ format: "jwk" });
       cachedServerKeys = { privateKey: privateKey2, publicKeyJwk: publicKeyJwk2 };
       return cachedServerKeys;
     }
   } catch {
   }
-  const { privateKey, publicKey } = crypto6.generateKeyPairSync("ec", {
+  const { privateKey, publicKey } = crypto7.generateKeyPairSync("ec", {
     namedCurve: "prime256v1"
   });
   const publicKeyJwk = publicKey.export({ format: "jwk" });
   try {
     const privateKeyJwk = privateKey.export({ format: "jwk" });
     fs5.mkdirSync(path6.dirname(keyFilePath), { recursive: true });
-    const tmpKeyPath = `${keyFilePath}.${process.pid}.${crypto6.randomBytes(6).toString("hex")}.tmp`;
+    const tmpKeyPath = `${keyFilePath}.${process.pid}.${crypto7.randomBytes(6).toString("hex")}.tmp`;
     fs5.writeFileSync(tmpKeyPath, JSON.stringify(privateKeyJwk), {
       encoding: "utf8",
       mode: 384
@@ -26279,7 +28069,7 @@ function base64UrlEncode(buf) {
 }
 function generateReadableSegment(length = 4) {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto6.randomBytes(length);
+  const bytes = crypto7.randomBytes(length);
   let out = "";
   for (let i = 0; i < length; i++) {
     out += alphabet[bytes[i] % alphabet.length];
@@ -26314,7 +28104,7 @@ function generateSignedOfflineLicense(params) {
     technicianNote: cleanNote
   };
   const payloadB64 = base64UrlEncode(JSON.stringify(payload));
-  const sigBuf = crypto6.sign("sha256", Buffer.from(payloadB64, "utf8"), {
+  const sigBuf = crypto7.sign("sha256", Buffer.from(payloadB64, "utf8"), {
     key: privateKey,
     dsaEncoding: "ieee-p1363"
   });
@@ -26338,7 +28128,7 @@ function labReportSigningInput(sha256Hash, signedAtMs) {
   return `${LAB_REPORT_SIGNATURE_DOMAIN}|${sha256Hash.toLowerCase()}|${signedAtMs}`;
 }
 function computeKeyId(publicKeyJwk) {
-  return crypto6.createHash("sha256").update(`${publicKeyJwk.crv}|${publicKeyJwk.x}|${publicKeyJwk.y}`).digest("hex").slice(0, 16);
+  return crypto7.createHash("sha256").update(`${publicKeyJwk.crv}|${publicKeyJwk.x}|${publicKeyJwk.y}`).digest("hex").slice(0, 16);
 }
 function signLabReportHash(sha256Hash, nowMs = Date.now()) {
   if (!/^[a-f0-9]{64}$/i.test(sha256Hash)) {
@@ -26346,7 +28136,7 @@ function signLabReportHash(sha256Hash, nowMs = Date.now()) {
   }
   const { privateKey, publicKeyJwk } = getOrInitializeServerSigningKeys();
   const normalized = sha256Hash.toLowerCase();
-  const sigBuf = crypto6.sign("sha256", Buffer.from(labReportSigningInput(normalized, nowMs), "utf8"), {
+  const sigBuf = crypto7.sign("sha256", Buffer.from(labReportSigningInput(normalized, nowMs), "utf8"), {
     key: privateKey,
     dsaEncoding: "ieee-p1363"
   });
@@ -27504,10 +29294,10 @@ function buildStepTutorialSubtitles(spec, narrationStyle, durationSec = 6) {
 
 // src/server/createApiApp.ts
 function createAutoelectricApiApp() {
-  const app2 = express();
-  app2.disable("x-powered-by");
-  app2.set("trust proxy", 1);
-  app2.use((req, res, next) => {
+  const app3 = express();
+  app3.disable("x-powered-by");
+  app3.set("trust proxy", 1);
+  app3.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     if (req.path.startsWith("/api/") || !process.env.NGINX_PORT && process.env.NODE_ENV === "production") {
       res.setHeader("X-Frame-Options", "SAMEORIGIN");
@@ -27734,7 +29524,7 @@ function createAutoelectricApiApp() {
     commitBucket(sqlIpBuckets, ipKey, ipPeek.timestamps, now, ipPeek.windowStart);
     next();
   };
-  app2.get(
+  app3.get(
     "/api/autoelectric/license/status",
     requireFirebaseAuth,
     (req, res) => {
@@ -27747,7 +29537,7 @@ function createAutoelectricApiApp() {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/license/redeem",
     requireFirebaseAuth,
     smallJsonParser,
@@ -27835,7 +29625,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/license/admin/list",
     requireExclusiveMasterAdminPin,
     (req, res) => {
@@ -27860,7 +29650,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/license/admin/generate",
     requireExclusiveMasterAdminPin,
     smallJsonParser,
@@ -27913,7 +29703,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/license/admin/extend",
     requireExclusiveMasterAdminPin,
     smallJsonParser,
@@ -27941,7 +29731,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/license/admin/reset-devices",
     requireExclusiveMasterAdminPin,
     smallJsonParser,
@@ -27968,7 +29758,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/license/admin/revoke",
     requireExclusiveMasterAdminPin,
     smallJsonParser,
@@ -28102,7 +29892,7 @@ function createAutoelectricApiApp() {
     );
   };
   const trialStatusIpBuckets = /* @__PURE__ */ new Map();
-  app2.get("/api/autoelectric/trial/status", async (req, res) => {
+  app3.get("/api/autoelectric/trial/status", async (req, res) => {
     const ipKey = `trial-status:${req.ip || req.socket.remoteAddress || "unknown"}`;
     const rateCheck = checkBucket(trialStatusIpBuckets, ipKey, 90, Date.now());
     if (!rateCheck.allowed) {
@@ -28175,7 +29965,7 @@ function createAutoelectricApiApp() {
       deviceTrialEligibility
     });
   });
-  app2.post("/api/autoelectric/trial/redeem", smallJsonParser, async (req, res) => {
+  app3.post("/api/autoelectric/trial/redeem", smallJsonParser, async (req, res) => {
     const { pin, deviceId, deviceLabel } = req.body || {};
     const resolvedDeviceId = typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : typeof req.headers["x-vecl-device-id"] === "string" ? req.headers["x-vecl-device-id"].trim() : "";
     const ipRate = checkTrialRedeemRateLimit(
@@ -28267,7 +30057,7 @@ function createAutoelectricApiApp() {
       return res.status(mapped.http).json({ error: mapped.message, code });
     }
   });
-  app2.post("/api/autoelectric/trial/register", smallJsonParser, async (req, res) => {
+  app3.post("/api/autoelectric/trial/register", smallJsonParser, async (req, res) => {
     const { technicianName, bayLabel, deviceId, deviceFingerprint, durationHours } = req.body || {};
     if (durationHours !== void 0 && durationHours !== null && Number(durationHours) !== SELF_SERVICE_TRIAL_DURATION_HOURS) {
       return res.status(403).json({
@@ -28373,7 +30163,7 @@ function createAutoelectricApiApp() {
       return res.status(mapped.http).json({ error: mapped.message, code: mapped.code });
     }
   });
-  app2.get("/api/autoelectric/trial/admin/config", (_req, res) => {
+  app3.get("/api/autoelectric/trial/admin/config", (_req, res) => {
     const cfg = getAdminPinConfigStatus();
     return res.json({
       status: "SUCCESS",
@@ -28385,7 +30175,7 @@ function createAutoelectricApiApp() {
       envPinPolicyError: cfg.envPinPolicyError
     });
   });
-  app2.post("/api/autoelectric/trial/admin/setup", smallJsonParser, (req, res) => {
+  app3.post("/api/autoelectric/trial/admin/setup", smallJsonParser, (req, res) => {
     const rateKey = `admin-setup:${req.ip || "unknown"}`;
     const rate = checkAdminPinRateLimit(rateKey);
     if (!rate.allowed) {
@@ -28433,7 +30223,7 @@ function createAutoelectricApiApp() {
       return res.status(mapped.http).json({ error: mapped.message, code });
     }
   });
-  app2.post("/api/autoelectric/trial/admin/login", smallJsonParser, (req, res) => {
+  app3.post("/api/autoelectric/trial/admin/login", smallJsonParser, (req, res) => {
     const rateKey = `admin-login:${req.ip || "unknown"}`;
     const rate = checkAdminPinRateLimit(rateKey);
     if (!rate.allowed) {
@@ -28488,7 +30278,7 @@ function createAutoelectricApiApp() {
       });
     }
   });
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/google-login",
     requireFirebaseAuth,
     (req, res) => {
@@ -28511,7 +30301,7 @@ function createAutoelectricApiApp() {
       });
     }
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/trial/admin/me",
     requirePinOrFirebaseAdmin,
     (req, res) => {
@@ -28528,7 +30318,7 @@ function createAutoelectricApiApp() {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/change-pin",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28582,7 +30372,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post("/api/autoelectric/trial/admin/logout", requirePinOrFirebaseAdmin, (req, res) => {
+  app3.post("/api/autoelectric/trial/admin/logout", requirePinOrFirebaseAdmin, (req, res) => {
     const authHeader = req.headers.authorization || "";
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : "";
     const result = revokeAdminSessionToken(token);
@@ -28591,7 +30381,7 @@ function createAutoelectricApiApp() {
       revoked: result.revoked
     });
   });
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/revoke-all-sessions",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28609,7 +30399,7 @@ function createAutoelectricApiApp() {
     if (role === "SUPER_ADMIN") return name;
     return `${role === "PROFESSOR" ? "Professor" : "Admin"} (${name})`;
   };
-  app2.get("/api/autoelectric/trial/admin/list", requirePinOrFirebaseAdmin, (req, res) => {
+  app3.get("/api/autoelectric/trial/admin/list", requirePinOrFirebaseAdmin, (req, res) => {
     hydrateAdminTrialRegistryFromRequest(req);
     const snapshot = getAdminTrialAuditSnapshot();
     const isSuperAdmin = req.staffRole === "SUPER_ADMIN";
@@ -28628,7 +30418,7 @@ function createAutoelectricApiApp() {
       serverNowMs: snapshot.serverNowMs
     });
   });
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/sync-vault",
     requirePinOrFirebaseAdmin,
     vaultSyncJsonParser,
@@ -28656,7 +30446,7 @@ function createAutoelectricApiApp() {
       });
     }
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/trial/admin/staff",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28669,7 +30459,7 @@ function createAutoelectricApiApp() {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/staff/create",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28728,7 +30518,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/staff/rotate-pin",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28761,7 +30551,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/staff/revoke",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28791,7 +30581,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/trial/admin/claimed-devices",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28804,7 +30594,7 @@ function createAutoelectricApiApp() {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/claimed-devices/reset",
     requirePinOrFirebaseAdmin,
     requireSuperAdmin,
@@ -28833,7 +30623,7 @@ function createAutoelectricApiApp() {
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/generate",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -28867,7 +30657,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/revoke",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -28899,7 +30689,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/reset-device",
     requirePinOrFirebaseAdmin,
     smallJsonParser,
@@ -28926,7 +30716,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/trial/admin/import",
     requirePinOrFirebaseAdmin,
     csvImportJsonParser,
@@ -28965,7 +30755,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/analyze-schematic",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -29022,7 +30812,7 @@ function createAutoelectricApiApp() {
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/grounded-search",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -29030,11 +30820,11 @@ function createAutoelectricApiApp() {
     smallJsonParser,
     async (req, res) => {
       try {
-        const { query, ecuModel, dtcCode, contextType, customPrompt } = req.body || {};
-        if (!query || typeof query !== "string" || query.trim().length === 0) {
+        const { query: query3, ecuModel, dtcCode, contextType, customPrompt } = req.body || {};
+        if (!query3 || typeof query3 !== "string" || query3.trim().length === 0) {
           return res.status(400).json({ error: "Missing or invalid search query" });
         }
-        if (query.length > 2e3) {
+        if (query3.length > 2e3) {
           return res.status(400).json({ error: "Search query exceeds 2000 character limit" });
         }
         if (!hasConfiguredGeminiKeys()) {
@@ -29060,7 +30850,7 @@ ${isFuseRelayContext ? `- Fuse Box Compartments Identified (distinguish Engine B
 - Step-by-Step Bench Testing & Voltage/Ohmic Specifications
 - Component-Level PCB Inspection Guidance (state verification requirements)`}`;
         const prompt = `Vehicle / ECU Diagnostic Inquiry:
-Target Issue / Query: "${query.trim()}"
+Target Issue / Query: "${query3.trim()}"
 ${cleanEcu ? `Vehicle / ECU Hardware: ${cleanEcu}` : ""}
 ${cleanDtc ? `Diagnostic Trouble Code / Focus: ${cleanDtc}` : ""}
 ${cleanContext ? `Operational Context: ${cleanContext}` : ""}
@@ -29231,7 +31021,7 @@ Execute Google Search Grounding to retrieve ${isFuseRelayContext ? "StartMyCar f
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/gemini-chat",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -29519,7 +31309,7 @@ ${scrubbedKnowledge.sanitizedText}`
     "audio/flac"
   ]);
   const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
-  app2.post(
+  app3.post(
     "/api/autoelectric/transcribe-audio",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -29667,7 +31457,7 @@ ${scrubbedKnowledge.sanitizedText}`
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/grounded-maps",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -29675,8 +31465,8 @@ ${scrubbedKnowledge.sanitizedText}`
     smallJsonParser,
     async (req, res) => {
       try {
-        const { query, location } = req.body || {};
-        const cleanQuery = typeof query === "string" ? query.trim() : "";
+        const { query: query3, location } = req.body || {};
+        const cleanQuery = typeof query3 === "string" ? query3.trim() : "";
         if (!cleanQuery) {
           return res.status(400).json({
             error: "Missing or empty query string.",
@@ -29807,7 +31597,7 @@ ${scrubbedKnowledge.sanitizedText}`
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/animate-video",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -29854,7 +31644,7 @@ ${scrubbedKnowledge.sanitizedText}`
       }
     }
   );
-  app2.get(
+  app3.get(
     "/api/autoelectric/academy/access-profile",
     requireAuthOrTrialSession,
     (req, res) => {
@@ -29919,7 +31709,7 @@ ${scrubbedKnowledge.sanitizedText}`
       });
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/step-tutorial-video",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -30074,7 +31864,7 @@ ${scrubbedKnowledge.sanitizedText}`
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/generate-image",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -30141,7 +31931,7 @@ ${scrubbedKnowledge.sanitizedText}`
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/autoelectric/live-voice",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -30340,11 +32130,11 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       }
     }
   );
-  registerNhtsaVehicleRoutes(app2, {
+  registerNhtsaVehicleRoutes(app3, {
     requireAuthOrTrialSession,
     nhtsaRateGuard
   });
-  app2.get("/api/health", (_req, res) => {
+  app3.get("/api/health", (_req, res) => {
     res.json({
       status: "ONLINE",
       uptimeSec: Math.floor(process.uptime()),
@@ -30355,7 +32145,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     });
   });
-  app2.get("/api/autoelectric/health", (_req, res) => {
+  app3.get("/api/autoelectric/health", (_req, res) => {
     const provider = resolveImageAnalysisProviderName();
     const hasGeminiKey = hasConfiguredGeminiKeys();
     res.json({
@@ -30372,7 +32162,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     });
   });
-  app2.post(
+  app3.post(
     "/api/autoelectric/ai/gateway",
     requireAuthOrTrialSession,
     requireActiveLicense,
@@ -30419,13 +32209,13 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       }
     }
   );
-  registerAdminAiControlRoutes(app2, {
+  registerAdminAiControlRoutes(app3, {
     requirePinOrFirebaseAdmin,
     requireAuthOrTrialSession,
     smallJsonParser,
     resolveAdminActor
   });
-  app2.get(
+  app3.get(
     "/api/autoelectric/diagnostics/connection-health",
     requireAuthOrTrialSession,
     async (req, res) => {
@@ -30509,10 +32299,10 @@ ${scrubbedKnowledge.sanitizedText}` : ""
         return;
       }
       const rateKey = `billing-admin-pin:${req.ip || "unknown"}`;
-      const limit = checkAdminPinRateLimit(rateKey);
-      if (!limit.allowed) {
-        if (limit.retryAfterSec) {
-          res.setHeader("Retry-After", String(limit.retryAfterSec));
+      const limit2 = checkAdminPinRateLimit(rateKey);
+      if (!limit2.allowed) {
+        if (limit2.retryAfterSec) {
+          res.setHeader("Retry-After", String(limit2.retryAfterSec));
         }
         return res.status(429).json({
           error: "Too many failed Master Admin PIN attempts. Try again later.",
@@ -30550,7 +32340,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       code: "AUTH_REQUIRED"
     });
   };
-  app2.get("/api/billing/public-key", (_req, res) => {
+  app3.get("/api/billing/public-key", (_req, res) => {
     try {
       const publicKeyJwk = getPublicVerificationKeyJwk();
       return res.json({
@@ -30570,7 +32360,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       });
     }
   });
-  app2.post(
+  app3.post(
     "/api/autoelectric/academy/sign-report",
     requireAuthOrTrialSession,
     signReportRateGuard,
@@ -30597,7 +32387,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       }
     }
   );
-  app2.post(
+  app3.post(
     "/api/admin/generate-license",
     requireBillingMasterAdmin,
     smallJsonParser,
@@ -30637,7 +32427,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       }
     }
   );
-  app2.get("/api/admin/licenses", requireBillingMasterAdmin, (_req, res) => {
+  app3.get("/api/admin/licenses", requireBillingMasterAdmin, (_req, res) => {
     try {
       return res.json({
         status: "SUCCESS",
@@ -30655,18 +32445,18 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       });
     }
   });
-  registerCloudSqlRoutes(app2, {
+  registerCloudSqlRoutes(app3, {
     sqlRateGuard,
     smallJsonParser
   });
-  app2.use("/api", (req, res) => {
+  app3.use("/api", (req, res) => {
     const safePath = String(req.path || "").replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 120);
     res.status(404).json({
       error: `API endpoint not found: ${req.method} /api${safePath}`,
       code: "API_ROUTE_NOT_FOUND"
     });
   });
-  app2.use(
+  app3.use(
     (err, req, res, next) => {
       if (res.headersSent) {
         return next(err);
@@ -30697,7 +32487,7 @@ ${scrubbedKnowledge.sanitizedText}` : ""
       return next(err);
     }
   );
-  return app2;
+  return app3;
 }
 
 // src/server/vercelHandler.ts
@@ -30706,7 +32496,7 @@ var config = {
     bodyParser: false
   }
 };
-var app = createAutoelectricApiApp();
+var app2 = createAutoelectricApiApp();
 function restoreRewrittenApiUrl(req) {
   const rawUrl = req.url || "/";
   try {
@@ -30739,7 +32529,7 @@ function handler(req, res) {
     res.on("finish", onDone);
     res.on("close", onDone);
     res.on("error", onErr);
-    app(req, res);
+    app2(req, res);
   });
 }
 export {

@@ -54,6 +54,10 @@ import {
   identifyPcbComponentFromVisualScan,
 } from '../ecuPcbComponentKnowledgeService';
 import {
+  getAllAutomotivePcbGuideEntries,
+  searchAutomotivePcbGuide,
+} from '../pcb/automotivePcbGuideKnowledgeService';
+import {
   getAllFuseBoxInfoProfiles,
   searchFuseBoxInfoKnowledge,
 } from '../fuseBoxInfoKnowledgeService';
@@ -89,6 +93,7 @@ export type KnowledgeAdoptionStore =
   | 'VERIFIED_ECU_PROFILES'
   | 'VERIFIED_LOCAL_CACHE'
   | 'OEM_PCB_HARDWARE_SPECS'
+  | 'AUTOMOTIVE_PCB_ENGINEERING_GUIDE'
   | 'BENCH_TEST_SCENARIOS'
   | 'TABLE16_DLC';
 
@@ -280,6 +285,7 @@ export function adoptMultiStoreLocalKnowledge(params: {
     'OSCILLOSCOPE_OEM_WAVEFORMS',
     'ECU_PCB_COMPONENTS',
     'OEM_PCB_HARDWARE_SPECS',
+    'AUTOMOTIVE_PCB_ENGINEERING_GUIDE',
     'BENCH_TEST_SCENARIOS',
     'TABLE16_DLC',
     'FUSE_BOX_INFO',
@@ -629,6 +635,37 @@ export function adoptMultiStoreLocalKnowledge(params: {
         evidenceLevel: comp.provenance.evidenceType,
         score: Math.round(hit.matchConfidence * 98),
         specsText: `${comp.partNumber} ${comp.electricalBenchSpecs.supplyVoltage} ${comp.electricalBenchSpecs.diodeOrResistanceCheck}`,
+        actionTab: 'PCB_SCANNER',
+      });
+    }
+  }
+
+  // 1d. Automotive PCB Engineering & Reliability Guide (pcbandassembly.com curated corpus)
+  const looksLikeAutoPcbGuideQuery =
+    looksLikePcbQuery ||
+    /\b(?:ipc[-\s]?6012|ipc[-\s]?a[-\s]?610|iatf|aec[-\s]?q|iso\s*16750|iso\s*26262|cispr|ppap|high[-\s]?tg|fr[-\s]?4|rogers|ims|heavy\s*copper|rigid[-\s]?flex|hdi|microvia|cti|creepage|clearance|enig|conformal\s*coating|solder\s*fatigue|dendrite|ecm|tin\s*whisker|delamination|mlcc|aoi|axi|x[-\s]?ray|ict|fct|thermal\s*shock|vibration|800v|400v|bms)\b/i.test(
+      lowerQuery
+    );
+  if (looksLikeAutoPcbGuideQuery) {
+    const guideHits = searchAutomotivePcbGuide(query, 3);
+    for (const hit of guideHits) {
+      const rec = hit.record;
+      candidates.push({
+        id: `adopt-autopcbguide-${rec.id}`,
+        store: 'AUTOMOTIVE_PCB_ENGINEERING_GUIDE',
+        title: `${rec.title} (${rec.applicableStandards.slice(0, 3).join(', ')})`,
+        summary: `${rec.summary} Check: ${rec.diagnosticCheckpoints[0] || ''}`,
+        sourceDocument: `${rec.sourceUrl}#${rec.sectionSlug}`,
+        pageOrSection: `${rec.sourceName} / ${rec.category}`,
+        revision: rec.applicableStandards[0] || 'IPC-6012FA',
+        evidenceLevel: 'TECHNICIAN_CONFIRMED',
+        score: Math.min(108, 58 + hit.score),
+        specsText: [
+          rec.operatingTemperatureRange,
+          ...rec.applicableStandards,
+          ...rec.keySpecs.slice(0, 3),
+          ...rec.failureSignatures.slice(0, 2),
+        ].join(' | '),
         actionTab: 'PCB_SCANNER',
       });
     }
@@ -1346,6 +1383,7 @@ export function runEndToEndCalibrationAudit(): EndToEndCalibrationReport {
   const archiveManuals = getAllArchiveOrgToyotaManuals();
   const oscWaveforms = getAllOscilloscopeWaveforms();
   const pcbComponents = getAllEcuPcbComponents();
+  const autoPcbGuideEntries = getAllAutomotivePcbGuideEntries();
   const phBracketEntries = getAllPhBracketRecords();
 
   const storeAudits: StoreDuplicateAuditEntry[] = [
@@ -1354,6 +1392,7 @@ export function runEndToEndCalibrationAudit(): EndToEndCalibrationReport {
     auditKeys('Catalog RepairReferences (id)', catalog.repairReferences.map((r) => r.id)),
     auditKeys('OEM Oscilloscope Waveforms (agtCode)', oscWaveforms.map((w) => w.agtCode)),
     auditKeys('OEM ECU PCB Components (partNumber)', pcbComponents.map((c) => c.partNumber.toLowerCase())),
+    auditKeys('Automotive PCB Engineering Guide (id)', autoPcbGuideEntries.map((g) => g.id)),
     auditKeys(
       'FuseBoxInfo Profiles (make+model+years)',
       fbiProfiles.map(
