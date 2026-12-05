@@ -108,6 +108,11 @@ const BinaryStateMonitor = lazyWithRetry(() =>
     default: m.BinaryStateMonitor,
   })),
 );
+const BusProtocolAnalyzerPanel = lazyWithRetry(() =>
+  import("./BusProtocolAnalyzerPanel").then((m) => ({
+    default: m.BusProtocolAnalyzerPanel,
+  })),
+);
 const SchematicPcbScanner = lazyWithRetry(() =>
   import("./SchematicPcbScanner").then((m) => ({
     default: m.SchematicPcbScanner,
@@ -336,7 +341,7 @@ export type WorkspaceLayoutTier =
   | "WIDE_DESKTOP";
 
 type Size = Readonly<{ width: number; height: number }>;
-type ScopeMode = "CRT" | "D3_SCOPE" | "RECHARTS_PIN" | "BINARY_MONITOR";
+type ScopeMode = "CRT" | "PROTOCOL_ANALYZER" | "D3_SCOPE" | "RECHARTS_PIN" | "BINARY_MONITOR";
 const VALID_LAB_TABS: readonly LabTab[] = [
   "BENCH_LAB",
   "WIRING_DIAGRAM",
@@ -2781,11 +2786,12 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
                 aria-label="Oscilloscope display mode"
                 className="flex w-full flex-wrap gap-1.5 sm:w-auto"
               >
-                {(["CRT", "D3_SCOPE", "RECHARTS_PIN", "BINARY_MONITOR"] as const).map(
+                {(["CRT", "PROTOCOL_ANALYZER", "D3_SCOPE", "RECHARTS_PIN", "BINARY_MONITOR"] as const).map(
                   (mode) => (
                     <button
                       key={mode}
                       type="button"
+                      data-testid={`scope-view-mode-btn-${mode}`}
                       aria-pressed={oscilloscopeViewMode === mode}
                       onClick={() => {
                         setOscilloscopeViewMode(mode);
@@ -2799,11 +2805,13 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
                     >
                       {mode === "CRT"
                         ? "2-CH CRT Storage Scope"
-                        : mode === "D3_SCOPE"
-                          ? "D3.js Storage Scope"
-                          : mode === "RECHARTS_PIN"
-                            ? "Selected Pin Trace (Recharts)"
-                            : "Binary State Monitor (PWM / CAN)"}
+                        : mode === "PROTOCOL_ANALYZER"
+                          ? "CAN-FD / LIN / SENT Protocol Lab"
+                          : mode === "D3_SCOPE"
+                            ? "D3.js Storage Scope"
+                            : mode === "RECHARTS_PIN"
+                              ? "Selected Pin Trace (Recharts)"
+                              : "Binary State Monitor (PWM / CAN)"}
                     </button>
                   ),
                 )}
@@ -2829,6 +2837,13 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
                     faults={faults}
                     selectedPinId={selectedPinId}
                     onSelectPin={(pinId) => onSelectPin(pinId)}
+                  />
+                ) : oscilloscopeViewMode === "PROTOCOL_ANALYZER" ? (
+                  <BusProtocolAnalyzerPanel
+                    isPowerOn={powerSupply.isOutputEnabled}
+                    hasCanFault={hasCanFault}
+                    rpm={activeScopeRpm}
+                    nodeVoltages={circuitSolution.nodeVoltages}
                   />
                 ) : oscilloscopeViewMode === "D3_SCOPE" ? (
                   <D3OscilloscopeView

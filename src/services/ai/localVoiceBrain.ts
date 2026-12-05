@@ -14,12 +14,15 @@ import { DEFAULT_ECU_PINS } from '../../simulation/ecu/BenchCircuitSolver';
 import type {
   BenchTelemetry,
   BilingualLang,
+  DiagnosticSkillEvaluation,
+  DiagnosticSkillId,
   LocalDiagnosticContextState,
   VerifiedKnowledgeRecord,
 } from '../../types/aiAssistant';
 import type { EcuPin } from '../../types/ecu';
 import { TABLE16_DLC_INTERFACES } from '../../utils/oemKnowledgeDatabase';
 import { searchTroubleScenariosRanked } from '../../utils/troubleScenarioLookup';
+import { selectAndEvaluateDiagnosticSkill } from './diagnosticAgentSkills';
 import {
   buildContextAwareFollowUpPrompts,
   commitConversationTurn,
@@ -171,6 +174,7 @@ export interface VoiceCoachTurnResult {
   missingIdentityFields?: string[];
   matchedStores?: string[];
   resolvedContextSummary?: string;
+  activeSkill?: DiagnosticSkillEvaluation;
 }
 
 export function createInitialVoiceSessionMemory(
@@ -655,6 +659,7 @@ export function processVoiceCoachTurn(params: {
   pins?: EcuPin[];
   nodeVoltages?: Record<string, number>;
   cachedKnowledge?: VerifiedKnowledgeRecord[];
+  pinnedSkillId?: DiagnosticSkillId | null;
 }): VoiceCoachTurnResult {
   const {
     transcript,
@@ -665,6 +670,7 @@ export function processVoiceCoachTurn(params: {
     pins = DEFAULT_ECU_PINS,
     nodeVoltages = {},
     cachedKnowledge = [],
+    pinnedSkillId,
   } = params;
 
   const { module, step, stepIndex } = getModuleAndStep(memory);
@@ -677,6 +683,15 @@ export function processVoiceCoachTurn(params: {
   });
 
   const classified = classifyVoiceIntent(transcript, pins);
+  const effectiveQuery = resolvedTurn.resolvedQuery || transcript;
+  const activeSkill = selectAndEvaluateDiagnosticSkill({
+    query: effectiveQuery,
+    telemetry,
+    lang,
+    activeTab,
+    pinnedSkillId,
+    requiresEcuId: false,
+  });
 
   const stepKey = `${module.id}:${step.id}`;
   const currentConfusion = memory.confusionCountPerStep[stepKey] || 0;
@@ -768,6 +783,15 @@ export function processVoiceCoachTurn(params: {
         activeModel: resolvedTurn.model,
       });
 
+      const gatedSkill = selectAndEvaluateDiagnosticSkill({
+        query: effectiveQuery,
+        telemetry,
+        lang,
+        activeTab,
+        pinnedSkillId,
+        requiresEcuId: true,
+      });
+
       return {
         intent: 'PINOUT_OR_ECU_LOOKUP',
         confidence: 0.42,
@@ -784,6 +808,7 @@ export function processVoiceCoachTurn(params: {
         resolvedContextSummary: resolvedTurn.resolvedContextSummary,
         detailsBullets: ecuBullets,
         followUpChips: nextFollowUps,
+        activeSkill: gatedSkill,
         updatedMemory: {
           ...memory,
           activeTab,
@@ -831,12 +856,22 @@ export function processVoiceCoachTurn(params: {
             : isUnverifiedFusionTop
               ? 'UNVERIFIED_INFORMATION'
               : 'CURATED_DIAGNOSTIC_DATABASE';
-      const whyFusion = sanitizeToNaturalTaglish(
+      const firstBlockingInterlockFusion = activeSkill.safetyInterlocks.find(
+        (i) => i.triggered && i.severity === 'BLOCK'
+      );
+      const baseWhyFusion = sanitizeToNaturalTaglish(
         fusion.safetyGateNotes.slice(0, 2).join(' | ') ||
           (lang === 'EN'
             ? `Source: ${top.sourceDocument} (${top.pageOrSection}). Always confirm ground continuity before energizing.`
             : `Source: ${top.sourceDocument} (${top.pageOrSection}). I-verify ang ground continuity bago mag-energize.`)
       );
+      const whyFusion = firstBlockingInterlockFusion
+        ? `[${firstBlockingInterlockFusion.reasonCode}] ${sanitizeToNaturalTaglish(
+            lang === 'EN'
+              ? firstBlockingInterlockFusion.messageEN
+              : firstBlockingInterlockFusion.messageTL
+          )} · ${baseWhyFusion}`
+        : baseWhyFusion;
       const tabFromStore: LabTab | undefined =
         top.actionTab === 'BENCH_LAB' ||
         top.actionTab === 'WIRING_DIAGRAM' ||
@@ -889,6 +924,7 @@ export function processVoiceCoachTurn(params: {
           matchedStores: fusion.matchedStores,
           activeModel: resolvedTurn.model || fusion.entities.models[0],
         }),
+        activeSkill,
         updatedMemory: {
           ...memory,
           activeTab,
@@ -954,6 +990,7 @@ export function processVoiceCoachTurn(params: {
           lang === 'EN'
             ? ['What is the bench status?', 'How to use BenchLab?', 'Open ECU Pinouts']
             : ['Ano status ng bench?', 'Paano gamitin ang BenchLab?', 'Buksan ang Pinouts'],
+        activeSkill,
         updatedMemory: {
           ...memory,
           activeTab,
@@ -1003,6 +1040,7 @@ export function processVoiceCoachTurn(params: {
         lang === 'EN'
           ? ['How to use BenchLab?', 'How to use pinouts?', 'How to use 3D twin?', 'What is the bench status?']
           : ['Paano gamitin ang BenchLab?', 'Ano reading ngayon?', 'Paano gamitin ang 3D twin?', 'Ano status ng bench?'],
+      activeSkill,
       updatedMemory: {
         ...memory,
         activeTab,
@@ -1839,6 +1877,17 @@ export function processVoiceCoachTurn(params: {
 
   const sanitized = sanitizeToNaturalTaglish(spokenText);
   const provenance = resolveVoiceProvenance(matchedSource, classified.intent, false);
+  const firstBlockingInterlock = activeSkill.safetyInterlocks.find(
+    (i) => i.triggered && i.severity === 'BLOCK'
+  );
+  if (firstBlockingInterlock) {
+    const blockWarning = `[${firstBlockingInterlock.reasonCode}] ${sanitizeToNaturalTaglish(
+      lang === 'EN' ? firstBlockingInterlock.messageEN : firstBlockingInterlock.messageTL
+    )}`;
+    if (!whyTip.includes(firstBlockingInterlock.reasonCode) && !whyTip.includes(blockWarning)) {
+      whyTip = `${blockWarning} · ${whyTip}`;
+    }
+  }
 
   if (!structuredDiagnostic) {
     structuredDiagnostic = buildStructuredDiagnostic({
@@ -1876,6 +1925,7 @@ export function processVoiceCoachTurn(params: {
     detailsBullets,
     followUpChips,
     resolvedContextSummary: resolvedTurn.resolvedContextSummary,
+    activeSkill,
     updatedMemory: {
       ...memory,
       activeTab,

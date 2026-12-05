@@ -32,10 +32,14 @@ import {
   type BenchDmmTestMode,
   type VisualComponentIdentificationMatch,
 } from '../../services/ecuPcbComponentKnowledgeService';
-import { decodeSmdComponentMarking } from '../../services/pcb/smdComponentDecoder';
+import {
+  decodeSmdComponentMarking,
+  type SmdDecodeContext,
+} from '../../services/pcb/smdComponentDecoder';
 import type { EcuPcbComponentRole } from '../../types/ecuPcbComponentCatalog';
 import { toSafeExternalHttpUrl } from '../../utils/safeExternalUrl';
 import type { ComponentThermalProfile, DetailedPcbComponent } from './pcbScannerTypes';
+import { SmdResistanceRangeGauge, SmdShuntCurrentCalculator } from './SmdBenchMathWidgets';
 
 interface PcbComponentScannerPanelProps {
   boardTitle?: string;
@@ -59,7 +63,34 @@ const QUICK_MARKING_CHIPS = [
   'R5F72531',
 ];
 
-const QUICK_SMD_CHIPS = ['103', '4701', 'R010', '01C', 'A7', 'KL4', '702', 'GEZ', 'B340', 'NUP2105', '104'];
+type SmdContextMode = 'AUTO' | 'R' | 'C' | 'L' | 'SEMI' | 'F';
+
+const QUICK_SMD_CHIPS = [
+  'R010',
+  '028',
+  '005',
+  'L010',
+  '100R',
+  '4K7J',
+  '4701F',
+  '01C',
+  '226C',
+  '100uH',
+  '4R7',
+  '702',
+  'B540C',
+  'A7',
+  'NUP2105',
+];
+
+const SMD_CONTEXT_OPTIONS: Array<{ id: SmdContextMode; label: string; title: string }> = [
+  { id: 'AUTO', label: 'Auto', title: 'Auto-sync RefDes and package from the active board component' },
+  { id: 'R', label: 'R · Res', title: 'Force Resistor / Shunt board context (R1)' },
+  { id: 'C', label: 'C · Cap', title: 'Force Capacitor / Tantalum board context (C1)' },
+  { id: 'L', label: 'L · Ind', title: 'Force Power Inductor / Choke board context (L1)' },
+  { id: 'SEMI', label: 'Q/D · Semi', title: 'Force Transistor / MOSFET / Diode context (Q1)' },
+  { id: 'F', label: 'F · Fuse', title: 'Force SMD Protection Fuse context (F1)' },
+];
 
 const ROLE_FILTERS: Array<{ id: 'ALL' | EcuPcbComponentRole; label: string }> = [
   { id: 'ALL', label: 'All' },
@@ -81,7 +112,7 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
   onSelectCompRef,
   onOpenOfflineBot,
 }) => {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<ScannerModeTab>('IDENTIFY');
 
   // IDENTIFY tab state
@@ -93,6 +124,7 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
 
   // SMD DECODER tab state
   const [smdCodeInput, setSmdCodeInput] = useState('R010');
+  const [smdContextMode, setSmdContextMode] = useState<SmdContextMode>('AUTO');
 
   // BENCH TEST DMM verifier state
   const [dmmMode, setDmmMode] = useState<BenchDmmTestMode>('DIODE_V');
@@ -145,16 +177,47 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
 
   const activeComp = activeMatch?.component ?? null;
 
+  const activeBoardContext: SmdDecodeContext = useMemo(() => {
+    if (!selectedComponent) return {};
+    return {
+      refDes: selectedComponent.refDes,
+      packageHint:
+        [selectedComponent.packageType, selectedComponent.category].filter(Boolean).join(' ') ||
+        undefined,
+    };
+  }, [selectedComponent]);
+
+  const effectiveSmdContext: SmdDecodeContext = useMemo(() => {
+    switch (smdContextMode) {
+      case 'R':
+        return { refDes: 'R1', packageHint: 'resistor' };
+      case 'C':
+        return { refDes: 'C1', packageHint: 'capacitor' };
+      case 'L':
+        return { refDes: 'L1', packageHint: 'inductor choke' };
+      case 'SEMI':
+        return { refDes: 'Q1', packageHint: 'SOT-23 diode mosfet' };
+      case 'F':
+        return { refDes: 'F1', packageHint: 'fuse' };
+      case 'AUTO':
+      default:
+        return activeBoardContext;
+    }
+  }, [smdContextMode, activeBoardContext]);
+
   // Auto-decode SMD code in IDENTIFY tab too if user typed an SMD marking
   const inlineSmdMatches = useMemo(() => {
-    const target = manualMarking.trim() || selectedComponent?.marking || selectedComponent?.decodedValue || '';
-    return target.length >= 2 ? decodeSmdComponentMarking(target) : [];
-  }, [manualMarking, selectedComponent]);
+    const manual = manualMarking.trim();
+    const target = manual || selectedComponent?.marking || selectedComponent?.decodedValue || '';
+    if (target.length < 2) return [];
+    const ctx: SmdDecodeContext = manual ? {} : activeBoardContext;
+    return decodeSmdComponentMarking(target, ctx);
+  }, [manualMarking, selectedComponent, activeBoardContext]);
 
   // Dedicated SMD Decoder tab matches
   const smdDecodedResults = useMemo(
-    () => decodeSmdComponentMarking(smdCodeInput),
-    [smdCodeInput]
+    () => decodeSmdComponentMarking(smdCodeInput, effectiveSmdContext),
+    [smdCodeInput, effectiveSmdContext]
   );
 
   // Whole-Board Batch Audit Report
@@ -224,31 +287,32 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
   };
 
   return (
-    <div className="dso-alloy-chassis relative overflow-hidden rounded-xl p-3 text-[#e2e8f0] shadow-xl">
+    <div className="dso-alloy-chassis relative shrink-0 overflow-hidden rounded-xl p-2.5 text-[#e2e8f0] shadow-xl">
       <div className="dso-alloy-top-rail" aria-hidden="true" />
 
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 pt-1">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="w-full flex items-center justify-between gap-2 pt-0.5 text-left cursor-pointer group"
+        title={expanded ? 'Collapse component scanner' : 'Expand ECU PCB & Parts Identifier Pro'}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <Cpu className="h-4 w-4 text-[#4ade80] shrink-0" />
           <div className="min-w-0">
-            <div className="font-instrument-num truncate text-[11px] font-bold uppercase tracking-[0.08em] text-[#eef2f6]">
-              ECU PCB & Parts Identifier Pro
+            <div className="font-instrument-num truncate text-[11px] font-bold uppercase tracking-[0.08em] text-[#eef2f6] group-hover:text-white">
+              ECU PCB &amp; Parts Identifier Pro
             </div>
-            <div className="font-instrument-num text-[9.5px] text-[#8894a6]">
+            <div className="font-instrument-num text-[9.5px] text-[#8894a6] truncate">
               <span className="dso-led-green font-semibold">{allCatalogComponents.length}</span> OEM ICs • SMD Decoder • Board Audit • DMM Verify
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="dso-alloy-frame rounded-[4px] p-1 text-[#aeb7c4] hover:text-white cursor-pointer"
-          title={expanded ? 'Collapse component scanner' : 'Expand component scanner'}
-        >
+        <span className="dso-alloy-frame rounded-[4px] p-1 text-[#aeb7c4] group-hover:text-white shrink-0">
           {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </button>
-      </div>
+        </span>
+      </button>
 
       {expanded && (
         <div className="mt-2.5 space-y-2.5">
@@ -375,6 +439,11 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
                   <div className="mt-1 font-semibold text-[#eef2f6]">
                     {inlineSmdMatches[0].title}
                   </div>
+                  {inlineSmdMatches[0].contextNote && (
+                    <div className="mt-0.5 font-mono text-[9.5px] text-[#38bdf8]">
+                      Context · {inlineSmdMatches[0].contextNote}
+                    </div>
+                  )}
                   <div className="mt-0.5 text-[10.5px] text-[#b4becb]">
                     {inlineSmdMatches[0].benchDmmTarget}
                   </div>
@@ -689,9 +758,45 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
                   type="text"
                   value={smdCodeInput}
                   onChange={(e) => setSmdCodeInput(e.target.value)}
-                  placeholder="Enter SMD code (103, 4701, R010, 01C, A7, KL4, 702, GEZ, 104)..."
+                  placeholder="Enter SMD code (028, R005F, 100R, 4K7J, 226C, 100uH, 4R7, 702, B540C)..."
                   className="dso-alloy-frame font-instrument-num w-full rounded-[5px] py-1.5 pl-8 pr-2.5 text-[11px] uppercase text-[#eef2f6] placeholder-[#6e7785] focus:outline-none"
                 />
+              </div>
+
+              {/* Segmented Board Context Picker (Auto-syncs with selected PCB component or overrides family) */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-y border-white/10 py-1.5">
+                <span className="text-[9.5px] font-medium text-[#8d97a6] whitespace-nowrap">
+                  Board Context
+                  {smdContextMode === 'AUTO' && selectedComponent?.refDes ? (
+                    <span className="ml-1 font-mono text-[#38bdf8]">
+                      · {selectedComponent.refDes}
+                    </span>
+                  ) : null}
+                </span>
+                <div
+                  className="flex flex-wrap items-center gap-1"
+                  role="group"
+                  aria-label="SMD board context selector"
+                >
+                  {SMD_CONTEXT_OPTIONS.map((opt) => {
+                    const active = smdContextMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.title}
+                        onClick={() => setSmdContextMode(opt.id)}
+                        className={`whitespace-nowrap shrink-0 rounded-[3px] border px-1.5 py-0.5 font-instrument-num text-[9px] font-semibold transition cursor-pointer ${
+                          active
+                            ? 'border-[#38bdf8]/70 bg-[#0d2233] text-[#7dd3fc]'
+                            : 'border-[#2c3440] bg-[#0e1218] text-[#8b95a5] hover:text-[#eef2f6]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-1">
@@ -700,8 +805,8 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
                     key={code}
                     type="button"
                     onClick={() => setSmdCodeInput(code)}
-                    className={`dso-alloy-frame font-instrument-num rounded-[3px] px-1.5 py-0.5 text-[9.5px] cursor-pointer ${
-                      smdCodeInput.trim().toUpperCase() === code
+                    className={`dso-alloy-frame font-instrument-num whitespace-nowrap shrink-0 rounded-[3px] px-1.5 py-0.5 text-[9.5px] cursor-pointer ${
+                      smdCodeInput.trim().toUpperCase() === code.toUpperCase()
                         ? 'dso-led-green border-[#4ade80]/60'
                         : 'text-[#9aa4b2] hover:text-white'
                     }`}
@@ -713,26 +818,53 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
 
               {smdDecodedResults.length === 0 ? (
                 <div className="dso-alloy-frame rounded-md border-dashed p-2.5 text-[11px] text-[#8d97a6]">
-                  No standard SMD resistor, EIA-96, shunt, capacitor, or SOT-23/TVS diode match for
-                  &ldquo;{smdCodeInput}&rdquo;. Try switching to the <strong>Identify</strong> tab for
-                  multi-pin ECU IC part numbers.
+                  No standard SMD resistor, shunt, inductor, capacitor, fuse, or semiconductor match for
+                  &ldquo;{smdCodeInput}&rdquo;. Try adjusting Board Context above or switching to the{' '}
+                  <strong>Identify</strong> tab for multi-pin ECU IC part numbers.
                 </div>
               ) : (
                 <div className="space-y-2">
                   {smdDecodedResults.map((res, idx) => (
-                    <div key={`${res.kind}-${idx}`} className="dso-alloy-frame rounded-md p-2.5 text-[11px]">
+                    <div key={`${res.kind}-${res.decodedValue}-${idx}`} className="dso-alloy-frame rounded-md p-2.5 text-[11px]">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="font-instrument-num text-xs font-bold dso-led-green">
-                            {res.decodedValue}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-baseline gap-1.5">
+                            <span className="font-instrument-num text-xs font-bold tabular-nums dso-led-green">
+                              {res.decodedValue}
+                            </span>
+                            <span aria-hidden="true" className="text-[#566070]">·</span>
+                            <span className="font-mono text-[9.5px] tabular-nums text-[#8d97a6]">
+                              {Math.round(res.confidence * 100)}% confidence
+                            </span>
                           </div>
                           <div className="text-[10.5px] font-semibold text-[#eef2f6]">{res.title}</div>
                         </div>
-                        <span className="dso-alloy-frame font-instrument-num rounded-[3px] px-1.5 py-0.5 text-[8.5px] uppercase text-[#aeb7c4]">
+                        <span className="font-mono text-[9px] text-[#9aa4b2] text-right shrink-0 max-w-[44%] truncate" title={res.packageHint}>
                           {res.packageHint}
                         </span>
                       </div>
-                      <div className="mt-1.5 space-y-1 text-[10.5px] text-[#c2ccd8]">
+
+                      {res.contextNote && (
+                        <div className="mt-1 font-mono text-[9.5px] text-[#38bdf8]">
+                          Context · {res.contextNote}
+                        </div>
+                      )}
+
+                      {res.toleranceWindow && (
+                        <SmdResistanceRangeGauge window={res.toleranceWindow} />
+                      )}
+
+                      {res.kind === 'SMD_SHUNT_RESISTOR' &&
+                        typeof res.numericOhms === 'number' &&
+                        res.numericOhms > 0 && (
+                          <SmdShuntCurrentCalculator
+                            shuntOhms={res.numericOhms}
+                            code={res.code}
+                            dropPoints={res.shuntVoltageDrops}
+                          />
+                        )}
+
+                      <div className="mt-2 space-y-1 border-t border-white/10 pt-1.5 text-[10.5px] text-[#c2ccd8]">
                         <div>
                           <span className="font-semibold text-[#8c96a6]">Rating:</span> {res.toleranceOrRating}
                         </div>
@@ -740,7 +872,7 @@ export const PcbComponentScannerPanel: React.FC<PcbComponentScannerPanelProps> =
                           <span className="font-semibold text-[#8c96a6]">ECU Role:</span> {res.automotiveRole}
                         </div>
                         <div>
-                          <span className="font-semibold text-[#8c96a6]">DMM Target:</span>{' '}
+                          <span className="font-semibold text-[#8c96a6]">Bench Target:</span>{' '}
                           <span className="font-instrument-num dso-led-green">{res.benchDmmTarget}</span>
                         </div>
                         <div className="rounded-[3px] border border-white/10 bg-[#0a0d12] p-1.5 text-[10px] text-[#d7dfe9]">

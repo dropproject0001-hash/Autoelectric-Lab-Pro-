@@ -107,4 +107,8 @@ export type InteractionDrag =
       pointIndex: number;
       branchIndex?: number;
       boardRect: DOMRect;
+    }
+  | {
+      type: 'SPLIT_CURTAIN';
+      boardRect: DOMRect;
     };

@@ -311,7 +311,7 @@ async function main() {
     };
     assert.equal(tsconfig.compilerOptions?.strict, true, 'tsconfig.json must enable strict: true');
 
-    const expectedDb = 'ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828';
+    const expectedDb = 'ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82';
     const firebaseJson = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8')) as {
       firestore?: { database?: string };
     };

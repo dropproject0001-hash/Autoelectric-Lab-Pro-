@@ -19,10 +19,12 @@ import { DEFAULT_ECU_PINS } from '../../simulation/ecu/BenchCircuitSolver';
 import type {
   BenchTelemetry,
   BilingualLang,
+  DiagnosticSkillId,
   VerifiedKnowledgeRecord,
 } from '../../types/aiAssistant';
 import type { EcuPin } from '../../types/ecu';
 import { searchAutomotiveKnowledge } from '../automotiveKnowledgeService';
+import { buildActiveSkillPromptSection } from './diagnosticAgentSkills';
 import {
   sendGeminiVoiceInteractive,
   type ChatMessageEntry,
@@ -396,6 +398,14 @@ export function buildVoiceGroundedContextDossier(
     evidenceTexts.push(memBlock);
   }
 
+  // 2h. Active Automotive Diagnostic Agent Skill & Live Safety Interlocks
+  if (input.baselineTurn?.activeSkill) {
+    const skillBlock = buildActiveSkillPromptSection(input.baselineTurn.activeSkill, input.lang);
+    dossierSections.push(skillBlock);
+    evidenceTexts.push(skillBlock);
+    sourcesIncluded.push(`AgentSkill:${input.baselineTurn.activeSkill.skillId}`);
+  }
+
   const rawGroundedKnowledge = dossierSections.join('\n\n').slice(0, 10_500);
 
   // 3. Mandatory Privacy Scrub BEFORE anything leaves the browser
@@ -625,6 +635,7 @@ export interface ExecuteVoicePriorityParams {
   pins?: EcuPin[];
   nodeVoltages?: Record<string, number>;
   cachedKnowledge?: VerifiedKnowledgeRecord[];
+  pinnedSkillId?: DiagnosticSkillId | null;
   signal?: AbortSignal;
   /** Optional dependency injection hooks for deterministic automated testing */
   geminiVoiceTransport?: (req: {
@@ -674,6 +685,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
     pins,
     nodeVoltages,
     cachedKnowledge,
+    pinnedSkillId,
     signal,
     geminiVoiceTransport,
     localOrchestratorFn = runUnifiedAiOrchestrator,
@@ -822,6 +834,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
         allowLocalLlm: true,
         includeUnverifiedDb: false,
         isOffline,
+        pinnedSkillId,
         simulationContext: {
           ecuName: fullTelemetry.ecuProfileLabel,
           selectedComponent: fullTelemetry.selectedPin?.label,
@@ -877,6 +890,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
           detailsBullets: formatted.detailsBullets,
           followUpChips: formatted.followUpChips,
           matchedStores: orchRes.sources.map((s) => s.title).slice(0, 4),
+          activeSkill: orchRes.activeSkill ?? baselineTurn.activeSkill,
         };
 
         return {
@@ -900,6 +914,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
         forceOffline: isOffline || Boolean(geminiFallbackReason),
         conversationState: memory.conversationState,
         includeUnverifiedDb: false,
+        pinnedSkillId,
       });
 
       const rootCard = aiResult.cards.find((c) => c.stepNumber === 2);
@@ -933,6 +948,7 @@ export async function executeVoiceInteractiveTurnWithPriority(
         missingIdentityFields: aiResult.missingIdentityFields,
         matchedStores: aiResult.matchedStores,
         resolvedContextSummary: aiResult.resolvedContextSummary,
+        activeSkill: aiResult.activeSkill ?? baselineTurn.activeSkill,
         updatedMemory,
         navigationAction: null,
         suggestedAction: null,

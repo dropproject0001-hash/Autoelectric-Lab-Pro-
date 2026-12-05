@@ -476,34 +476,15 @@ export const DiagnosticGuidePanel: React.FC<DiagnosticGuidePanelProps> = ({
 
           <button
             type="button"
+            data-testid="open-session-audit-report-modal-btn"
             onClick={() => {
-              if (!canUseExports) {
-                openAccessModal({
-                  tab: 'TRIAL_PIN',
-                  notice:
-                    accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED'
-                      ? 'Trial expired — PDF & HTML diagnostic report exports are locked. Enter a new 8-digit Trial PIN.'
-                      : 'Enter an 8-digit Trial PIN or sign in to export diagnostic PDF reports.',
-                });
-                return;
-              }
               setShowReportModal(true);
             }}
             className="hw-btn w-full py-2 px-2.5 rounded-[2px] text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-            title={
-              canUseExports
-                ? 'Compile circuit state, detected faults, and active readings into a visual PDF report preview'
-                : 'Exports locked — enter an active Trial PIN to unlock'
-            }
+            title="Compile end-to-end session PDF report, configure Technician & Shop details, and inspect the 3-Day Retained Session Archive"
           >
-            {canUseExports ? (
-              <FileText className="w-3.5 h-3.5 text-amber-400" />
-            ) : (
-              <Lock className="w-3.5 h-3.5 text-rose-400" />
-            )}
-            <span>
-              {canUseExports ? 'Export Diagnostic PDF Report' : 'Export Report (Locked)'}
-            </span>
+            <FileText className="w-3.5 h-3.5 text-amber-400" />
+            <span>Session Audit PDF & 3-Day Vault</span>
           </button>
 
           <div className="grid grid-cols-2 gap-2">

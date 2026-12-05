@@ -73,6 +73,7 @@ function main() {
     'match /faultSequences/{sequenceId}',
     'match /stages/{stageId}',
     'match /items/{itemId}',
+    'match /sessionAuditReports/{reportId}',
   ];
 
   for (const seg of requiredSegments) {
@@ -83,8 +84,9 @@ function main() {
   assertCondition(
     blueprintCollections.includes('/users/{userId}/faultSequences/{sequenceId}') &&
       blueprintCollections.includes('/users/{userId}/faultSequences/{sequenceId}/stages/{stageId}') &&
-      blueprintCollections.includes('/users/{userId}/faultSequences/{sequenceId}/items/{itemId}'),
-    'firebase-blueprint.json is missing faultSequences or its /stages and /items subcollections'
+      blueprintCollections.includes('/users/{userId}/faultSequences/{sequenceId}/items/{itemId}') &&
+      blueprintCollections.includes('/users/{userId}/sessionAuditReports/{reportId}'),
+    'firebase-blueprint.json is missing faultSequences, subcollections, or sessionAuditReports'
   );
 
   const configuredDb = firebaseConfig?.firestore?.database;

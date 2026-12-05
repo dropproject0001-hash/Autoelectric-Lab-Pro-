@@ -20,6 +20,54 @@ import type {
 } from '../types/ecu';
 import type { CircuitSolution } from '../utils/circuitSolver';
 
+export interface SessionAuditPdfShopProfile {
+  technicianId: string;
+  technicianName: string;
+  technicianEmail: string;
+  certificationLevel: string;
+  shopName?: string;
+  shopAddress?: string;
+  shopPhone?: string;
+  bayIdentifier?: string;
+  repairOrderNumber?: string;
+}
+
+export interface SessionAuditPdfInteractionItem {
+  seq: number;
+  elapsedMs: number;
+  timestampIso: string;
+  category: string;
+  targetLabel: string;
+  actionSummary: string;
+  workspaceTab: string;
+}
+
+export interface SessionAuditPdfTelemetryItem {
+  seq: number;
+  elapsedMs: number;
+  timestampIso: string;
+  parameter: string;
+  previousValue: string;
+  currentValue: string;
+  evidenceSource: string;
+}
+
+export interface SessionAuditPdfExtension {
+  sessionId: string;
+  triggerReason: 'SESSION_FINISH' | 'BENCH_RESET' | 'USER_LOGOUT' | 'MANUAL_EXPORT';
+  sessionStartedAtIso: string;
+  sessionEndedAtIso: string;
+  sessionDurationMs: number;
+  retentionExpiresAtIso: string;
+  sessionSuccessStatus: 'RESOLVED' | 'PARTIAL' | 'UNRESOLVED' | 'TRAINING_COMPLETE';
+  shopProfile: SessionAuditPdfShopProfile;
+  totalInteractionsLogged: number;
+  totalTelemetryDeltasLogged: number;
+  interactionLog: readonly SessionAuditPdfInteractionItem[];
+  telemetryTimeline: readonly SessionAuditPdfTelemetryItem[];
+  enrichedKnowledgeItems: readonly string[];
+}
+
 export interface ClientDiagnosticReportInput {
   reportTitle: string;
   clientName?: string;
@@ -36,6 +84,7 @@ export interface ClientDiagnosticReportInput {
   circuitSolution: CircuitSolution;
   generatedAtIso?: string;
   skipBrowserDownload?: boolean;
+  sessionAudit?: SessionAuditPdfExtension;
 }
 
 export interface SignedClientPinMeasurement {
@@ -89,6 +138,23 @@ export interface SignedClientReportPayload {
   faultLogs: SignedClientFaultLogEntry[];
   activeDtcCodes: string[];
   technicianNotes: string;
+  sessionAuditSummary?: {
+    sessionId: string;
+    triggerReason: string;
+    sessionStartedAtIso: string;
+    sessionEndedAtIso: string;
+    retentionExpiresAtIso: string;
+    sessionSuccessStatus: string;
+    technicianEmail: string;
+    certificationLevel: string;
+    shopName: string;
+    shopAddress: string;
+    shopPhone: string;
+    bayIdentifier: string;
+    totalInteractionsLogged: number;
+    totalTelemetryDeltasLogged: number;
+    enrichedKnowledgeCount: number;
+  };
 }
 
 export interface SignedClientDiagnosticEnvelope {
@@ -282,6 +348,33 @@ export async function buildSignedClientDiagnosticEnvelope(
       input.technicianNotes || 'No additional technician remarks recorded.',
       600
     ),
+    ...(input.sessionAudit
+      ? {
+          sessionAuditSummary: {
+            sessionId: sanitizePdfText(input.sessionAudit.sessionId, 64),
+            triggerReason: sanitizePdfText(input.sessionAudit.triggerReason, 32),
+            sessionStartedAtIso: sanitizePdfText(input.sessionAudit.sessionStartedAtIso, 40),
+            sessionEndedAtIso: sanitizePdfText(input.sessionAudit.sessionEndedAtIso, 40),
+            retentionExpiresAtIso: sanitizePdfText(input.sessionAudit.retentionExpiresAtIso, 40),
+            sessionSuccessStatus: sanitizePdfText(input.sessionAudit.sessionSuccessStatus, 32),
+            technicianEmail: sanitizePdfText(input.sessionAudit.shopProfile.technicianEmail, 120),
+            certificationLevel: sanitizePdfText(
+              input.sessionAudit.shopProfile.certificationLevel,
+              80
+            ),
+            shopName: sanitizePdfText(input.sessionAudit.shopProfile.shopName || '', 80),
+            shopAddress: sanitizePdfText(input.sessionAudit.shopProfile.shopAddress || '', 120),
+            shopPhone: sanitizePdfText(input.sessionAudit.shopProfile.shopPhone || '', 40),
+            bayIdentifier: sanitizePdfText(input.sessionAudit.shopProfile.bayIdentifier || '', 40),
+            totalInteractionsLogged: Math.max(0, Math.trunc(input.sessionAudit.totalInteractionsLogged)),
+            totalTelemetryDeltasLogged: Math.max(
+              0,
+              Math.trunc(input.sessionAudit.totalTelemetryDeltasLogged)
+            ),
+            enrichedKnowledgeCount: input.sessionAudit.enrichedKnowledgeItems.length,
+          },
+        }
+      : {}),
   };
 
   const canonicalJson = canonicalJsonStringify(payload);
@@ -926,6 +1019,236 @@ export async function generateSignedClientDiagnosticPdf(
   doc.setTextColor(30, 41, 59);
   doc.text(noteLines, marginX + 3, y + 5.2);
   y += notesBoxH + 7;
+
+  // =========================================================================
+  // END-TO-END SESSION AUDIT: TECHNICIAN/SHOP PROFILE, CLICK LOG & TELEMETRY DELTAS
+  // =========================================================================
+  if (input.sessionAudit) {
+    const audit = input.sessionAudit;
+    const shop = audit.shopProfile;
+    const formatElapsed = (ms: number): string => {
+      const safeSec = Math.max(0, ms / 1000);
+      const mins = Math.floor(safeSec / 60);
+      const secs = (safeSec % 60).toFixed(2).padStart(5, '0');
+      return `+${String(mins).padStart(2, '0')}:${secs}s`;
+    };
+
+    y = ensureSpace(y, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('TECHNICIAN PROFILE, OPTIONAL SHOP DETAILS & 3-DAY RETENTION TRACEABILITY', marginX, y);
+    y += 2.8;
+
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(148, 163, 184);
+    doc.roundedRect(marginX, y, contentW, 33, 1.5, 1.5, 'FD');
+
+    const auditMetaRows: Array<[string, string, string, string]> = [
+      [
+        'Technician:',
+        `${ sanitizePdfText(shop.technicianName, 36)} (${sanitizePdfText(shop.certificationLevel, 24)})`,
+        'Tech Email / ID:',
+        sanitizePdfText(shop.technicianEmail || shop.technicianId, 38),
+      ],
+      [
+        'Shop Name:',
+        sanitizePdfText(shop.shopName || 'Independent / Unspecified Shop', 36),
+        'Bay / RO Ref:',
+        `${sanitizePdfText(shop.bayIdentifier || 'BAY-01', 16)} / ${sanitizePdfText(shop.repairOrderNumber || payload.workOrderNumber, 20)}`,
+      ],
+      [
+        'Shop Contact:',
+        sanitizePdfText(
+          [shop.shopPhone, shop.shopAddress].filter(Boolean).join(' · ') || 'No shop contact configured',
+          42
+        ),
+        'Session ID:',
+        sanitizePdfText(audit.sessionId, 36),
+      ],
+      [
+        'Session Trigger:',
+        `${audit.triggerReason} (${audit.sessionSuccessStatus})`,
+        '3-Day Retention TTL:',
+        `Deletes ${audit.retentionExpiresAtIso.slice(0, 19)}Z`,
+      ],
+      [
+        'Audit Event Counts:',
+        `${audit.totalInteractionsLogged} Clicks/Actions · ${audit.totalTelemetryDeltasLogged} Telemetry Deltas`,
+        'Knowledge DB Enriched:',
+        `${audit.enrichedKnowledgeItems.length} Verified Finding(s) Harvested`,
+      ],
+    ];
+
+    let ay = y + 5.2;
+    for (const [k1, v1, k2, v2] of auditMetaRows) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.9);
+      doc.setTextColor(51, 65, 85);
+      doc.text(k1, marginX + 3, ay);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(15, 23, 42);
+      doc.text(v1.slice(0, 42), marginX + 29, ay);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(51, 65, 85);
+      doc.text(k2, marginX + 98, ay);
+      doc.setFont('courier', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(v2.slice(0, 36), marginX + 129, ay);
+      ay += 5.8;
+    }
+    y += 38;
+
+    // Chronological Click & UI Interaction Audit Log Table
+    y = ensureSpace(y, 28);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `CHRONOLOGICAL UI CLICK & INTERACTION AUDIT LOG (${audit.interactionLog.length} OF ${audit.totalInteractionsLogged} EVENTS)`,
+      marginX,
+      y
+    );
+    y += 2.8;
+
+    const drawClickHeader = (topY: number): number => {
+      doc.setFillColor(15, 23, 42);
+      doc.rect(marginX, topY, contentW, 5.8, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.6);
+      doc.setTextColor(255, 255, 255);
+      doc.text('#', marginX + 2, topY + 4);
+      doc.text('ELAPSED', marginX + 11, topY + 4);
+      doc.text('CATEGORY', marginX + 31, topY + 4);
+      doc.text('WORKSPACE', marginX + 56, topY + 4);
+      doc.text('TARGET CONTROL / ELEMENT', marginX + 82, topY + 4);
+      doc.text('INTERACTION TRACE SUMMARY', marginX + 128, topY + 4);
+      return topY + 5.8;
+    };
+
+    y = drawClickHeader(y);
+    const interactionsToRender = audit.interactionLog.slice(0, 80);
+    for (let i = 0; i < interactionsToRender.length; i++) {
+      const ev = interactionsToRender[i];
+      if (y + 5.2 > pageH - 18) {
+        doc.addPage();
+        y = drawClickHeader(16);
+      }
+      doc.setFillColor(i % 2 === 0 ? 248 : 255, i % 2 === 0 ? 250 : 255, i % 2 === 0 ? 252 : 255);
+      doc.rect(marginX, y, contentW, 5.0, 'F');
+      doc.setDrawColor(226, 232, 240);
+      doc.line(marginX, y + 5.0, marginX + contentW, y + 5.0);
+
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(6.4);
+      doc.setTextColor(15, 23, 42);
+      doc.text(String(ev.seq), marginX + 2, y + 3.5);
+      doc.text(formatElapsed(ev.elapsedMs), marginX + 11, y + 3.5);
+      doc.setTextColor(2, 132, 199);
+      doc.text(sanitizePdfText(ev.category, 13), marginX + 31, y + 3.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(sanitizePdfText(ev.workspaceTab, 13), marginX + 56, y + 3.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(sanitizePdfText(ev.targetLabel, 26), marginX + 82, y + 3.5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(51, 65, 85);
+      doc.text(sanitizePdfText(ev.actionSummary, 34), marginX + 128, y + 3.5);
+      y += 5.0;
+    }
+    y += 6;
+
+    // Debounced Electrical Telemetry Change Timeline Table
+    y = ensureSpace(y, 28);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `MNA ELECTRICAL TELEMETRY CHANGE TIMELINE (${audit.telemetryTimeline.length} OF ${audit.totalTelemetryDeltasLogged} DELTAS)`,
+      marginX,
+      y
+    );
+    y += 2.8;
+
+    const drawTelemetryHeader = (topY: number): number => {
+      doc.setFillColor(12, 74, 110);
+      doc.rect(marginX, topY, contentW, 5.8, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.6);
+      doc.setTextColor(255, 255, 255);
+      doc.text('#', marginX + 2, topY + 4);
+      doc.text('ELAPSED', marginX + 11, topY + 4);
+      doc.text('PARAMETER', marginX + 32, topY + 4);
+      doc.text('PREVIOUS STATE', marginX + 68, topY + 4);
+      doc.text('UPDATED TELEMETRY STATE', marginX + 112, topY + 4);
+      doc.text('PROVENANCE', marginX + 156, topY + 4);
+      return topY + 5.8;
+    };
+
+    y = drawTelemetryHeader(y);
+    const telemetryToRender = audit.telemetryTimeline.slice(0, 80);
+    for (let i = 0; i < telemetryToRender.length; i++) {
+      const td = telemetryToRender[i];
+      if (y + 5.2 > pageH - 18) {
+        doc.addPage();
+        y = drawTelemetryHeader(16);
+      }
+      doc.setFillColor(i % 2 === 0 ? 240 : 255, i % 2 === 0 ? 249 : 255, i % 2 === 0 ? 255 : 255);
+      doc.rect(marginX, y, contentW, 5.0, 'F');
+      doc.setDrawColor(226, 232, 240);
+      doc.line(marginX, y + 5.0, marginX + contentW, y + 5.0);
+
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(6.4);
+      doc.setTextColor(15, 23, 42);
+      doc.text(String(td.seq), marginX + 2, y + 3.5);
+      doc.text(formatElapsed(td.elapsedMs), marginX + 11, y + 3.5);
+      doc.setTextColor(3, 105, 161);
+      doc.text(sanitizePdfText(td.parameter, 18), marginX + 32, y + 3.5);
+
+      doc.setFont('courier', 'normal');
+      doc.setTextColor(100, 116, 139);
+      doc.text(sanitizePdfText(td.previousValue, 22), marginX + 68, y + 3.5);
+
+      doc.setFont('courier', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(sanitizePdfText(td.currentValue, 22), marginX + 112, y + 3.5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(71, 85, 105);
+      doc.text(sanitizePdfText(td.evidenceSource, 16), marginX + 156, y + 3.5);
+      y += 5.0;
+    }
+    y += 6;
+
+    // Automated Central Knowledge DB Enrichment Harvest Summary
+    if (audit.enrichedKnowledgeItems.length > 0) {
+      y = ensureSpace(y, 22);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.2);
+      doc.setTextColor(6, 95, 70);
+      doc.text('AUTOMATED CENTRAL KNOWLEDGE DATABASE ENRICHMENT HARVEST', marginX, y);
+      y += 2.6;
+
+      const harvestLines = audit.enrichedKnowledgeItems
+        .slice(0, 8)
+        .map((item, idx) => `${idx + 1}. ${sanitizePdfText(item, 140)}`);
+      const harvestH = Math.max(12, harvestLines.length * 4.2 + 4);
+      y = ensureSpace(y, harvestH + 4);
+
+      doc.setFillColor(236, 253, 245);
+      doc.setDrawColor(16, 185, 129);
+      doc.roundedRect(marginX, y, contentW, harvestH, 1.5, 1.5, 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.1);
+      doc.setTextColor(6, 78, 59);
+      doc.text(harvestLines, marginX + 3, y + 4.8);
+      y += harvestH + 6;
+    }
+  }
 
   // =========================================================================
   // CRYPTOGRAPHIC AUTHENTICITY SEAL & EMBEDDED VERIFICATION QR CODE

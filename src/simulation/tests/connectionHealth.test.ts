@@ -249,7 +249,7 @@ async function main() {
       },
       {
         configured: true,
-        databaseId: 'ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828',
+        databaseId: 'ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82',
         status: 'CONNECTED',
         profileReadVerified: true,
         latencyMs: 42,
@@ -319,13 +319,13 @@ async function main() {
           configured: true,
           projectId: 'gen-lang-client-0822907731',
           authDomain: 'gen-lang-client-0822907731.firebaseapp.com',
-          firestoreDatabaseId: 'ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828',
+          firestoreDatabaseId: 'ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82',
         });
     assert.equal(target.configured, true);
     assert.equal(target.projectId, 'gen-lang-client-0822907731');
     assert.equal(
       target.firestoreDatabaseId,
-      'ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828'
+      'ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82'
     );
     assert.equal(target.currentHostname, 'preview.example.run.app');
     assert.equal(

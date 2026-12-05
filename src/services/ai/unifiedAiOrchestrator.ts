@@ -7,8 +7,17 @@ import type {
   EvidenceHierarchyLevel,
   RepairReferenceRecord,
 } from '../../types/automotiveKnowledge';
-import type { BenchTelemetry, BilingualLang } from '../../types/aiAssistant';
+import type {
+  BenchTelemetry,
+  BilingualLang,
+  DiagnosticSkillEvaluation,
+  DiagnosticSkillId,
+} from '../../types/aiAssistant';
 import { searchAutomotiveKnowledge, type ScoredReference } from '../automotiveKnowledgeService';
+import {
+  buildActiveSkillPromptSection,
+  selectAndEvaluateDiagnosticSkill,
+} from './diagnosticAgentSkills';
 import {
   formatEvidenceHeader,
   getEvidenceDescriptor,
@@ -70,6 +79,8 @@ export interface UnifiedOrchestratorRequest {
   isOffline?: boolean;
   simulationContext?: OrchestratorSimulationContext;
   userMeasurements?: OrchestratorUserMeasurement[];
+  /** Optional pinned Diagnostic Agent Skill override */
+  pinnedSkillId?: DiagnosticSkillId | null;
   /** Optional local LLM explainer callback injected by M3 LocalWebLlmService */
   localExplainerFn?: (prompt: string) => Promise<string>;
   /** Optional Gemini free-tier gateway callback injected by M4 */
@@ -98,6 +109,7 @@ export interface UnifiedOrchestratorResponse {
   incompleteIdentificationDisclosures: string[];
   numericValidation: NumericValidationReport;
   privacyScrub?: PrivacyScrubResult;
+  activeSkill?: DiagnosticSkillEvaluation;
   repairDisclaimer: string;
   createdAt: string;
 }
@@ -370,6 +382,58 @@ export async function runUnifiedAiOrchestrator(
     userMeasurements: req.userMeasurements,
   });
 
+  const derivedTelemetry: Partial<BenchTelemetry> | undefined =
+    req.simulationContext?.telemetry ||
+    (req.simulationContext
+      ? {
+          vehicleLabel: [req.make, req.model].filter(Boolean).join(' ') || 'Universal 4-Cyl EFI',
+          ecuProfileLabel: req.simulationContext.ecuName || 'Universal 16-Pin EFI ECU',
+          psuEnabled: /\bON\b/i.test(req.simulationContext.psuSummary || ''),
+          isOcpTripped: /\bOCP\b/i.test(req.simulationContext.psuSummary || ''),
+          activeDtcs: (req.simulationContext.activeDtcs || []).map((c) => ({
+            code: c,
+            severity: 'WARNING',
+            description: c,
+          })),
+          activeFaults: (req.simulationContext.injectedFaults || []).map((f) => ({
+            pinId: f,
+            faultType: f,
+            description: f,
+          })),
+          dmm: {
+            isPowered: true,
+            mode: /RESISTANCE|OHM/i.test(req.simulationContext.dmmReadingSummary || '')
+              ? 'RESISTANCE'
+              : /CONTINUITY/i.test(req.simulationContext.dmmReadingSummary || '')
+                ? 'CONTINUITY'
+                : 'V_DC',
+            displayReading: req.simulationContext.dmmReadingSummary || '0.00',
+            unit: 'V',
+            redProbeLabel: req.simulationContext.selectedComponent || 'Unattached',
+            blackProbeLabel: 'GND',
+          },
+        }
+      : undefined);
+
+  const activeSkill = selectAndEvaluateDiagnosticSkill({
+    query,
+    telemetry: derivedTelemetry,
+    lang: req.lang || 'EN',
+    pinnedSkillId: req.pinnedSkillId,
+    requiresEcuId:
+      dbBaseline.hasEvidenceGap &&
+      hits.length === 0 &&
+      adopted.items.length === 0 &&
+      /\b(?:pinout|pin\s*\d+|connector|cavity|ecu)\b/i.test(query),
+  });
+  const activeSkillPrompt = buildActiveSkillPromptSection(activeSkill, req.lang || 'EN');
+  const blockingInterlockBanner = activeSkill.hasBlockingInterlock
+    ? activeSkill.safetyInterlocks
+        .filter((i) => i.triggered && i.severity === 'BLOCK')
+        .map((i) => `[${i.reasonCode}] ${req.lang === 'TL' ? i.messageTL : i.messageEN}`)
+        .join(' | ')
+    : '';
+
   // Build strict evidence corpus for the Numeric Validator
   const evidenceTexts: string[] = [
     ...hits.slice(0, 5).map((h) => {
@@ -383,6 +447,9 @@ export async function runUnifiedAiOrchestrator(
     }),
     ...adopted.items.map((a) => `${a.title} ${a.summary} ${a.specsText}`),
   ];
+  if (blockingInterlockBanner) {
+    evidenceTexts.push(blockingInterlockBanner);
+  }
   if (req.simulationContext) {
     evidenceTexts.push(
       [
@@ -401,7 +468,9 @@ export async function runUnifiedAiOrchestrator(
     evidenceTexts.push(req.userMeasurements.map((m) => `${m.label} ${m.valueText}`).join(' '));
   }
 
-  let finalCandidateText = dbBaseline.text;
+  let finalCandidateText = blockingInterlockBanner
+    ? `${blockingInterlockBanner}\n${dbBaseline.text}`
+    : dbBaseline.text;
   let executionMode: OrchestratorExecutionMode = 'DATABASE_ONLY';
   let privacyScrub: PrivacyScrubResult | undefined;
 
@@ -412,6 +481,7 @@ export async function runUnifiedAiOrchestrator(
       const localPrompt = [
         'Explain ONLY the retrieved automotive evidence below in concise, technician-friendly language. Quote exact values verbatim; do NOT invent new pin numbers, voltages, ohms, or frequencies.',
         `Language: ${req.lang === 'TL' ? 'Taglish / Filipino-English' : 'English'}`,
+        activeSkillPrompt,
         `Query: ${query}`,
         adopted.localLlmContextBlock
           ? `Multi-Store Adopted Context:\n${adopted.localLlmContextBlock}`
@@ -422,7 +492,13 @@ export async function runUnifiedAiOrchestrator(
         .join('\n\n');
       const llmOutput = await resolvedLocalExplainer(localPrompt);
       if (llmOutput && llmOutput.trim()) {
-        finalCandidateText = `${formatEvidenceHeader(dbBaseline.evidenceLevel)}\n${llmOutput.trim()}`;
+        finalCandidateText = [
+          formatEvidenceHeader(dbBaseline.evidenceLevel),
+          blockingInterlockBanner,
+          llmOutput.trim(),
+        ]
+          .filter(Boolean)
+          .join('\n');
         executionMode = 'LOCAL_WEBGPU_LLM';
       }
     } catch {
@@ -437,12 +513,18 @@ export async function runUnifiedAiOrchestrator(
   ) {
     // 4. Optional Gemini Free-Tier Gateway assist (strictly scrubbed of PII/identifiers)
     privacyScrub = scrubSensitiveDataForCloud(
-      `Query: ${query}\nRetrieved Evidence:\n${dbBaseline.text}`
+      `Query: ${query}\n${activeSkillPrompt}\nRetrieved Evidence:\n${dbBaseline.text}`
     );
     try {
       const cloudRes = await req.cloudExplainerFn(privacyScrub.sanitizedText);
       if (cloudRes?.text?.trim()) {
-        finalCandidateText = `${formatEvidenceHeader(dbBaseline.evidenceLevel)}\n${cloudRes.text.trim()}`;
+        finalCandidateText = [
+          formatEvidenceHeader(dbBaseline.evidenceLevel),
+          blockingInterlockBanner,
+          cloudRes.text.trim(),
+        ]
+          .filter(Boolean)
+          .join('\n');
         executionMode = 'GEMINI_FREE_TIER_ASSIST';
       }
     } catch {
@@ -505,6 +587,7 @@ export async function runUnifiedAiOrchestrator(
     incompleteIdentificationDisclosures,
     numericValidation,
     privacyScrub,
+    activeSkill,
     repairDisclaimer: REPAIR_GUIDANCE_DISCLAIMER,
     createdAt,
   };

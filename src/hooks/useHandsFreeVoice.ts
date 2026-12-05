@@ -47,9 +47,11 @@ import {
   parseThreeDVoiceCommand,
   type BenchVoiceSimulationAction,
 } from '../simulation/telemetry/efiHarnessStandard';
+import { selectAndEvaluateDiagnosticSkill } from '../services/ai/diagnosticAgentSkills';
 import type {
   BenchTelemetry,
   BilingualLang,
+  DiagnosticSkillId,
   VerifiedKnowledgeRecord,
 } from '../types/aiAssistant';
 import type { EcuPin } from '../types/ecu';
@@ -164,6 +166,7 @@ export function useHandsFreeVoice(params: {
   telemetry?: Partial<BenchTelemetry>;
   pins?: EcuPin[];
   nodeVoltages?: Record<string, number>;
+  pinnedSkillId?: DiagnosticSkillId | null;
   onNavigateTab?: (tab: LabTab) => void;
   onOpenModal?: (modal: VoiceModalAction) => void;
   onBenchVoiceAction?: (action: BenchVoiceSimulationAction) => void;
@@ -175,6 +178,7 @@ export function useHandsFreeVoice(params: {
     telemetry,
     pins,
     nodeVoltages,
+    pinnedSkillId,
     onNavigateTab,
     onOpenModal,
     onBenchVoiceAction,
@@ -221,6 +225,7 @@ export function useHandsFreeVoice(params: {
   const langRef = useRef(lang);
   const pinsRef = useRef(pins);
   const nodeVoltagesRef = useRef(nodeVoltages);
+  const pinnedSkillIdRef = useRef(pinnedSkillId);
   const voicePriorityModeRef = useRef(voicePriorityMode);
   const onNavigateTabRef = useRef(onNavigateTab);
   const onOpenModalRef = useRef(onOpenModal);
@@ -238,6 +243,7 @@ export function useHandsFreeVoice(params: {
   activeTabRef.current = activeTab;
   langRef.current = lang;
   pinsRef.current = pins;
+  pinnedSkillIdRef.current = pinnedSkillId;
   nodeVoltagesRef.current = nodeVoltages;
   voicePriorityModeRef.current = voicePriorityMode;
   onNavigateTabRef.current = onNavigateTab;
@@ -624,6 +630,13 @@ export function useHandsFreeVoice(params: {
             suggestedAction: cachedEntry.suggestedAction ?? null,
             detailsBullets: cachedEntry.detailsBullets,
             followUpChips: cachedEntry.followUpChips,
+            activeSkill: selectAndEvaluateDiagnosticSkill({
+              query: cleaned,
+              telemetry: telemetryRef.current,
+              lang: currentLang,
+              activeTab: activeTabRef.current,
+              pinnedSkillId: pinnedSkillIdRef.current,
+            }),
           };
 
           lastLiveTurnSourceRef.current = null;
@@ -663,6 +676,7 @@ export function useHandsFreeVoice(params: {
         pins: pinsRef.current,
         nodeVoltages: nodeVoltagesRef.current,
         cachedKnowledge: cachedKnowledgeRef.current,
+        pinnedSkillId: pinnedSkillIdRef.current,
       });
 
       // Execute voice-commanded tab/modal navigation immediately with zero network delay
@@ -709,6 +723,7 @@ export function useHandsFreeVoice(params: {
           pins: pinsRef.current,
           nodeVoltages: nodeVoltagesRef.current,
           cachedKnowledge: cachedKnowledgeRef.current,
+          pinnedSkillId: pinnedSkillIdRef.current,
           signal: controller.signal,
         })
           .then((outcome) => {
@@ -1124,6 +1139,7 @@ export function useHandsFreeVoice(params: {
       pins: pinsRef.current,
       nodeVoltages: nodeVoltagesRef.current,
       cachedKnowledge: cachedKnowledgeRef.current,
+      pinnedSkillId: pinnedSkillIdRef.current,
     });
 
     if (

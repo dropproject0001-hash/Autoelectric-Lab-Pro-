@@ -2,105 +2,103 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({command}) => {
+export default defineConfig(async ({command}) => {
   const isBuild = command === 'build';
-  return {
-    plugins: [
-      react(),
-      tailwindcss(),
-      ...(isBuild
-        ? [
-            VitePWA({
-              strategies: 'injectManifest',
-              srcDir: 'src',
-              filename: 'sw.js',
-              registerType: 'prompt',
-              injectRegister: null,
-              injectManifest: {
-                injectionPoint: undefined,
+  const pwaPlugins = isBuild
+    ? [
+        (await import('vite-plugin-pwa')).VitePWA({
+          strategies: 'injectManifest',
+          srcDir: 'src',
+          filename: 'sw.js',
+          registerType: 'prompt',
+          injectRegister: null,
+          injectManifest: {
+            injectionPoint: undefined,
+          },
+          includeAssets: [
+            'favicon.ico',
+            'favicon-32x32.png',
+            'apple-touch-icon.png',
+            'pwa-192x192.png',
+            'pwa-512x512.png',
+            'pwa-maskable-192x192.png',
+            'pwa-maskable-512x512.png',
+            'offline.html',
+            'assets/aistudio/1795727293849_0b38d1ff.jpg',
+            'assets/images/file_0000000098d48211abb177ce752b7b0e_62980da7.png',
+            'assets/images/ramti_metallic_emblem.webp',
+          ],
+          manifest: {
+            id: '/',
+            name: 'AutoElectric Lab Pro',
+            short_name: 'AutoElec Lab',
+            description:
+              'Automotive Electronics Diagnostics, ECU Bench Testing and AI Repair Assistance.',
+            start_url: '/',
+            scope: '/',
+            display: 'standalone',
+            theme_color: '#071426',
+            background_color: '#071426',
+            orientation: 'any',
+            icons: [
+              {
+                src: '/pwa-192x192.png',
+                sizes: '192x192',
+                type: 'image/png',
+                purpose: 'any',
               },
-              includeAssets: [
-                'favicon.ico',
-                'favicon-32x32.png',
-                'apple-touch-icon.png',
-                'pwa-192x192.png',
-                'pwa-512x512.png',
-                'pwa-maskable-192x192.png',
-                'pwa-maskable-512x512.png',
-                'offline.html',
-                'assets/aistudio/1795727293849_0b38d1ff.jpg',
-                'assets/images/file_0000000098d48211abb177ce752b7b0e_62980da7.png',
-                'assets/images/ramti_metallic_emblem.webp',
-              ],
-              manifest: {
-                id: '/',
-                name: 'AutoElectric Lab Pro',
-                short_name: 'AutoElec Lab',
-                description:
-                  'Automotive Electronics Diagnostics, ECU Bench Testing and AI Repair Assistance.',
-                start_url: '/',
-                scope: '/',
-                display: 'standalone',
-                theme_color: '#071426',
-                background_color: '#071426',
-                orientation: 'any',
-                icons: [
-                  {
-                    src: '/pwa-192x192.png',
-                    sizes: '192x192',
-                    type: 'image/png',
-                    purpose: 'any',
-                  },
-                  {
-                    src: '/pwa-512x512.png',
-                    sizes: '512x512',
-                    type: 'image/png',
-                    purpose: 'any',
-                  },
-                  {
-                    src: '/pwa-maskable-192x192.png',
-                    sizes: '192x192',
-                    type: 'image/png',
-                    purpose: 'maskable',
-                  },
-                  {
-                    src: '/pwa-maskable-512x512.png',
-                    sizes: '512x512',
-                    type: 'image/png',
-                    purpose: 'maskable',
-                  },
-                ],
+              {
+                src: '/pwa-512x512.png',
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'any',
               },
-              devOptions: {
-                enabled: false,
+              {
+                src: '/pwa-maskable-192x192.png',
+                sizes: '192x192',
+                type: 'image/png',
+                purpose: 'maskable',
               },
-            }),
-            {
-              name: 'dedupe-pwa-manifest-link',
-              enforce: 'post',
-              transformIndexHtml: {
-                order: 'post',
-                handler(html: string) {
-                  let seen = false;
-                  return html.replace(/<link\b[^>]*rel=["']manifest["'][^>]*>\s*/gi, (match) => {
-                    if (seen) return '';
-                    seen = true;
-                    return match;
-                  });
-                },
+              {
+                src: '/pwa-maskable-512x512.png',
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'maskable',
               },
+            ],
+          },
+          devOptions: {
+            enabled: false,
+          },
+        }),
+        {
+          name: 'dedupe-pwa-manifest-link',
+          enforce: 'post' as const,
+          transformIndexHtml: {
+            order: 'post' as const,
+            handler(html: string) {
+              let seen = false;
+              return html.replace(/<link\b[^>]*rel=["']manifest["'][^>]*>\s*/gi, (match) => {
+                if (seen) return '';
+                seen = true;
+                return match;
+              });
             },
-          ]
-        : []),
-    ],
+          },
+        },
+      ]
+    : [];
+
+  return {
+    plugins: [react(), tailwindcss(), ...pwaPlugins],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     optimizeDeps: {
+      entries: ['index.html'],
       holdUntilCrawlEnd: false,
       include: [
         'three',
@@ -116,7 +114,7 @@ export default defineConfig(({command}) => {
       chunkSizeWarningLimit: 1200,
       rollupOptions: {
         output: {
-          manualChunks(id) {
+          manualChunks(id: string) {
             if (id.includes('phTroubleScenarios') && id.endsWith('.json')) {
               return 'data-ph-scenarios';
             }

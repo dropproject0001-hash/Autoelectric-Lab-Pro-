@@ -7,11 +7,14 @@ import type {
   AiDiagnosticResult,
   BenchTelemetry,
   BilingualLang,
+  DiagnosticSkillEvaluation,
+  DiagnosticSkillId,
   DiagnosticStepCard,
   LocalDiagnosticContextState,
   VerifiedKnowledgeRecord,
 } from '../../types/aiAssistant';
 import { OfflineDiagnosticChatbot } from '../offlineChatbotEngine';
+import { selectAndEvaluateDiagnosticSkill } from './diagnosticAgentSkills';
 import {
   buildContextAwareFollowUpPrompts,
   commitConversationTurn,
@@ -534,14 +537,29 @@ function matchCuratedEntry(
   return best;
 }
 
+function prependSkillInterlockWarning(
+  baseSafetyWarning: string,
+  activeSkill: DiagnosticSkillEvaluation,
+  lang: BilingualLang
+): string {
+  if (!activeSkill.hasBlockingInterlock) return baseSafetyWarning;
+  const firstBlock = activeSkill.safetyInterlocks.find(
+    (i) => i.triggered && i.severity === 'BLOCK'
+  );
+  if (!firstBlock) return baseSafetyWarning;
+  const msg = lang === 'TL' ? firstBlock.messageTL : firstBlock.messageEN;
+  return `[${firstBlock.reasonCode}] ${msg} — ${baseSafetyWarning}`;
+}
+
 export async function runOfflineDiagnosticEngine(params: {
   query: string;
   lang: BilingualLang;
   telemetry?: BenchTelemetry;
   conversationState?: LocalDiagnosticContextState;
   includeUnverifiedDb?: boolean;
+  pinnedSkillId?: DiagnosticSkillId | null;
 }): Promise<AiDiagnosticResult> {
-  const { query, lang, telemetry, includeUnverifiedDb = false } = params;
+  const { query, lang, telemetry, includeUnverifiedDb = false, pinnedSkillId } = params;
   const activeState =
     params.conversationState || createLocalConversationState('DIAGNOSTIC_ASSISTANT', telemetry);
   const resolvedTurn = resolveFollowUpWithConversationContext({
@@ -554,6 +572,13 @@ export async function runOfflineDiagnosticEngine(params: {
   const extractedTokens = stripBilingualStopwords(effectiveQuery);
   const benchSnapshotSummary = formatBenchSnapshotSummary(telemetry, lang);
   const now = Date.now();
+  const baseSkillEval = selectAndEvaluateDiagnosticSkill({
+    query: effectiveQuery || query,
+    telemetry,
+    lang,
+    pinnedSkillId,
+    requiresEcuId: false,
+  });
 
   const buildClarificationGateResult = (confidence: number): AiDiagnosticResult => {
     const clarificationText = SCORE_GATE_CLARIFICATION_MESSAGES[lang];
@@ -565,6 +590,10 @@ export async function runOfflineDiagnosticEngine(params: {
       provenance: 'CLARIFICATION_GATE',
       confidence,
     });
+    const baseGateSafety =
+      lang === 'TL'
+        ? 'ZERO-FABRICATION SAFETY GATE: Hindi ako manghuhula ng pinout, wire color, o repair step kapag hindi malinaw ang tanong. I-OFF muna ang PSU kung hindi sigurado sa wiring.'
+        : 'ZERO-FABRICATION SAFETY GATE: I will never guess ECU pinouts, wire colors, or repair steps on an unclear query. Keep Bench PSU OFF until wiring is verified.';
     return {
       id: `offline-gate-${now}`,
       lang,
@@ -579,10 +608,7 @@ export async function runOfflineDiagnosticEngine(params: {
       cards: buildThreeRepairStepCards({
         lang,
         subject: 'Clarification Gate',
-        safetyWarning:
-          lang === 'TL'
-            ? 'ZERO-FABRICATION SAFETY GATE: Hindi ako manghuhula ng pinout, wire color, o repair step kapag hindi malinaw ang tanong. I-OFF muna ang PSU kung hindi sigurado sa wiring.'
-            : 'ZERO-FABRICATION SAFETY GATE: I will never guess ECU pinouts, wire colors, or repair steps on an unclear query. Keep Bench PSU OFF until wiring is verified.',
+        safetyWarning: prependSkillInterlockWarning(baseGateSafety, baseSkillEval, lang),
         rootCause: clarificationText,
         verificationAction:
           lang === 'TL'
@@ -601,6 +627,7 @@ export async function runOfflineDiagnosticEngine(params: {
       }),
       resolvedContextSummary: resolvedTurn.resolvedContextSummary,
       updatedConversationState: updatedState,
+      activeSkill: baseSkillEval,
     };
   };
 
@@ -624,6 +651,13 @@ export async function runOfflineDiagnosticEngine(params: {
 
   // Strict Refuse-to-Guess & Ask-for-ECU-ID gate whenever restricted or missing OEM specs block safe advice
   if (fusion.requiresEcuId) {
+    const gatedSkillEval = selectAndEvaluateDiagnosticSkill({
+      query: effectiveQuery,
+      telemetry,
+      lang,
+      pinnedSkillId,
+      requiresEcuId: true,
+    });
     const restrictedNote = fusion.restrictedModels[0]
       ? `${fusion.restrictedModels[0].brandLabel} ${fusion.restrictedModels[0].modelName} (${fusion.restrictedModels[0].status}): ${fusion.restrictedModels[0].restrictionReason}`
       : undefined;
@@ -640,11 +674,14 @@ export async function runOfflineDiagnosticEngine(params: {
         ? `Boss, walang verified OEM wiring o pinout spec para sa tanong na ito sa local database${extraNote ? ` (${extraNote})` : ''}. Hindi ako manghuhula ng pin numbers, wire colors, o boltahe — pakibigay ang eksaktong Vehicle Make/Model/Year, Engine Code, at ECU Part Number.`
         : `No verified OEM wiring or pinout specification was matched in the local verified database${extraNote ? ` (${extraNote})` : ''}. I will not guess pin numbers, wire colors, or voltages — please provide the exact Vehicle Make/Model/Year, Engine Code, and ECU Part Number.`;
 
-    const safetyWarning =
+    const safetyWarning = prependSkillInterlockWarning(
       fusion.safetyGateNotes.slice(0, 2).join(' | ') ||
-      (lang === 'TL'
-        ? 'ZERO-FABRICATION SAFETY GATE: Huwag mag-power up o mag-jumper gamit ang hula o ibang model pinout. Kumpirmahin muna ang part number sa casing ng ECU.'
-        : 'ZERO-FABRICATION SAFETY GATE: Never power up or jumper an ECU using guessed or sibling-model pinouts. Verify the exact part number printed on the ECU housing first.');
+        (lang === 'TL'
+          ? 'ZERO-FABRICATION SAFETY GATE: Huwag mag-power up o mag-jumper gamit ang hula o ibang model pinout. Kumpirmahin muna ang part number sa casing ng ECU.'
+          : 'ZERO-FABRICATION SAFETY GATE: Never power up or jumper an ECU using guessed or sibling-model pinouts. Verify the exact part number printed on the ECU housing first.'),
+      gatedSkillEval,
+      lang
+    );
 
     const verificationAction =
       lang === 'TL'
@@ -712,6 +749,7 @@ export async function runOfflineDiagnosticEngine(params: {
       suggestedFollowUps,
       resolvedContextSummary: resolvedTurn.resolvedContextSummary,
       updatedConversationState: updatedState,
+      activeSkill: gatedSkillEval,
     };
   }
 
@@ -790,7 +828,7 @@ export async function runOfflineDiagnosticEngine(params: {
       cards: buildThreeRepairStepCards({
         lang,
         subject: rec.subject,
-        safetyWarning: rec.safetyWarning,
+        safetyWarning: prependSkillInterlockWarning(rec.safetyWarning, baseSkillEval, lang),
         rootCause: rec.rootCauseSummary,
         verificationAction: rec.verificationStep,
         telemetry,
@@ -814,6 +852,7 @@ export async function runOfflineDiagnosticEngine(params: {
         provenance: 'LOCAL_VERIFIED_CACHE',
         confidence,
       }),
+      activeSkill: baseSkillEval,
     };
   }
 
@@ -821,7 +860,11 @@ export async function runOfflineDiagnosticEngine(params: {
   const curatedMatch = matchCuratedEntry(extractedTokens);
   if (curatedMatch && curatedMatch.score >= OFFLINE_CONFIDENCE_THRESHOLD) {
     const e = curatedMatch.entry;
-    const safetyWarning = lang === 'TL' ? e.safetyWarningTL : e.safetyWarningEN;
+    const safetyWarning = prependSkillInterlockWarning(
+      lang === 'TL' ? e.safetyWarningTL : e.safetyWarningEN,
+      baseSkillEval,
+      lang
+    );
     const baseRootCause = lang === 'TL' ? e.rootCauseTL : e.rootCauseEN;
     const fusedAddon =
       fusion.items.length > 0
@@ -881,6 +924,7 @@ export async function runOfflineDiagnosticEngine(params: {
         confidence,
         dtcCode: e.dtcCodes?.[0],
       }),
+      activeSkill: baseSkillEval,
     };
   }
 
@@ -899,11 +943,14 @@ export async function runOfflineDiagnosticEngine(params: {
       mode: 'FLAG',
     });
 
-    const safetyWarning =
+    const safetyWarning = prependSkillInterlockWarning(
       fusion.safetyGateNotes.slice(0, 2).join(' | ') ||
-      (lang === 'TL'
-        ? 'MAG-INGAT: Huwag mag-apply ng +12V sa 5V sensor pins. I-verify muna ang eksaktong ECU part number at ground continuity bago i-energize ang bench.'
-        : 'ELECTRICAL SAFETY: Never apply +12V to 5V sensor pins. Verify the exact ECU part number and ground continuity before energizing the bench.');
+        (lang === 'TL'
+          ? 'MAG-INGAT: Huwag mag-apply ng +12V sa 5V sensor pins. I-verify muna ang eksaktong ECU part number at ground continuity bago i-energize ang bench.'
+          : 'ELECTRICAL SAFETY: Never apply +12V to 5V sensor pins. Verify the exact ECU part number and ground continuity before energizing the bench.'),
+      baseSkillEval,
+      lang
+    );
 
     const rootCauseText = [measurementNote, validation.sanitizedText].filter(Boolean).join(' ');
     const verificationAction =
@@ -972,6 +1019,7 @@ export async function runOfflineDiagnosticEngine(params: {
         provenance: 'OFFLINE_VERIFIED_ENGINE',
         confidence: fusion.topConfidence,
       }),
+      activeSkill: baseSkillEval,
     };
   }
 
@@ -991,10 +1039,13 @@ export async function runOfflineDiagnosticEngine(params: {
 
     if (normalizedConfidence >= OFFLINE_CONFIDENCE_THRESHOLD && matchedQueryTokens.length > 0) {
       const subject = topCitation.title;
-      const safetyWarning =
+      const safetyWarning = prependSkillInterlockWarning(
         lang === 'TL'
           ? 'MAG-INGAT: Huwag mag-apply ng +12V sa 5V sensor pins at i-verify muna ang eksaktong ECU part number at connector pinout bago mag-jumper sa aktwal na sasakyan.'
-          : 'ELECTRICAL SAFETY: Never apply +12V to 5V sensor pins and confirm the exact ECU part number and connector orientation before applying bench power.';
+          : 'ELECTRICAL SAFETY: Never apply +12V to 5V sensor pins and confirm the exact ECU part number and connector orientation before applying bench power.',
+        baseSkillEval,
+        lang
+      );
       const rootCause = [measurementNote, topCitation.snippet].filter(Boolean).join(' ');
       const verificationAction =
         lang === 'TL'
@@ -1048,6 +1099,7 @@ export async function runOfflineDiagnosticEngine(params: {
           provenance: 'OFFLINE_VERIFIED_ENGINE',
           confidence: normalizedConfidence,
         }),
+        activeSkill: baseSkillEval,
       };
     }
   }

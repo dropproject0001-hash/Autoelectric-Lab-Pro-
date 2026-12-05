@@ -1990,3 +1990,495 @@ export function reducePcbBoardHistory<TSnapshot>(
   }
 }
 
+// ============================================================================
+// ADVANCED PCB VISUALIZATION PHYSICS:
+// 1. FLIR FALSE-COLOR THERMAL FIELD & SPOT PYROMETER
+// 2. COPPER TRACE CURRENT-FLOW & IPC-2152 TRACE TEMPERATURE RISE
+// 3. SYNCHRONIZED SCHEMATIC-TO-PCB SIGNAL-FLOW STAGE GRAPH
+// ============================================================================
+
+export type PcbThermalPaletteId = 'IRONBOW' | 'INFERNO' | 'ARCTIC';
+
+export type PcbThermalStressScenarioId =
+  | 'LIVE_BENCH'
+  | 'LDO_5V_SHORT'
+  | 'LOAD_DUMP_32V_TVS'
+  | 'CAN_BUS_SHORT'
+  | 'MOSFET_DRAIN_SHORT';
+
+export interface PcbThermalStressScenarioMeta {
+  id: PcbThermalStressScenarioId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  isSyntheticStress: boolean;
+}
+
+export const PCB_THERMAL_STRESS_SCENARIOS: Record<
+  PcbThermalStressScenarioId,
+  PcbThermalStressScenarioMeta
+> = {
+  LIVE_BENCH: {
+    id: 'LIVE_BENCH',
+    label: 'Live MNA Bench Telemetry',
+    shortLabel: 'Live Bench',
+    description: 'Uses actual energized bench PSU voltage, current draw, and injected MNA faults.',
+    isSyntheticStress: false,
+  },
+  LDO_5V_SHORT: {
+    id: 'LDO_5V_SHORT',
+    label: '5V VREF Rail Dead Short (U1 LDO Thermal Runaway)',
+    shortLabel: '5V Rail Short',
+    description:
+      'Simulates a shorted 5V sensor rail pulling 650 mA current-limit foldback across the linear regulator (U1).',
+    isSyntheticStress: true,
+  },
+  LOAD_DUMP_32V_TVS: {
+    id: 'LOAD_DUMP_32V_TVS',
+    label: '32V Alternator Load Dump (TVS1 Avalanche Clamp)',
+    shortLabel: '32V Load Dump',
+    description:
+      'Simulates an ISO 7637-2 32V transient pushing SMBJ24CA (TVS1) into avalanche clamping dissipation.',
+    isSyntheticStress: true,
+  },
+  CAN_BUS_SHORT: {
+    id: 'CAN_BUS_SHORT',
+    label: 'CAN_H Shorted to VBAT (Transceiver & 60.4Ω Arm Stress)',
+    shortLabel: 'CAN Short Stress',
+    description:
+      'Simulates CAN_H shorted to battery positive driving Joule heating across 60.4Ω termination arms and TJA1050.',
+    isSyntheticStress: true,
+  },
+  MOSFET_DRAIN_SHORT: {
+    id: 'MOSFET_DRAIN_SHORT',
+    label: 'Low-Side MOSFET Drain Short to KL30 (Avalanche Heating)',
+    shortLabel: 'MOSFET Short',
+    description:
+      'Simulates a shorted injector/solenoid coil pulling 4.8 A through the low-side DPAK driver MOSFET.',
+    isSyntheticStress: true,
+  },
+};
+
+/**
+ * Resolves effective powerSupply, current draw, and fault inputs when a technician activates
+ * a synthetic PCB thermal stress scenario while keeping real bench hardware safely unpowered.
+ */
+export function resolvePcbThermalStressInput(params: {
+  scenario: PcbThermalStressScenarioId;
+  powerSupply?: PowerSupplyState;
+  supplyCurrentDrawAmps?: number;
+  nodeVoltages?: Record<string, number>;
+  faults?: InjectedFault[];
+}): {
+  powerSupply: PowerSupplyState;
+  supplyCurrentDrawAmps: number;
+  nodeVoltages: Record<string, number>;
+  faults: InjectedFault[];
+  isSyntheticStress: boolean;
+} {
+  const baseSupply: PowerSupplyState = params.powerSupply ?? {
+    voltageSetting: 12.6,
+    currentLimit: 3.0,
+    isOutputEnabled: false,
+    preset: '12V_BENCH',
+  };
+  const baseVoltages = params.nodeVoltages ?? {};
+  const baseFaults = params.faults ?? [];
+
+  if (params.scenario === 'LIVE_BENCH') {
+    return {
+      powerSupply: baseSupply,
+      supplyCurrentDrawAmps: params.supplyCurrentDrawAmps ?? 0.18,
+      nodeVoltages: baseVoltages,
+      faults: baseFaults,
+      isSyntheticStress: false,
+    };
+  }
+
+  if (params.scenario === 'LDO_5V_SHORT') {
+    return {
+      powerSupply: { ...baseSupply, voltageSetting: 13.8, isOutputEnabled: true, preset: '14.4V_RUNNING' },
+      supplyCurrentDrawAmps: 0.72,
+      nodeVoltages: {
+        ...baseVoltages,
+        'bench-vbat': 13.8,
+        'ecu-pin-3': 13.8,
+        'ecu-pin-5': 0.32,
+        'ecu-pin-1': 0.0,
+        'ecu-pin-6': 0.02,
+      },
+      faults: [
+        ...baseFaults,
+        {
+          pinId: 'ecu-pin-5',
+          faultType: 'SHORT_TO_GND',
+          description: 'Simulated 5V VREF rail short-to-ground thermal stress',
+          timestamp: 0,
+        },
+      ],
+      isSyntheticStress: true,
+    };
+  }
+
+  if (params.scenario === 'LOAD_DUMP_32V_TVS') {
+    return {
+      powerSupply: { ...baseSupply, voltageSetting: 32.0, isOutputEnabled: true, preset: 'CUSTOM' },
+      supplyCurrentDrawAmps: 2.15,
+      nodeVoltages: {
+        ...baseVoltages,
+        'bench-vbat': 32.0,
+        'ecu-pin-3': 28.4,
+        'ecu-pin-5': 5.02,
+        'ecu-pin-1': 0.0,
+      },
+      faults: [
+        ...baseFaults,
+        {
+          pinId: 'ecu-pin-3',
+          faultType: 'SHORT_TO_VBAT',
+          description: 'Simulated 32V alternator load dump clamping stress',
+          timestamp: 0,
+        },
+      ],
+      isSyntheticStress: true,
+    };
+  }
+
+  if (params.scenario === 'CAN_BUS_SHORT') {
+    return {
+      powerSupply: { ...baseSupply, voltageSetting: 13.4, isOutputEnabled: true, preset: '14.4V_RUNNING' },
+      supplyCurrentDrawAmps: 0.54,
+      nodeVoltages: {
+        ...baseVoltages,
+        'bench-vbat': 13.4,
+        'ecu-pin-3': 13.4,
+        'ecu-pin-5': 5.0,
+        'ecu-pin-13': 12.1,
+        'ecu-pin-14': 2.55,
+      },
+      faults: [
+        ...baseFaults,
+        {
+          pinId: 'ecu-pin-13',
+          faultType: 'SHORT_TO_VBAT',
+          description: 'Simulated CAN_H short-to-VBAT transceiver thermal stress',
+          timestamp: 0,
+        },
+      ],
+      isSyntheticStress: true,
+    };
+  }
+
+  // MOSFET_DRAIN_SHORT
+  return {
+    powerSupply: { ...baseSupply, voltageSetting: 13.6, isOutputEnabled: true, preset: '14.4V_RUNNING' },
+    supplyCurrentDrawAmps: 3.85,
+    nodeVoltages: {
+      ...baseVoltages,
+      'bench-vbat': 13.6,
+      'ecu-pin-3': 13.6,
+      'ecu-pin-5': 5.0,
+      'ecu-pin-10': 13.45,
+      'ecu-pin-1': 0.04,
+    },
+    faults: [
+      ...baseFaults,
+      {
+        pinId: 'ecu-pin-10',
+        faultType: 'SHORT_TO_VBAT',
+        description: 'Simulated low-side MOSFET drain short-to-KL30 stress',
+        timestamp: 0,
+      },
+    ],
+    isSyntheticStress: true,
+  };
+}
+
+/**
+ * Maps a normalized temperature value t in [0..1] to an RGB triplet using calibrated FLIR palettes.
+ */
+export function mapNormalizedTempToRgb(
+  tInput: number,
+  palette: PcbThermalPaletteId = 'IRONBOW'
+): [number, number, number] {
+  const t = Math.min(1, Math.max(0, tInput));
+  const stops: Record<PcbThermalPaletteId, Array<[number, number, number, number]>> = {
+    IRONBOW: [
+      [0.0, 12, 16, 48],
+      [0.22, 62, 18, 126],
+      [0.45, 165, 32, 118],
+      [0.68, 234, 96, 30],
+      [0.86, 252, 204, 42],
+      [1.0, 255, 252, 232],
+    ],
+    INFERNO: [
+      [0.0, 6, 8, 20],
+      [0.25, 87, 16, 110],
+      [0.5, 188, 55, 84],
+      [0.75, 249, 142, 9],
+      [1.0, 252, 255, 164],
+    ],
+    ARCTIC: [
+      [0.0, 10, 22, 54],
+      [0.3, 18, 112, 178],
+      [0.55, 42, 206, 202],
+      [0.8, 245, 198, 66],
+      [1.0, 244, 63, 94],
+    ],
+  };
+
+  const ramp = stops[palette];
+  for (let i = 0; i < ramp.length - 1; i++) {
+    const [t0, r0, g0, b0] = ramp[i];
+    const [t1, r1, g1, b1] = ramp[i + 1];
+    if (t >= t0 && t <= t1) {
+      const f = t1 > t0 ? (t - t0) / (t1 - t0) : 0;
+      return [
+        Math.round(r0 + (r1 - r0) * f),
+        Math.round(g0 + (g1 - g0) * f),
+        Math.round(b0 + (b1 - b0) * f),
+      ];
+    }
+  }
+  const last = ramp[ramp.length - 1];
+  return [last[1], last[2], last[3]];
+}
+
+/**
+ * Computes the continuous 2D FLIR spot pyrometer temperature T(x, y) at any normalized [0..1000] PCB coordinate
+ * using isotropic Gaussian package conduction + copper pour spreading.
+ */
+export function samplePcbThermalFieldAtPoint(params: {
+  xNorm: number;
+  yNorm: number;
+  components: ImageAnalysisComponent[];
+  thermalMap: Record<string, ComponentThermalProfile>;
+  ambientTempC: number;
+}): { tempC: number; dominantRefDes: string | null } {
+  const { xNorm, yNorm, components, thermalMap, ambientTempC } = params;
+  let accumulatedRise = 0;
+  let maxContribution = 0;
+  let dominantRefDes: string | null = null;
+
+  for (const comp of components) {
+    const profile = thermalMap[comp.refDes];
+    if (!profile) continue;
+    const rise = Math.max(0, profile.tempC - ambientTempC);
+    if (rise <= 0.1) continue;
+
+    const center = getBoxCenter(comp.bbox);
+    const halfW = Math.max(36, (comp.bbox.xmax - comp.bbox.xmin) * 0.65);
+    const halfH = Math.max(36, (comp.bbox.ymax - comp.bbox.ymin) * 0.65);
+    const dx = (xNorm - center.x) / halfW;
+    const dy = (yNorm - center.y) / halfH;
+    const distSq = dx * dx + dy * dy;
+
+    // Core package hotspot + wider FR4/copper-plane thermal spreading halo
+    const coreWeight = Math.exp(-0.72 * distSq);
+    const spreadWeight = 0.22 * Math.exp(-0.14 * distSq);
+    const contribution = rise * Math.min(1, coreWeight + spreadWeight);
+    accumulatedRise += contribution;
+
+    if (contribution > maxContribution) {
+      maxContribution = contribution;
+      dominantRefDes = comp.refDes;
+    }
+  }
+
+  return {
+    tempC: Number(Math.min(175, ambientTempC + accumulatedRise).toFixed(1)),
+    dominantRefDes,
+  };
+}
+
+export interface PcbNetCurrentFlowTelemetry {
+  netName: string;
+  liveVoltageV: number;
+  estimatedCurrentMa: number;
+  irDropMv: number;
+  traceTempRiseC: number;
+  isEnergized: boolean;
+  isOverloaded: boolean;
+  flowSpeedTier: 'OFF' | 'SIGNAL' | 'NOMINAL' | 'HIGH_CURRENT' | 'SHORT_OVERLOAD';
+}
+
+/**
+ * Computes per-net copper trace current flow, IR voltage drop, and IPC-2152 trace heating
+ * for live copper current-flow particle animations on the PCB canvas.
+ */
+export function computePcbNetCurrentFlowMap(params: {
+  nets: ExtendedImageAnalysisNet[];
+  nodeVoltages?: Record<string, number>;
+  powerSupply?: PowerSupplyState;
+  supplyCurrentDrawAmps?: number;
+  faults?: InjectedFault[];
+}): Record<string, PcbNetCurrentFlowTelemetry> {
+  const { nets, nodeVoltages, powerSupply, supplyCurrentDrawAmps = 0.18, faults } = params;
+  const isPowered = powerSupply?.isOutputEnabled ?? false;
+  const result: Record<string, PcbNetCurrentFlowTelemetry> = {};
+
+  for (const net of nets) {
+    const mna = resolvePcbNetToMnaNode(net.name, net.nominalVoltage ?? 0, nodeVoltages, powerSupply);
+    if (!isPowered) {
+      result[net.name] = {
+        netName: net.name,
+        liveVoltageV: 0,
+        estimatedCurrentMa: 0,
+        irDropMv: 0,
+        traceTempRiseC: 0,
+        isEnergized: false,
+        isOverloaded: false,
+        flowSpeedTier: 'OFF',
+      };
+      continue;
+    }
+
+    const upper = net.name.toUpperCase();
+    const linkedFault = faults?.find((f) => f.pinId === mna.simPinId && f.faultType !== 'NONE');
+    const isShorted =
+      linkedFault?.faultType === 'SHORT_TO_GND' || linkedFault?.faultType === 'SHORT_TO_VBAT';
+    const isOpen = linkedFault?.faultType === 'OPEN_CIRCUIT';
+
+    let currentMa = 8;
+    if (isOpen) {
+      currentMa = 0;
+    } else if (upper.includes('KL30') || upper.includes('VBAT') || upper.includes('GND')) {
+      currentMa = Math.round(Math.max(45, supplyCurrentDrawAmps * 1000));
+    } else if (upper.includes('INJ') || upper.includes('SOLENOID') || upper.includes('FP_RELAY')) {
+      currentMa = isShorted ? 4800 : Math.round(Math.max(220, supplyCurrentDrawAmps * 680));
+    } else if (upper.includes('5V') || upper.includes('REGULATED')) {
+      currentMa = isShorted ? 650 : Math.round(Math.min(350, Math.max(40, supplyCurrentDrawAmps * 420)));
+    } else if (upper.includes('CAN')) {
+      currentMa = isShorted ? 185 : 34;
+    } else {
+      currentMa = isShorted ? 140 : 6;
+    }
+
+    const traceOhms = net.impedanceOhms ?? (upper.includes('KL30') || upper.includes('GND') ? 0.025 : 0.08);
+    const traceWidthMm = net.traceWidthMm ?? (upper.includes('KL30') || upper.includes('GND') ? 2.0 : 0.4);
+    const currentA = currentMa / 1000;
+    const irDropMv = Number((currentA * traceOhms * 1000).toFixed(1));
+    // IPC-2152 simplified 1oz external copper trace rise approximation
+    const traceTempRiseC = Number(
+      Math.min(85, Math.pow(currentA / Math.max(0.2, traceWidthMm * 1.15), 1.75) * 14).toFixed(1)
+    );
+    const isOverloaded = isShorted || currentMa >= 900 || traceTempRiseC >= 20;
+
+    const flowSpeedTier: PcbNetCurrentFlowTelemetry['flowSpeedTier'] =
+      currentMa <= 0
+        ? 'OFF'
+        : isOverloaded
+        ? 'SHORT_OVERLOAD'
+        : currentMa >= 350
+        ? 'HIGH_CURRENT'
+        : currentMa >= 40
+        ? 'NOMINAL'
+        : 'SIGNAL';
+
+    result[net.name] = {
+      netName: net.name,
+      liveVoltageV: Number(mna.voltage.toFixed(3)),
+      estimatedCurrentMa: currentMa,
+      irDropMv,
+      traceTempRiseC,
+      isEnergized: currentMa > 0,
+      isOverloaded,
+      flowSpeedTier,
+    };
+  }
+
+  return result;
+}
+
+export interface PcbSignalFlowStageNode {
+  refDes: string;
+  marking: string;
+  category: string;
+  stageRole: 'INPUT' | 'PROTECTION' | 'REGULATION' | 'DRIVER_IC' | 'FILTER_PASSIVE' | 'OUTPUT';
+  primaryNetId: string;
+  liveVoltageV: number;
+  nominalVoltageV: number;
+  deltaV: number;
+  tempC: number;
+  thermalStatus: ComponentThermalProfile['status'];
+}
+
+/**
+ * Extracts an ordered upstream-to-downstream schematic stage pipeline from the active PCB board
+ * for synchronized PCB-to-Schematic visualization.
+ */
+export function buildPcbSignalFlowStages(params: {
+  components: ImageAnalysisComponent[];
+  thermalMap: Record<string, ComponentThermalProfile>;
+  nodeVoltages?: Record<string, number>;
+  powerSupply?: PowerSupplyState;
+}): PcbSignalFlowStageNode[] {
+  const { components, thermalMap, nodeVoltages, powerSupply } = params;
+
+  const classifyStage = (comp: ImageAnalysisComponent): {
+    role: PcbSignalFlowStageNode['stageRole'];
+    order: number;
+  } => {
+    const cat = comp.category.toUpperCase();
+    const fn = `${comp.circuitFunction || ''} ${comp.marking || ''}`.toUpperCase();
+    if (cat.includes('CONNECTOR') || comp.refDes.startsWith('J')) return { role: 'INPUT', order: 0 };
+    if (cat.includes('TVS') || cat.includes('DIODE') || fn.includes('POLARITY') || fn.includes('CLAMP')) {
+      return { role: 'PROTECTION', order: 1 };
+    }
+    if (
+      cat.includes('CAP') ||
+      cat.includes('RES') ||
+      cat.includes('SHUNT') ||
+      cat.includes('IND') ||
+      comp.refDes.startsWith('C') ||
+      comp.refDes.startsWith('R')
+    ) {
+      return { role: 'FILTER_PASSIVE', order: 4 };
+    }
+    if (cat.includes('REGULATOR') || fn.includes('LDO') || fn.includes('TLE4275')) {
+      return { role: 'REGULATION', order: 2 };
+    }
+    if (
+      cat.includes('CAN_TRANSCEIVER') ||
+      cat.includes('MOSFET') ||
+      cat.includes('MICROCONTROLLER') ||
+      cat.includes('DRIVER')
+    ) {
+      return { role: 'DRIVER_IC', order: 3 };
+    }
+    return { role: 'OUTPUT', order: 5 };
+  };
+
+  return components
+    .map((comp) => {
+      const stage = classifyStage(comp);
+      const nonGndPin =
+        comp.pinSpecs?.find(
+          (p) => p.category !== 'ground' && !p.connectedNetId.toUpperCase().includes('GND')
+        ) ?? comp.pinSpecs?.[0];
+      const netId = nonGndPin?.connectedNetId ?? 'NET_UNASSIGNED';
+      const nomV = nonGndPin?.nominalVoltage ?? 0;
+      const mna = resolvePcbNetToMnaNode(netId, nomV, nodeVoltages, powerSupply);
+      const th = thermalMap[comp.refDes];
+      return {
+        order: stage.order,
+        xPos: comp.bbox.xmin,
+        node: {
+          refDes: comp.refDes,
+          marking: comp.marking || comp.category,
+          category: comp.category,
+          stageRole: stage.role,
+          primaryNetId: netId,
+          liveVoltageV: Number(mna.voltage.toFixed(2)),
+          nominalVoltageV: Number(nomV.toFixed(2)),
+          deltaV: Number((mna.voltage - nomV).toFixed(2)),
+          tempC: th?.tempC ?? 25,
+          thermalStatus: th?.status ?? 'NOMINAL',
+        } satisfies PcbSignalFlowStageNode,
+      };
+    })
+    .sort((a, b) => a.order - b.order || a.xPos - b.xPos)
+    .map((entry) => entry.node);
+}
+
+

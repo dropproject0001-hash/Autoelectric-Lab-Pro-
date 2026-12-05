@@ -33,7 +33,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { formatCloudSyncError } from '../utils/cloudSyncErrorUtils';
 import { PowerSupplyState, InjectedFault } from '../types/ecu';
-import { RotaryEncoderDial, RackCornerScrews } from './HardwareControls';
+import { RackCornerScrews } from './HardwareControls';
 import {
   resolvePcbNetToMnaNode,
   computePcbThermalMap,
@@ -46,10 +46,17 @@ import {
   removePcbComponentCleanly,
   decodePcbBoardJson,
   serializePcbBoardJson,
+  PCB_THERMAL_STRESS_SCENARIOS,
+  resolvePcbThermalStressInput,
+  samplePcbThermalFieldAtPoint,
+  computePcbNetCurrentFlowMap,
+  buildPcbSignalFlowStages,
   type TracePoint,
   type PcbBoardPreset,
   type ComponentThermalProfile,
   type ProbeNodeTarget,
+  type PcbThermalPaletteId,
+  type PcbThermalStressScenarioId,
 } from '../simulation/pcb/PcbDiagnosticEngine';
 import {
   SAMPLE_PCB_BOARDS as SAMPLE_BOARDS,
@@ -81,10 +88,16 @@ import {
   Activity,
   Cable,
   Camera,
+  Columns2,
+  GitBranch,
+  Search,
 } from 'lucide-react';
 import { PcbToolbar } from './pcb/PcbToolbar';
 import { PcbSavedScansBar } from './pcb/PcbSavedScansBar';
 import { PcbInspectorSidebar } from './pcb/PcbInspectorSidebar';
+import { PcbThermalCanvasLayer } from './pcb/PcbThermalCanvasLayer';
+import { PcbMicroscopeLoupe } from './pcb/PcbMicroscopeLoupe';
+import { PcbSignalFlowOverlay } from './pcb/PcbSignalFlowOverlay';
 import type {
   ClickedDatasheetNodeState,
   DetailedPcbComponent,
@@ -207,6 +220,21 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   const [zoomLevel, setZoomLevel] = useState(1.0);
   const [ambientTempC, setAmbientTempC] = useState<number>(25);
 
+  // Advanced Visualization Overlays (FLIR Palette, Thermal Stress Preview, Microscope Loupe, Split Curtain, Current Flow, Signal Flow Tray)
+  const [thermalPalette, setThermalPalette] = useState<PcbThermalPaletteId>('IRONBOW');
+  const [thermalStressScenario, setThermalStressScenario] =
+    useState<PcbThermalStressScenarioId>('LIVE_BENCH');
+  const [thermalOpacity, setThermalOpacity] = useState<number>(0.78);
+  const [showMicroscopeLoupe, setShowMicroscopeLoupe] = useState<boolean>(false);
+  const [loupeZoom, setLoupeZoom] = useState<3 | 5>(3);
+  const [showCurrentFlow, setShowCurrentFlow] = useState<boolean>(true);
+  const [showSplitCurtain, setShowSplitCurtain] = useState<boolean>(false);
+  const [splitCurtainPct, setSplitCurtainPct] = useState<number>(50);
+  const [showSignalFlowTray, setShowSignalFlowTray] = useState<boolean>(true);
+  const [boardPointerPos, setBoardPointerPos] = useState<{ xNorm: number; yNorm: number } | null>(
+    null
+  );
+
   // Cloud Saved PCB Scans state
   const [savedScans, setSavedScans] = useState<SavedPcbScan[]>([]);
   const [showSavedScansPanel, setShowSavedScansPanel] = useState(false);
@@ -272,30 +300,86 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   // LIVE MNA NODE VOLTAGE, ELECTRO-THERMAL, DUAL-PROBE & AUDIT ENGINE
   // ============================================================================
 
+  const effectivePcbInput = useMemo(
+    () =>
+      resolvePcbThermalStressInput({
+        scenario: thermalStressScenario,
+        powerSupply,
+        supplyCurrentDrawAmps,
+        nodeVoltages,
+        faults,
+      }),
+    [thermalStressScenario, powerSupply, supplyCurrentDrawAmps, nodeVoltages, faults]
+  );
+
   const resolveMnaNodeDetails = useCallback(
     (netName: string | undefined, fallbackNominal: number) =>
-      resolvePcbNetToMnaNode(netName, fallbackNominal, nodeVoltages, powerSupply),
-    [nodeVoltages, powerSupply]
+      resolvePcbNetToMnaNode(
+        netName,
+        fallbackNominal,
+        effectivePcbInput.nodeVoltages,
+        effectivePcbInput.powerSupply
+      ),
+    [effectivePcbInput]
   );
 
   const resolveLiveNetVoltage = useCallback(
     (netName: string | undefined, fallbackNominal: number): number =>
-      resolvePcbNetToMnaNode(netName, fallbackNominal, nodeVoltages, powerSupply).voltage,
-    [nodeVoltages, powerSupply]
+      resolvePcbNetToMnaNode(
+        netName,
+        fallbackNominal,
+        effectivePcbInput.nodeVoltages,
+        effectivePcbInput.powerSupply
+      ).voltage,
+    [effectivePcbInput]
   );
 
   const componentThermalMap = useMemo<Record<string, ComponentThermalProfile>>(
     () =>
       computePcbThermalMap({
         components,
-        powerSupply,
-        supplyCurrentDrawAmps,
-        nodeVoltages,
-        faults,
+        powerSupply: effectivePcbInput.powerSupply,
+        supplyCurrentDrawAmps: effectivePcbInput.supplyCurrentDrawAmps,
+        nodeVoltages: effectivePcbInput.nodeVoltages,
+        faults: effectivePcbInput.faults,
         ambientTempC,
       }),
-    [components, powerSupply, supplyCurrentDrawAmps, nodeVoltages, faults, ambientTempC]
+    [components, effectivePcbInput, ambientTempC]
   );
+
+  const netCurrentFlowMap = useMemo(
+    () =>
+      computePcbNetCurrentFlowMap({
+        nets,
+        nodeVoltages: effectivePcbInput.nodeVoltages,
+        powerSupply: effectivePcbInput.powerSupply,
+        supplyCurrentDrawAmps: effectivePcbInput.supplyCurrentDrawAmps,
+        faults: effectivePcbInput.faults,
+      }),
+    [nets, effectivePcbInput]
+  );
+
+  const signalFlowStages = useMemo(
+    () =>
+      buildPcbSignalFlowStages({
+        components,
+        thermalMap: componentThermalMap,
+        nodeVoltages: effectivePcbInput.nodeVoltages,
+        powerSupply: effectivePcbInput.powerSupply,
+      }),
+    [components, componentThermalMap, effectivePcbInput]
+  );
+
+  const pointerSpotThermal = useMemo(() => {
+    if (!boardPointerPos || !showThermalHeatmap) return null;
+    return samplePcbThermalFieldAtPoint({
+      xNorm: boardPointerPos.xNorm,
+      yNorm: boardPointerPos.yNorm,
+      components,
+      thermalMap: componentThermalMap,
+      ambientTempC,
+    });
+  }, [boardPointerPos, showThermalHeatmap, components, componentThermalMap, ambientTempC]);
 
   const dualProbeMeasurement = useMemo(() => {
     if (!probeA || !probeB) return null;
@@ -304,11 +388,11 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
       probeB,
       components,
       nets,
-      nodeVoltages,
-      powerSupply,
-      faults,
+      nodeVoltages: effectivePcbInput.nodeVoltages,
+      powerSupply: effectivePcbInput.powerSupply,
+      faults: effectivePcbInput.faults,
     });
-  }, [probeA, probeB, components, nets, nodeVoltages, powerSupply, faults]);
+  }, [probeA, probeB, components, nets, effectivePcbInput]);
 
   const boardAuditFindings = useMemo(
     () =>
@@ -317,11 +401,11 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         nets,
         hotspots,
         thermalMap: componentThermalMap,
-        nodeVoltages,
-        powerSupply,
-        faults,
+        nodeVoltages: effectivePcbInput.nodeVoltages,
+        powerSupply: effectivePcbInput.powerSupply,
+        faults: effectivePcbInput.faults,
       }),
-    [components, nets, hotspots, componentThermalMap, nodeVoltages, powerSupply, faults]
+    [components, nets, hotspots, componentThermalMap, effectivePcbInput]
   );
 
   const peakBoardTempC = useMemo(() => {
@@ -780,6 +864,9 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
             return { ...net, tracePoints: nextPts };
           })
         );
+      } else if (drag.type === 'SPLIT_CURTAIN') {
+        const pct = ((e.clientX - drag.boardRect.left) / Math.max(1, drag.boardRect.width)) * 100;
+        setSplitCurtainPct(Math.round(Math.min(92, Math.max(8, pct))));
       }
     };
 
@@ -1653,6 +1740,82 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                 <Crop className="w-3.5 h-3.5 shrink-0" />
                 <span>Crop</span>
               </button>
+
+              <span className="h-4 w-px bg-[#203653] mx-0.5 shrink-0" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowThermalHeatmap((prev) => {
+                    const next = !prev;
+                    if (!next) setShowSplitCurtain(false);
+                    return next;
+                  });
+                }}
+                aria-pressed={showThermalHeatmap}
+                className={`h-7 px-2 rounded-md text-[10.5px] font-bold flex items-center gap-1 transition shrink-0 whitespace-nowrap cursor-pointer ${
+                  showThermalHeatmap
+                    ? 'bg-rose-950/90 border border-rose-500/80 text-rose-200'
+                    : 'hw-btn text-[#EAF3FF]/90 hover:text-white'
+                }`}
+                title="Toggle FLIR False-Color Electro-Thermal IR Camera & Spot Pyrometer"
+              >
+                <Flame className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                <span>IR</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowMicroscopeLoupe((prev) => !prev)}
+                aria-pressed={showMicroscopeLoupe}
+                className={`h-7 px-2 rounded-md text-[10.5px] font-bold flex items-center gap-1 transition shrink-0 whitespace-nowrap cursor-pointer ${
+                  showMicroscopeLoupe
+                    ? 'diag-tab-active'
+                    : 'hw-btn text-[#EAF3FF]/90 hover:text-white'
+                }`}
+                title="Toggle 3×/5× Optical Inspection Microscope Loupe with Calibrated SMD Reticle"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0 text-[#19C8F5]" />
+                <span>Loupe</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSplitCurtain((prev) => {
+                    const next = !prev;
+                    if (next && !showThermalHeatmap) {
+                      setShowThermalHeatmap(true);
+                    }
+                    return next;
+                  });
+                }}
+                aria-pressed={showSplitCurtain}
+                className={`h-7 px-2 rounded-md text-[10.5px] font-bold flex items-center gap-1 transition shrink-0 whitespace-nowrap cursor-pointer ${
+                  showSplitCurtain
+                    ? 'hw-btn-amber'
+                    : 'hw-btn text-[#EAF3FF]/90 hover:text-white'
+                }`}
+                title="Draggable Split-View Curtain comparing Natural PCB Photo ↔ FLIR Thermal Overlay"
+              >
+                <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Split</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSignalFlowTray((prev) => !prev)}
+                aria-pressed={showSignalFlowTray}
+                className={`h-7 px-2 rounded-md text-[10.5px] font-bold flex items-center gap-1 transition shrink-0 whitespace-nowrap cursor-pointer ${
+                  showSignalFlowTray
+                    ? 'hw-btn-green'
+                    : 'hw-btn text-[#EAF3FF]/90 hover:text-white'
+                }`}
+                title="Toggle Synchronized Schematic Signal-Flow & Stage Voltage-Drop Tray"
+              >
+                <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                <span>Flow</span>
+              </button>
             </div>
 
             {/* Right: Layers & Filter Toggle + Compact Zoom Controls */}
@@ -1700,6 +1863,145 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Docked FLIR Thermal IR & Optics Control Strip (Never Overlaps Board Canvas) */}
+          {(showThermalHeatmap || showMicroscopeLoupe) && (
+            <div className="bg-[#0a1322]/96 border-b border-[#203653] px-3 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10px] font-mono text-slate-200 shrink-0">
+              {showThermalHeatmap && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 font-bold text-amber-300 whitespace-nowrap">
+                    <Flame className="w-3.5 h-3.5 text-rose-400" />
+                    <span>FLIR IR</span>
+                  </span>
+
+                  {/* Calibrated Palette Switcher */}
+                  <div className="inline-flex items-center rounded-[4px] border border-[#203653] bg-[#060b14] p-0.5 gap-0.5">
+                    {(['IRONBOW', 'INFERNO', 'ARCTIC'] as PcbThermalPaletteId[]).map((pal) => (
+                      <button
+                        key={pal}
+                        type="button"
+                        onClick={() => setThermalPalette(pal)}
+                        className={`px-1.5 py-0.5 rounded-[3px] text-[9px] font-bold transition cursor-pointer ${
+                          thermalPalette === pal
+                            ? 'bg-amber-500/25 border border-amber-400/70 text-amber-200'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {pal}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Stress Scenario Selector */}
+                  <label className="inline-flex items-center gap-1.5 text-slate-400">
+                    <span>Stress</span>
+                    <select
+                      aria-label="PCB Thermal Stress Scenario"
+                      value={thermalStressScenario}
+                      onChange={(e) =>
+                        setThermalStressScenario(e.target.value as PcbThermalStressScenarioId)
+                      }
+                      className="bg-[#050A12] text-[#EAF3FF] border border-[#203653] rounded-[4px] px-1.5 py-0.5 text-[10px] font-mono focus:outline-none focus:border-[#19C8F5] cursor-pointer"
+                    >
+                      {(Object.keys(PCB_THERMAL_STRESS_SCENARIOS) as PcbThermalStressScenarioId[]).map(
+                        (id) => (
+                          <option key={id} value={id}>
+                            {PCB_THERMAL_STRESS_SCENARIOS[id].shortLabel}
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </label>
+
+                  {/* Clean Inline Ambient TA Controls (No Clipped Dial) */}
+                  <div className="inline-flex items-center gap-1 rounded-[4px] border border-[#203653] bg-[#060b14] px-1.5 py-0.5 tabular-nums">
+                    <span className="text-slate-400 text-[9px]">TA</span>
+                    <button
+                      type="button"
+                      onClick={() => setAmbientTempC((v) => Math.max(20, v - 5))}
+                      className="px-1 rounded text-slate-300 hover:bg-[#1a2436] hover:text-white cursor-pointer"
+                      title="Decrease ambient temperature by 5°C"
+                    >
+                      −5°
+                    </button>
+                    <span className="font-bold text-amber-300 min-w-[30px] text-center">
+                      {ambientTempC}°C
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAmbientTempC((v) => Math.min(85, v + 5))}
+                      className="px-1 rounded text-slate-300 hover:bg-[#1a2436] hover:text-white cursor-pointer"
+                      title="Increase ambient temperature by 5°C"
+                    >
+                      +5°
+                    </button>
+                  </div>
+
+                  {/* Thermal Opacity Control */}
+                  <label className="hidden 2xl:inline-flex items-center gap-1.5 text-slate-400">
+                    <span>IR Mix</span>
+                    <input
+                      type="range"
+                      min={35}
+                      max={95}
+                      value={Math.round(thermalOpacity * 100)}
+                      onChange={(e) => setThermalOpacity(Number(e.target.value) / 100)}
+                      className="w-14 accent-[#19C8F5] cursor-pointer"
+                      aria-label="Thermal overlay opacity"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5 ml-auto tabular-nums">
+                {showMicroscopeLoupe && (
+                  <div className="inline-flex items-center gap-1 rounded-[4px] border border-[#19C8F5]/50 bg-[#06111e] px-1.5 py-0.5">
+                    <span className="text-[#19C8F5] font-bold text-[9px]">LOUPE</span>
+                    {([3, 5] as const).map((mag) => (
+                      <button
+                        key={mag}
+                        type="button"
+                        onClick={() => setLoupeZoom(mag)}
+                        className={`px-1 py-0.2 rounded-[2px] text-[9px] font-bold cursor-pointer ${
+                          loupeZoom === mag
+                            ? 'bg-[#19C8F5] text-[#050a12]'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {mag}×
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {showThermalHeatmap && (
+                  <>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-[3px] border text-[9.5px] font-bold whitespace-nowrap ${
+                        peakBoardTempC >= 115
+                          ? 'bg-rose-950/80 border-rose-500/80 text-rose-200'
+                          : peakBoardTempC >= 80
+                          ? 'bg-amber-950/75 border-amber-500/70 text-amber-200'
+                          : 'bg-[#060b14] border-[#203653] text-sky-200'
+                      }`}
+                    >
+                      PEAK {peakBoardTempC.toFixed(1)}°C
+                    </span>
+                    {pointerSpotThermal && (
+                      <span className="px-1.5 py-0.5 rounded-[3px] bg-[#060b14] border border-[#203653] text-amber-200 text-[9.5px] font-bold whitespace-nowrap">
+                        SPOT {pointerSpotThermal.tempC.toFixed(1)}°C
+                      </span>
+                    )}
+                    {effectivePcbInput.isSyntheticStress && (
+                      <span className="px-1.5 py-0.5 rounded-[3px] bg-amber-950/85 border border-amber-500/80 text-amber-200 text-[9px] font-bold whitespace-nowrap">
+                        SIMULATED STRESS (PSU UNCHANGED)
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Collapsible Layers & Optical Filter Drawer Tray (Hidden by Default to Maximize PCB Board View) */}
           {showLayersPanel && (
@@ -1772,6 +2074,16 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                   className="accent-[#19C8F5] rounded"
                 />
                 <span>Thermal</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none hover:text-white">
+                <input
+                  type="checkbox"
+                  checked={showCurrentFlow}
+                  onChange={(e) => setShowCurrentFlow(e.target.checked)}
+                  className="accent-[#19C8F5] rounded"
+                />
+                <span>Current Flow</span>
               </label>
 
               <label className="inline-flex items-center gap-1.5 cursor-pointer select-none hover:text-white">
@@ -1942,6 +2254,17 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
           >
             <div
               ref={boardRef}
+              onPointerMove={(e) => {
+                if (!boardRef.current) return;
+                if (!showThermalHeatmap && !showMicroscopeLoupe) return;
+                const rect = boardRef.current.getBoundingClientRect();
+                const xNorm = clampCoord(((e.clientX - rect.left) / Math.max(1, rect.width)) * 1000);
+                const yNorm = clampCoord(((e.clientY - rect.top) / Math.max(1, rect.height)) * 1000);
+                setBoardPointerPos({ xNorm, yNorm });
+              }}
+              onPointerLeave={() => {
+                if (boardPointerPos !== null) setBoardPointerPos(null);
+              }}
               onPointerDown={(e) => {
                 if (!boardRef.current) return;
                 if (interactionMode === 'PAN' && viewportScrollRef.current) {
@@ -2108,50 +2431,17 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                 </svg>
               )}
 
-              {/* IR Thermal Camera Radial Heat Plumes (underneath components when heatmap enabled) */}
+              {/* FLIR-Grade False-Color Thermal Camera Canvas Overlay + Isotherms + Spot Pyrometer */}
               {showThermalHeatmap && (
-                <svg
-                  viewBox="0 0 1000 1000"
-                  preserveAspectRatio="none"
-                  className="absolute inset-0 w-full h-full z-10 pointer-events-none"
-                >
-                  <defs>
-                    {components.map((comp) => {
-                      const therm = componentThermalMap[comp.refDes];
-                      const temp = therm?.tempC ?? 25;
-                      const stopColor =
-                        temp >= 110
-                          ? '#f43f5e'
-                          : temp >= 80
-                          ? '#f59e0b'
-                          : temp >= 50
-                          ? '#fb923c'
-                          : '#3b82f6';
-                      return (
-                        <radialGradient key={`grad-${comp.refDes}`} id={`therm-grad-${comp.refDes}`} cx="50%" cy="50%" r="50%">
-                          <stop offset="0%" stopColor={stopColor} stopOpacity="0.65" />
-                          <stop offset="55%" stopColor={stopColor} stopOpacity="0.25" />
-                          <stop offset="100%" stopColor={stopColor} stopOpacity="0" />
-                        </radialGradient>
-                      );
-                    })}
-                  </defs>
-                  {components.map((comp) => {
-                    const center = getBoxCenter(comp.bbox);
-                    const rx = Math.max(85, (comp.bbox.xmax - comp.bbox.xmin) * 0.95);
-                    const ry = Math.max(85, (comp.bbox.ymax - comp.bbox.ymin) * 0.95);
-                    return (
-                      <ellipse
-                        key={`plume-${comp.refDes}`}
-                        cx={center.x}
-                        cy={center.y}
-                        rx={rx}
-                        ry={ry}
-                        fill={`url(#therm-grad-${comp.refDes})`}
-                      />
-                    );
-                  })}
-                </svg>
+                <PcbThermalCanvasLayer
+                  components={components}
+                  thermalMap={componentThermalMap}
+                  ambientTempC={ambientTempC}
+                  palette={thermalPalette}
+                  opacity={thermalOpacity}
+                  splitCurtainPct={showSplitCurtain ? splitCurtainPct : null}
+                  pointerPos={boardPointerPos}
+                />
               )}
 
               {/* Neon Copper Traces SVG Overlay (0..1000 normalized viewBox) */}
@@ -2173,6 +2463,22 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
 
                     const isNetActive = effectiveNetId === net.name;
                     const neonColor = getNetColor(net.name);
+                    const flowTelemetry = netCurrentFlowMap[net.name];
+                    const hasAnimatedFlow =
+                      showCurrentFlow && Boolean(flowTelemetry?.isEnergized);
+                    const flowColor = flowTelemetry?.isOverloaded
+                      ? '#fb7185'
+                      : flowTelemetry?.flowSpeedTier === 'HIGH_CURRENT'
+                      ? '#38bdf8'
+                      : '#4ade80';
+                    const flowDurationSec =
+                      flowTelemetry?.flowSpeedTier === 'SHORT_OVERLOAD'
+                        ? '0.45s'
+                        : flowTelemetry?.flowSpeedTier === 'HIGH_CURRENT'
+                        ? '0.8s'
+                        : flowTelemetry?.flowSpeedTier === 'NOMINAL'
+                        ? '1.4s'
+                        : '2.2s';
 
                     return (
                       <g
@@ -2183,7 +2489,11 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                           setInspectorSubTab('NETS');
                           const vLive = resolveLiveNetVoltage(net.name, net.nominalVoltage ?? 0);
                           setStatusMessage(
-                            `NET [${net.name}] (${vLive.toFixed(2)}V DC) -> Nodes: ${net.connectedComponentRefs.join(', ') || 'Trace Node'}`
+                            `NET [${net.name}] (${vLive.toFixed(2)}V DC${
+                              flowTelemetry?.estimatedCurrentMa
+                                ? ` · ${flowTelemetry.estimatedCurrentMa}mA · ΔV ${flowTelemetry.irDropMv}mV`
+                                : ''
+                            }) -> Nodes: ${net.connectedComponentRefs.join(', ') || 'Trace Node'}`
                           );
                         }}
                         className="cursor-pointer pointer-events-auto"
@@ -2206,13 +2516,27 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                               <polyline
                                 points={pointsStr}
                                 fill="none"
-                                stroke={isNetActive ? '#f59e0b' : neonColor}
-                                strokeWidth={isNetActive ? '12' : '5.5'}
+                                stroke={
+                                  flowTelemetry?.isOverloaded
+                                    ? '#f43f5e'
+                                    : isNetActive
+                                    ? '#f59e0b'
+                                    : neonColor
+                                }
+                                strokeWidth={
+                                  flowTelemetry?.isOverloaded
+                                    ? '12.5'
+                                    : isNetActive
+                                    ? '12'
+                                    : '5.5'
+                                }
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
-                                opacity={isNetActive ? '0.95' : '0.6'}
+                                opacity={isNetActive || flowTelemetry?.isOverloaded ? '0.95' : '0.62'}
                                 style={{
-                                  filter: isNetActive
+                                  filter: flowTelemetry?.isOverloaded
+                                    ? 'drop-shadow(0 0 8px #f43f5e)'
+                                    : isNetActive
                                     ? 'drop-shadow(0 0 8px #f59e0b)'
                                     : `drop-shadow(0 0 4px ${neonColor})`,
                                 }}
@@ -2221,12 +2545,26 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                               <polyline
                                 points={pointsStr}
                                 fill="none"
-                                stroke="#ffffff"
-                                strokeWidth={isNetActive ? '3.5' : '1.5'}
+                                stroke={hasAnimatedFlow ? flowColor : '#ffffff'}
+                                strokeWidth={isNetActive || flowTelemetry?.isOverloaded ? '3.5' : '1.8'}
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
-                                strokeDasharray={isNetActive ? '10,6' : undefined}
-                                opacity={isNetActive ? '1' : '0.8'}
+                                strokeDasharray={
+                                  hasAnimatedFlow
+                                    ? flowTelemetry?.isOverloaded
+                                      ? '12,7'
+                                      : '8,10'
+                                    : isNetActive
+                                    ? '10,6'
+                                    : undefined
+                                }
+                                opacity={isNetActive || hasAnimatedFlow ? '1' : '0.78'}
+                                className={hasAnimatedFlow ? 'animate-electron-flow' : undefined}
+                                style={
+                                  hasAnimatedFlow
+                                    ? { animationDuration: flowDurationSec }
+                                    : undefined
+                                }
                               />
                             </React.Fragment>
                           );
@@ -2415,7 +2753,10 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                               stroke="#0f172a"
                               strokeWidth="1.8"
                             />
-                            {showVoltageLabels && (
+                            {showVoltageLabels &&
+                              (selectedCompRef === comp.refDes ||
+                                isPinNetActive ||
+                                zoomLevel >= 0.98) && (
                               <g>
                                 <rect
                                   x={labelX}
@@ -2687,7 +3028,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                           )}
                           {showThermalHeatmap && (
                             <span
-                              className={`text-[8.5px] px-1 rounded-[1px] font-bold border ${
+                              className={`text-[8px] px-1 rounded-[1px] font-bold border tabular-nums whitespace-nowrap ${
                                 tempC >= 110
                                   ? 'bg-rose-950 text-rose-200 border-rose-500'
                                   : tempC >= 80
@@ -2696,8 +3037,9 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                                   ? 'bg-orange-950 text-orange-200 border-orange-500'
                                   : 'bg-sky-950 text-sky-200 border-sky-500'
                               }`}
+                              title={`${tempC}°C · ${thermal.powerDissipationMw} mW`}
                             >
-                              {tempC}°C · {thermal.powerDissipationMw}mW
+                              {tempC}°C
                             </span>
                           )}
                           {!showThermalHeatmap && !isTraceSourceA && !isTraceTargetB && isCompInActiveNet && (
@@ -3340,47 +3682,49 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                   );
                 })()}
 
-              {/* Thermal Heatmap Legend & Ambient Temperature Control Bar */}
-              {showThermalHeatmap && (
-                <div className="absolute bottom-3 left-3 z-30 bg-[#141820]/95 border border-[#444e5e] rounded-[3px] p-2.5 text-[10px] font-mono text-slate-100 shadow-2xl flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-1.5 font-bold text-amber-300">
-                    <Flame className="w-4 h-4 text-rose-400 animate-pulse" />
-                    <span>ELECTRO-THERMAL IR (TJ = TA + PD·RθJA)</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="flex items-center gap-1">
-                      <span className="w-2.5 h-2.5 rounded-full bg-sky-500" /> {ambientTempC}°C (Idle)
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <span className="w-2.5 h-2.5 rounded-full bg-orange-500" /> 55°C
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> 85°C
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500" /> 115°C+
-                    </span>
-                  </div>
-                  <div className="pl-2 border-l border-[#2a313d]">
-                    <RotaryEncoderDial
-                      label="TA AMBIENT"
-                      ariaLabel="Adjust Ambient Engine Bay Temperature"
-                      value={ambientTempC}
-                      min={20}
-                      max={85}
-                      step={1}
-                      unit="°C"
-                      accent="amber"
-                      size="sm"
-                      inlineFlankButtons={{
-                        dec: { label: '-5°', delta: -5 },
-                        inc: { label: '+5°', delta: 5 },
-                      }}
-                      onChange={(nextVal) => setAmbientTempC(nextVal)}
-                    />
+              {/* Draggable Split-View Comparison Curtain (Photo ↔ FLIR Thermal) */}
+              {showSplitCurtain && showThermalHeatmap && (
+                <div
+                  style={{ left: `${splitCurtainPct}%` }}
+                  onPointerDown={(e) => {
+                    if (!boardRef.current) return;
+                    e.stopPropagation();
+                    dragRef.current = {
+                      type: 'SPLIT_CURTAIN',
+                      boardRect: boardRef.current.getBoundingClientRect(),
+                    };
+                  }}
+                  role="slider"
+                  aria-label="Split view comparison curtain"
+                  aria-valuemin={8}
+                  aria-valuemax={92}
+                  aria-valuenow={splitCurtainPct}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowLeft') setSplitCurtainPct((v) => Math.max(8, v - 4));
+                    if (e.key === 'ArrowRight') setSplitCurtainPct((v) => Math.min(92, v + 4));
+                  }}
+                  className="absolute top-0 bottom-0 z-45 -translate-x-1/2 w-5 flex items-center justify-center cursor-ew-resize group"
+                  title="Drag left or right to compare Natural PCB Photo ↔ FLIR Thermal Camera"
+                >
+                  <div className="w-[2px] h-full bg-[#19C8F5] shadow-[0_0_10px_rgba(25,200,245,0.85)]" />
+                  <div className="absolute top-1/2 -translate-y-1/2 px-2 py-1 rounded-full bg-[#060b14]/95 border border-[#19C8F5] text-[8.5px] font-mono font-bold text-[#EAF3FF] shadow-xl whitespace-nowrap pointer-events-none">
+                    PHOTO | IR
                   </div>
                 </div>
               )}
+
+              {/* Interactive Optical Microscope Loupe (3× / 5× Magnifier + Calibrated SMD Pitch Reticle) */}
+              <PcbMicroscopeLoupe
+                visible={showMicroscopeLoupe}
+                zoomFactor={loupeZoom}
+                pointerPos={boardPointerPos}
+                uploadedImageUrl={uploadedImageUrl}
+                showPhotoTexture={showPhotoTexture}
+                boardWidthPx={boardWidthPx}
+                boardHeightPx={boardHeightPx}
+                spotTempC={pointerSpotThermal?.tempC ?? null}
+              />
 
               {/* Macro Crop Drag Selection Marquee */}
               {cropMarquee && (
@@ -3400,6 +3744,26 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               )}
             </div>
           </div>
+
+          {/* Docked Synchronized Schematic Signal-Flow & Stage Voltage-Drop Tray */}
+          {showSignalFlowTray && (
+            <PcbSignalFlowOverlay
+              stages={signalFlowStages}
+              netCurrentFlowMap={netCurrentFlowMap}
+              selectedCompRef={selectedCompRef}
+              effectiveNetId={effectiveNetId}
+              isPowered={Boolean(effectivePcbInput.powerSupply.isOutputEnabled)}
+              isSyntheticStress={effectivePcbInput.isSyntheticStress}
+              onSelectStage={(refDes, netId) => {
+                setSelectedCompRef(refDes);
+                if (netId && netId !== 'NET_UNASSIGNED') {
+                  setActiveNetId(netId);
+                }
+                setInspectorSubTab('PART');
+                setStatusMessage(`STAGE FOCUS: ${refDes} on [${netId}]`);
+              }}
+            />
+          )}
 
         </div>
 
@@ -3428,6 +3792,8 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
           peakBoardTempC={peakBoardTempC}
           showThermalHeatmap={showThermalHeatmap}
           onSetShowThermalHeatmap={setShowThermalHeatmap}
+          thermalStressScenario={thermalStressScenario}
+          onSelectThermalStressScenario={setThermalStressScenario}
           boardAuditFindings={boardAuditFindings}
           criticalAuditCount={criticalAuditCount}
           interactionMode={interactionMode}

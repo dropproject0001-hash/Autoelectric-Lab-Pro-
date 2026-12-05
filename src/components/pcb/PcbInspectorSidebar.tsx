@@ -3,7 +3,7 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -12,6 +12,8 @@ import {
   Cable,
   Camera,
   CheckCircle,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Crosshair,
   Globe,
@@ -27,7 +29,9 @@ import { ImageAnalysisHotspot } from '../../server/services/imageAnalysisTypes';
 import {
   computeComponentPinCoords,
   DualProbeMeasurement,
+  PCB_THERMAL_STRESS_SCENARIOS,
   PcbAuditFinding,
+  PcbThermalStressScenarioId,
   ProbeNodeTarget,
 } from '../../simulation/pcb/PcbDiagnosticEngine';
 import {
@@ -65,6 +69,8 @@ interface PcbInspectorSidebarProps {
   peakBoardTempC: number;
   showThermalHeatmap: boolean;
   onSetShowThermalHeatmap: (val: boolean) => void;
+  thermalStressScenario?: PcbThermalStressScenarioId;
+  onSelectThermalStressScenario?: (scenario: PcbThermalStressScenarioId) => void;
   boardAuditFindings: PcbAuditFinding[];
   criticalAuditCount: number;
   interactionMode: InteractionMode;
@@ -132,6 +138,8 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
   peakBoardTempC,
   showThermalHeatmap,
   onSetShowThermalHeatmap,
+  thermalStressScenario = 'LIVE_BENCH',
+  onSelectThermalStressScenario,
   boardAuditFindings,
   criticalAuditCount,
   interactionMode,
@@ -167,6 +175,7 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
   onOpenOfflineBot,
   onCrossProbePin,
 }) => {
+  const [registryExpanded, setRegistryExpanded] = useState(true);
   const selectedPinObj =
     selectedComponent && selectedPinNumber !== null
       ? selectedComponent.pinSpecs?.find((p) => p.pinNumber === selectedPinNumber)
@@ -1008,6 +1017,44 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
             Computes real steady-state junction temperature (
             <code className="text-amber-300">TJ = TA + PD × RθJA</code>) from bench supply voltage, load current, and active fault injections.
           </p>
+          {onSelectThermalStressScenario && (
+            <div className="p-2 rounded-[3px] bg-[#0c0e12] border border-[#2b313c] flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[9px] font-mono uppercase text-slate-400">
+                <span>Thermal Stress Simulator</span>
+                {thermalStressScenario !== 'LIVE_BENCH' && (
+                  <span className="text-amber-300 font-bold">SIMULATED</span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {(Object.keys(PCB_THERMAL_STRESS_SCENARIOS) as PcbThermalStressScenarioId[]).map(
+                  (scenarioId) => {
+                    const meta = PCB_THERMAL_STRESS_SCENARIOS[scenarioId];
+                    const active = thermalStressScenario === scenarioId;
+                    return (
+                      <button
+                        key={scenarioId}
+                        type="button"
+                        onClick={() => {
+                          onSelectThermalStressScenario(scenarioId);
+                          onSetShowThermalHeatmap(true);
+                        }}
+                        className={`px-2 py-1 rounded-[2px] text-[9.5px] font-mono text-left truncate transition cursor-pointer ${
+                          active
+                            ? meta.isSyntheticStress
+                              ? 'hw-btn-amber font-bold'
+                              : 'hw-btn-green font-bold'
+                            : 'hw-btn text-slate-300 hover:text-white'
+                        }`}
+                        title={meta.description}
+                      >
+                        {meta.shortLabel}
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+            </div>
+          )}
           <div className="flex flex-col gap-1.5 max-h-60 overflow-y-auto pr-1">
             {components.map((comp) => {
               const th = componentThermalMap[comp.refDes];
@@ -1057,41 +1104,55 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
 
       </div>
 
-      {/* AutoElectric Lab Pro Pinned Bottom Part Registry */}
-      <div className="border-t border-[#2b313c] bg-[#0f131a] px-3.5 pt-2.5 pb-3 flex flex-col gap-2 shrink-0">
-        <div className="flex items-center justify-between text-[10px] font-mono tracking-[1.2px] text-slate-300 font-bold uppercase tabular-nums">
-          <h3>PART REGISTRY</h3>
+      {/* AutoElectric Lab Pro Collapsible Bottom Part Registry */}
+      <div className="border-t border-[#2b313c] bg-[#0f131a] px-3.5 py-2 flex flex-col gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setRegistryExpanded((v) => !v)}
+          aria-expanded={registryExpanded}
+          className="w-full flex items-center justify-between text-[10px] font-mono tracking-[1.2px] text-slate-300 hover:text-white font-bold uppercase tabular-nums cursor-pointer"
+        >
+          <span className="flex items-center gap-1.5">
+            {registryExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <span>PART REGISTRY</span>
+          </span>
           <span className="text-amber-300">
             {filteredComponents.length} / {components.length}
           </span>
-        </div>
+        </button>
 
-        <div className="relative flex items-center">
-          <Search className="w-3.5 h-3.5 absolute left-2.5 text-slate-400" />
-          <input
-            type="text"
-            aria-label="Search components"
-            placeholder="Reference, marking, value…"
-            value={searchTerm}
-            onChange={(e) => onChangeSearchTerm(e.target.value)}
-            className="w-full min-h-[30px] bg-[#0c0e12] border border-[#384150] rounded-[3px] pl-8 pr-2.5 py-1 text-[11px] font-mono text-slate-100 focus:outline-none focus:border-[#3b82f6]"
-          />
-        </div>
+        {registryExpanded && (
+          <>
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 text-slate-400" />
+              <input
+                type="text"
+                aria-label="Search components"
+                placeholder="Reference, marking, value…"
+                value={searchTerm}
+                onChange={(e) => onChangeSearchTerm(e.target.value)}
+                className="w-full min-h-[30px] bg-[#0c0e12] border border-[#384150] rounded-[3px] pl-8 pr-2.5 py-1 text-[11px] font-mono text-slate-100 focus:outline-none focus:border-[#3b82f6]"
+              />
+            </div>
 
-        <select
-          value={filterMode}
-          aria-label="Filter by verification"
-          onChange={(e) =>
-            onChangeFilterMode(e.target.value as 'ALL' | 'VERIFIED' | 'UNVERIFIED')
-          }
-          className="w-full min-h-[29px] bg-[#0c0e12] border border-[#384150] rounded-[3px] px-2 py-1 text-[10.5px] font-mono text-slate-100 focus:outline-none focus:border-[#3b82f6]"
-        >
-          <option value="ALL">All observations</option>
-          <option value="VERIFIED">Technician verified</option>
-          <option value="UNVERIFIED">Unverified</option>
-        </select>
+            <select
+              value={filterMode}
+              aria-label="Filter by verification"
+              onChange={(e) =>
+                onChangeFilterMode(e.target.value as 'ALL' | 'VERIFIED' | 'UNVERIFIED')
+              }
+              className="w-full min-h-[29px] bg-[#0c0e12] border border-[#384150] rounded-[3px] px-2 py-1 text-[10.5px] font-mono text-slate-100 focus:outline-none focus:border-[#3b82f6]"
+            >
+              <option value="ALL">All observations</option>
+              <option value="VERIFIED">Technician verified</option>
+              <option value="UNVERIFIED">Unverified</option>
+            </select>
 
-        <div className="flex flex-col gap-1 max-h-40 overflow-y-auto pr-0.5 font-mono">
+            <div className="flex flex-col gap-1 max-h-36 overflow-y-auto pr-0.5 font-mono">
           {filteredComponents.map((comp) => {
             const isSelected = selectedCompRef === comp.refDes;
             return (
@@ -1147,7 +1208,9 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
               No matching components.
             </p>
           )}
-        </div>
+            </div>
+          </>
+        )}
       </div>
     </aside>
   );

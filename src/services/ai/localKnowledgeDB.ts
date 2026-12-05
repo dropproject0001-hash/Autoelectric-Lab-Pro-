@@ -114,6 +114,12 @@ function persistMemoryToLocalStorageMirror(): void {
 function openVerifiedKnowledgeDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('AutoLabPro_VerifiedKnowledge IndexedDB open timed out'));
+      }
+    }, 400);
     const request = indexedDB.open(
       VERIFIED_KNOWLEDGE_DB_NAME,
       VERIFIED_KNOWLEDGE_DB_VERSION
@@ -143,6 +149,7 @@ function openVerifiedKnowledgeDb(): Promise<IDBDatabase> {
     request.onblocked = () => {
       if (!settled) {
         settled = true;
+        clearTimeout(timer);
         reject(new Error('AutoLabPro_VerifiedKnowledge IndexedDB upgrade blocked by another open tab.'));
       }
     };
@@ -158,13 +165,21 @@ function openVerifiedKnowledgeDb(): Promise<IDBDatabase> {
       };
       if (!settled) {
         settled = true;
+        clearTimeout(timer);
         resolve(db);
+      } else {
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
       }
     };
 
     request.onerror = () => {
       if (!settled) {
         settled = true;
+        clearTimeout(timer);
         reject(request.error || new Error('Failed to open AutoLabPro_VerifiedKnowledge IndexedDB'));
       }
     };

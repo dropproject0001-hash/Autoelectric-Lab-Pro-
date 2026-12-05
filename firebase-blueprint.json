@@ -1457,6 +1457,195 @@
         "trialId",
         "claimedAtMs"
       ]
+    },
+    "SessionAuditReportDoc": {
+      "title": "SessionAuditReportDoc",
+      "description": "End-to-end session audit PDF report record with technician profile, optional shop details, click/telemetry digest, central knowledge enrichment summary, and strict 3-day retention TTL (expiresAtMs = createdAtMs + 259200000).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reportId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "triggerReason": {
+          "type": "string",
+          "enum": [
+            "SESSION_FINISH",
+            "BENCH_RESET",
+            "USER_LOGOUT",
+            "MANUAL_EXPORT"
+          ]
+        },
+        "sessionSuccessStatus": {
+          "type": "string",
+          "enum": [
+            "RESOLVED",
+            "PARTIAL",
+            "UNRESOLVED",
+            "TRAINING_COMPLETE"
+          ]
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "sessionStartedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "sessionEndedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "sessionDurationMs": {
+          "type": "integer"
+        },
+        "reportTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "vehicleInfo": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ecuProfileLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "workOrderNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "technicianName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "technicianEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "certificationLevel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "shopName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "shopAddress": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "shopPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "bayIdentifier": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "interactionCount": {
+          "type": "integer"
+        },
+        "telemetryDeltaCount": {
+          "type": "integer"
+        },
+        "enrichedKnowledgeCount": {
+          "type": "integer"
+        },
+        "interactionDigest": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "type": "string",
+            "maxLength": 180
+          }
+        },
+        "telemetryDigest": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "type": "string",
+            "maxLength": 180
+          }
+        },
+        "enrichedKnowledgeItems": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "sha256Hash": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "filename": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "pageCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "reportId",
+        "sessionId",
+        "ownerId",
+        "triggerReason",
+        "sessionSuccessStatus",
+        "createdAtMs",
+        "expiresAtMs",
+        "sessionStartedAtIso",
+        "sessionEndedAtIso",
+        "sessionDurationMs",
+        "reportTitle",
+        "vehicleInfo",
+        "ecuProfileLabel",
+        "workOrderNumber",
+        "technicianName",
+        "technicianEmail",
+        "certificationLevel",
+        "shopName",
+        "shopAddress",
+        "shopPhone",
+        "bayIdentifier",
+        "interactionCount",
+        "telemetryDeltaCount",
+        "enrichedKnowledgeCount",
+        "interactionDigest",
+        "telemetryDigest",
+        "enrichedKnowledgeItems",
+        "sha256Hash",
+        "filename",
+        "pageCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1567,6 +1756,12 @@
         "$ref": "#/entities/TrialPinRegistryDoc"
       },
       "description": "Sanitized Trial PIN metadata documents synced per verified user."
+    },
+    "/users/{userId}/sessionAuditReports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/SessionAuditReportDoc"
+      },
+      "description": "3-day retained end-to-end session audit PDF report headers with technician profile, optional shop details, click/telemetry digests, and knowledge enrichment summaries."
     },
     "/trialDeviceLocks/{lockId}": {
       "schema": {

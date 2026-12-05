@@ -18,6 +18,7 @@ import {
   Radio,
   ShieldCheck,
   WifiOff,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -25,6 +26,7 @@ import type {
   AiTierId,
   BenchTelemetry,
   BilingualLang,
+  DiagnosticSkillId,
 } from '../../types/aiAssistant';
 import type { EcuPin } from '../../types/ecu';
 import type { LabTab } from '../LabTopNav';
@@ -35,6 +37,7 @@ import {
   getAiRouterStatus,
   subscribeAiRouterStatus,
 } from '../../services/ai/aiRouter';
+import { AUTOMOTIVE_DIAGNOSTIC_SKILLS } from '../../services/ai/diagnosticAgentSkills';
 import {
   getKnowledgeCenterStats,
   subscribeVerifiedKnowledgeUpdates,
@@ -56,6 +59,7 @@ import {
 import { HandsFreeVoiceCoach } from './HandsFreeVoiceCoach';
 import { AiDiagnosticAssistantPanel } from './AiDiagnosticAssistantPanel';
 import { KnowledgeCenterPanel } from './KnowledgeCenterPanel';
+import { DiagnosticSkillInspectorPanel } from './DiagnosticSkillInspector';
 
 export type UnifiedAiSubTab = 'VOICE' | 'DIAGNOSTIC' | 'KNOWLEDGE_DB';
 
@@ -268,7 +272,34 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
   const [isQuickMicListening, setIsQuickMicListening] = useState(false);
   const [quickMicNotice, setQuickMicNotice] = useState<string | null>(null);
   const [knowledgeCount, setKnowledgeCount] = useState(0);
+  const [isSkillInspectorOpen, setIsSkillInspectorOpen] = useState(false);
+  const [inspectedSkillId, setInspectedSkillId] = useState<DiagnosticSkillId>(
+    'mna-circuit-voltage-drop'
+  );
+  const [pinnedSkillId, setPinnedSkillId] = useState<DiagnosticSkillId | null>(null);
+  const [manualCompletedStepIds, setManualCompletedStepIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+
+  const handleToggleManualStep = useCallback((stepId: string) => {
+    setManualCompletedStepIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(stepId)) {
+        next.delete(stepId);
+      } else {
+        next.add(stepId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenSkillInspector = useCallback((skillId?: DiagnosticSkillId) => {
+    if (skillId) {
+      setInspectedSkillId(skillId);
+    }
+    setIsSkillInspectorOpen(true);
+  }, []);
 
   useEffect(() => {
     return subscribeAiRouterStatus((next) => {
@@ -502,7 +533,9 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-lg border border-cyan-500/50 bg-cyan-950/60 flex items-center justify-center shrink-0">
-              {activeSubTab === 'VOICE' ? (
+              {isSkillInspectorOpen ? (
+                <Wrench className="w-4 h-4 text-cyan-300" />
+              ) : activeSubTab === 'VOICE' ? (
                 <Headphones className="w-4 h-4 text-cyan-300" />
               ) : activeSubTab === 'KNOWLEDGE_DB' ? (
                 <Database className="w-4 h-4 text-cyan-300" />
@@ -587,8 +620,8 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
           </div>
         </div>
 
-        {/* Sub-tab Switcher + Live AI Tier Status + Quick Speech Mic */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
+        {/* Sub-tab Switcher + Skills Inspector Toggle + Live AI Tier Status + Quick Speech Mic */}
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <div
             className="inline-flex items-center rounded-md border border-slate-700/80 bg-slate-950/90 p-0.5"
             role="tablist"
@@ -597,10 +630,13 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
             <button
               type="button"
               role="tab"
-              aria-selected={activeSubTab === 'VOICE'}
-              onClick={() => onChangeSubTab('VOICE')}
+              aria-selected={!isSkillInspectorOpen && activeSubTab === 'VOICE'}
+              onClick={() => {
+                setIsSkillInspectorOpen(false);
+                onChangeSubTab('VOICE');
+              }}
               className={`px-2 py-1 rounded text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                activeSubTab === 'VOICE'
+                !isSkillInspectorOpen && activeSubTab === 'VOICE'
                   ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/50'
                   : 'text-slate-400 hover:text-slate-200 border border-transparent'
               }`}
@@ -611,10 +647,13 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
             <button
               type="button"
               role="tab"
-              aria-selected={activeSubTab === 'DIAGNOSTIC'}
-              onClick={() => onChangeSubTab('DIAGNOSTIC')}
+              aria-selected={!isSkillInspectorOpen && activeSubTab === 'DIAGNOSTIC'}
+              onClick={() => {
+                setIsSkillInspectorOpen(false);
+                onChangeSubTab('DIAGNOSTIC');
+              }}
               className={`px-2 py-1 rounded text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                activeSubTab === 'DIAGNOSTIC'
+                !isSkillInspectorOpen && activeSubTab === 'DIAGNOSTIC'
                   ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/50'
                   : 'text-slate-400 hover:text-slate-200 border border-transparent'
               }`}
@@ -625,11 +664,14 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
             <button
               type="button"
               role="tab"
-              aria-selected={activeSubTab === 'KNOWLEDGE_DB'}
-              onClick={() => onChangeSubTab('KNOWLEDGE_DB')}
+              aria-selected={!isSkillInspectorOpen && activeSubTab === 'KNOWLEDGE_DB'}
+              onClick={() => {
+                setIsSkillInspectorOpen(false);
+                onChangeSubTab('KNOWLEDGE_DB');
+              }}
               data-testid="drawer-tab-knowledge-db"
               className={`px-2 py-1 rounded text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                activeSubTab === 'KNOWLEDGE_DB'
+                !isSkillInspectorOpen && activeSubTab === 'KNOWLEDGE_DB'
                   ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/50'
                   : 'text-slate-400 hover:text-slate-200 border border-transparent'
               }`}
@@ -637,6 +679,31 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
               <Database className="w-3.5 h-3.5" />
               <span>Knowledge DB</span>
               <span className="tabular-nums text-[10px] text-slate-300">{knowledgeCount}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isSkillInspectorOpen}
+              onClick={() => setIsSkillInspectorOpen((prev) => !prev)}
+              data-testid="drawer-skills-inspector-btn"
+              className={`px-2 py-1 rounded text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                isSkillInspectorOpen
+                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/50'
+                  : pinnedSkillId
+                    ? 'text-cyan-300 hover:text-cyan-100 border border-cyan-500/35 bg-cyan-950/35'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+              title={
+                lang === 'TL'
+                  ? 'Buksan ang Agent Skills Inspector (SKILL.md at Live Checklist)'
+                  : 'Open Agent Skills Inspector (SKILL.md & Live Checklist)'
+              }
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>Skills</span>
+              <span className="tabular-nums text-[10px] text-slate-300">
+                {pinnedSkillId ? 'PIN' : AUTOMOTIVE_DIAGNOSTIC_SKILLS.length}
+              </span>
             </button>
           </div>
 
@@ -767,13 +834,37 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
         data-active-subtab={activeSubTab}
         className="flex flex-col flex-1 min-h-0 overflow-hidden"
       >
+        {isSkillInspectorOpen && (
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+            <DiagnosticSkillInspectorPanel
+              lang={lang}
+              telemetry={telemetry}
+              activeTab={activeTab}
+              selectedSkillId={inspectedSkillId}
+              pinnedSkillId={pinnedSkillId}
+              onSelectSkill={setInspectedSkillId}
+              onChangePinnedSkill={setPinnedSkillId}
+              manualCompletedStepIds={manualCompletedStepIds}
+              onToggleManualStep={handleToggleManualStep}
+              onRunSkillPrompt={(promptText) => {
+                setIsSkillInspectorOpen(false);
+                onChangeSubTab('DIAGNOSTIC');
+                if (onVoiceTranscript) {
+                  onVoiceTranscript(promptText);
+                }
+              }}
+              onNavigateTab={onNavigateTab}
+              onClose={() => setIsSkillInspectorOpen(false)}
+            />
+          </div>
+        )}
         <div
           className={
-            activeSubTab === 'VOICE'
+            !isSkillInspectorOpen && activeSubTab === 'VOICE'
               ? 'flex flex-col flex-1 min-h-0 overflow-hidden'
               : 'hidden'
           }
-          aria-hidden={activeSubTab !== 'VOICE'}
+          aria-hidden={isSkillInspectorOpen || activeSubTab !== 'VOICE'}
         >
           <HandsFreeVoiceCoach
             isOpen={isOpen}
@@ -790,15 +881,19 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
             onNavigateTab={onNavigateTab}
             onOpenModal={onOpenModal}
             onBenchVoiceAction={onBenchVoiceAction}
+            pinnedSkillId={pinnedSkillId}
+            manualCompletedStepIds={manualCompletedStepIds}
+            onToggleManualStep={handleToggleManualStep}
+            onOpenSkillInspector={handleOpenSkillInspector}
           />
         </div>
         <div
           className={
-            activeSubTab === 'DIAGNOSTIC'
+            !isSkillInspectorOpen && activeSubTab === 'DIAGNOSTIC'
               ? 'flex flex-col flex-1 min-h-0 overflow-hidden'
               : 'hidden'
           }
-          aria-hidden={activeSubTab !== 'DIAGNOSTIC'}
+          aria-hidden={isSkillInspectorOpen || activeSubTab !== 'DIAGNOSTIC'}
         >
           <AiDiagnosticAssistantPanel
             isOpen={isOpen}
@@ -810,15 +905,20 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
             quickFillPrompt={quickFillPrompt}
             incomingVoiceTranscript={incomingDiagnosticTranscript}
             onConsumedVoiceTranscript={onConsumedDiagnosticTranscript}
+            pinnedSkillId={pinnedSkillId}
+            manualCompletedStepIds={manualCompletedStepIds}
+            onToggleManualStep={handleToggleManualStep}
+            onOpenSkillInspector={handleOpenSkillInspector}
+            onNavigateTab={onNavigateTab}
           />
         </div>
         <div
           className={
-            activeSubTab === 'KNOWLEDGE_DB'
+            !isSkillInspectorOpen && activeSubTab === 'KNOWLEDGE_DB'
               ? 'flex flex-col flex-1 min-h-0 overflow-hidden'
               : 'hidden'
           }
-          aria-hidden={activeSubTab !== 'KNOWLEDGE_DB'}
+          aria-hidden={isSkillInspectorOpen || activeSubTab !== 'KNOWLEDGE_DB'}
         >
           <KnowledgeCenterPanel compact={true} lang={lang} />
         </div>

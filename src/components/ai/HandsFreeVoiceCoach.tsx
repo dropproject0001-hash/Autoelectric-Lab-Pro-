@@ -34,8 +34,14 @@ import {
 } from '../../hooks/useHandsFreeVoice';
 import type { VoiceModalAction } from '../../services/ai/systemVoiceKnowledgeBase';
 import type { BenchVoiceSimulationAction } from '../../simulation/telemetry/efiHarnessStandard';
-import type { BenchTelemetry, BilingualLang } from '../../types/aiAssistant';
+import type {
+  BenchTelemetry,
+  BilingualLang,
+  DiagnosticSkillId,
+} from '../../types/aiAssistant';
 import type { EcuPin } from '../../types/ecu';
+import { selectAndEvaluateDiagnosticSkill } from '../../services/ai/diagnosticAgentSkills';
+import { ActiveSkillChecklistCard } from './DiagnosticSkillInspector';
 
 interface HandsFreeVoiceCoachProps {
   isOpen: boolean;
@@ -52,6 +58,10 @@ interface HandsFreeVoiceCoachProps {
   onNavigateTab?: (tab: LabTab) => void;
   onOpenModal?: (modal: VoiceModalAction) => void;
   onBenchVoiceAction?: (action: BenchVoiceSimulationAction) => void;
+  pinnedSkillId?: DiagnosticSkillId | null;
+  manualCompletedStepIds?: Set<string>;
+  onToggleManualStep?: (stepId: string) => void;
+  onOpenSkillInspector?: (skillId?: DiagnosticSkillId) => void;
 }
 
 const STATUS_META: Record<
@@ -117,6 +127,10 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
   onNavigateTab,
   onOpenModal,
   onBenchVoiceAction,
+  pinnedSkillId = null,
+  manualCompletedStepIds,
+  onToggleManualStep,
+  onOpenSkillInspector,
 }) => {
   const [selectedModuleId, setSelectedModuleId] = useState(
     activeModuleId || ACADEMY_CURRICULUM_MODULES[0].id
@@ -158,6 +172,7 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
     telemetry,
     pins,
     nodeVoltages,
+    pinnedSkillId,
     onNavigateTab,
     onOpenModal,
     onBenchVoiceAction,
@@ -234,6 +249,15 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
   const trackedEcuPart = memory.activeEcuPartNumber || convState?.activeEcu.ecuPartNumber;
   const trackedDtc = convState?.activeTopic.dtcCode;
   const trackedTurnPairs = Math.floor((convState?.turns.length ?? 0) / 2);
+
+  const liveActiveSkillEvaluation = selectAndEvaluateDiagnosticSkill({
+    query: lastTranscript || '',
+    telemetry,
+    lang,
+    activeTab,
+    pinnedSkillId: pinnedSkillId ?? lastTurn?.activeSkill?.skillId ?? null,
+    requiresEcuId: lastTurn?.requiresEcuId ?? false,
+  });
 
   // Compact Non-Blocking Floating Bar (keeps BenchLab, Pinouts, 3D Twin fully visible & interactive)
   if (!isExpanded && !embedded) {
@@ -721,6 +745,19 @@ export const HandsFreeVoiceCoach: React.FC<HandsFreeVoiceCoachProps> = ({
             </div>
           )}
         </div>
+
+        {/* Active Diagnostic Agent Skill Badge & Live Verified Checklist */}
+        <ActiveSkillChecklistCard
+          skillEvaluation={liveActiveSkillEvaluation}
+          lang={lang}
+          telemetry={telemetry}
+          compact={true}
+          manualCompletedStepIds={manualCompletedStepIds}
+          onToggleManualStep={onToggleManualStep}
+          onOpenInspector={onOpenSkillInspector}
+          onRunPrompt={(promptText) => triggerQuickCommand(promptText)}
+          onNavigateTab={onNavigateTab}
+        />
 
         {/* Collapsible IndexedDB Recent Voice History (with 1-Tap Replay & Clear) */}
         <section

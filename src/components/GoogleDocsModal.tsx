@@ -40,6 +40,12 @@ import {
   verifySignedClientDiagnosticToken,
   type GeneratedClientDiagnosticPdfResult,
 } from '../services/clientDiagnosticPdfService';
+import {
+  compileAndArchiveSessionAuditReport,
+  getActiveSessionAuditState,
+  getTechnicianShopProfile,
+  SESSION_AUDIT_RETENTION_TTL_MS,
+} from '../services/sessionAuditReportService';
 import { LOCAL_WORKSTATION_UID, saveDiagnosticLog } from '../services/benchStorageService';
 import {
   EcuPin,
@@ -51,6 +57,7 @@ import {
 import { CircuitSolution } from '../utils/circuitSolver';
 import { toSafeExternalHttpUrl } from '../utils/safeExternalUrl';
 import { GoogleDocsTab } from './workspace/GoogleDocsTab';
+import { SessionAuditVaultPanel } from './workspace/SessionAuditVaultPanel';
 import {
   GoogleSignInButton,
   WorkspaceActionConfirmDialog,
@@ -131,7 +138,9 @@ export const GoogleDocsModal: React.FC<GoogleDocsModalProps> = ({
   const [vehicleInfo, setVehicleInfo] = useState(
     () => defaultVehicleLabel || 'Universal Automotive ECU Bench'
   );
-  const [technicianName, setTechnicianName] = useState('');
+  const [technicianName, setTechnicianName] = useState(
+    () => getTechnicianShopProfile().technicianName
+  );
   const [techNotes, setTechNotes] = useState('');
   const [isSavingLog, setIsSavingLog] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -375,26 +384,75 @@ export const GoogleDocsModal: React.FC<GoogleDocsModalProps> = ({
     setIsExportingPdf(true);
     setStatusMessage(null);
     try {
-      const result = await generateSignedClientDiagnosticPdf({
+      const shopProfile = getTechnicianShopProfile();
+      const activeSession = getActiveSessionAuditState();
+      const nowMs = Date.now();
+      const endedIso = new Date(nowMs).toISOString();
+      const expiresIso = new Date(nowMs + SESSION_AUDIT_RETENTION_TTL_MS).toISOString();
+
+      // Compile, enrich Central Knowledge DB, and archive in the 3-Day Retention Vault (IndexedDB + Firestore)
+      const archived = await compileAndArchiveSessionAuditReport({
+        triggerReason: 'MANUAL_EXPORT',
+        uid: user?.uid || LOCAL_WORKSTATION_UID,
         reportTitle: reportTitle.trim() || `ECU Bench Report - ${new Date().toISOString().slice(0, 10)}`,
-        clientName: clientName.trim() || undefined,
-        workOrderNumber: workOrderNumber.trim() || undefined,
+        clientName: clientName.trim() || shopProfile.shopName || undefined,
+        workOrderNumber: workOrderNumber.trim() || shopProfile.repairOrderNumber || undefined,
         vehicleInfo: vehicleInfo.trim() || undefined,
         ecuProfileLabel: ecuProfileLabel.trim() || 'Universal ECU Bench',
-        technicianName: technicianName.trim() || undefined,
         technicianNotes: techNotes.trim() || undefined,
-        powerSupply,
-        pins,
-        wires,
-        faults,
-        multimeter,
-        circuitSolution,
+        snapshot: {
+          powerSupply,
+          multimeter,
+          circuitSolution,
+          pins,
+          wires,
+          faults,
+          ecuProfileLabel: ecuProfileLabel.trim() || 'Universal ECU Bench',
+          vehicleLabel: vehicleInfo.trim() || 'Universal Automotive ECU Bench',
+        },
+        skipBrowserDownload: true,
+        resetSessionLogAfterCompile: false,
+        nowMs,
       });
+
+      const result =
+        archived?.pdfResult ??
+        (await generateSignedClientDiagnosticPdf({
+          reportTitle: reportTitle.trim() || `ECU Bench Report - ${new Date().toISOString().slice(0, 10)}`,
+          clientName: clientName.trim() || shopProfile.shopName || undefined,
+          workOrderNumber: workOrderNumber.trim() || shopProfile.repairOrderNumber || undefined,
+          vehicleInfo: vehicleInfo.trim() || undefined,
+          ecuProfileLabel: ecuProfileLabel.trim() || 'Universal ECU Bench',
+          technicianName: technicianName.trim() || shopProfile.technicianName || undefined,
+          technicianNotes: techNotes.trim() || undefined,
+          powerSupply,
+          pins,
+          wires,
+          faults,
+          multimeter,
+          circuitSolution,
+          sessionAudit: {
+            sessionId: activeSession.sessionId,
+            triggerReason: 'MANUAL_EXPORT',
+            sessionStartedAtIso: activeSession.sessionStartedAtIso,
+            sessionEndedAtIso: endedIso,
+            sessionDurationMs: Math.max(0, nowMs - activeSession.sessionStartedAtMs),
+            retentionExpiresAtIso: expiresIso,
+            sessionSuccessStatus: 'RESOLVED',
+            shopProfile,
+            totalInteractionsLogged: activeSession.interactions.length,
+            totalTelemetryDeltasLogged: activeSession.telemetryDeltas.length,
+            interactionLog: activeSession.interactions,
+            telemetryTimeline: activeSession.telemetryDeltas,
+            enrichedKnowledgeItems: archived?.enrichment.findings || [],
+          },
+        }));
+
       const verifyCheck = await verifySignedClientDiagnosticToken(result.envelope.qrToken);
       setSignedPdfResult({ result, selfVerified: verifyCheck.valid });
       setStatusMessage({
         type: 'success',
-        text: `Generated cryptographically signed A4 PDF "${result.filename}" (${result.pageCount} page${result.pageCount > 1 ? 's' : ''}, SHA-256 sealed).`,
+        text: `Generated cryptographically signed end-to-end A4 PDF "${result.filename}" (${result.pageCount} page${result.pageCount > 1 ? 's' : ''}, SHA-256 sealed, archived in 3-Day Vault).`,
       });
     } catch (err) {
       setStatusMessage({
@@ -616,6 +674,36 @@ export const GoogleDocsModal: React.FC<GoogleDocsModalProps> = ({
           )
         ) : (
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            {/* End-to-End Session Audit Recorder, Technician/Shop Profile & 3-Day Retention Vault */}
+            <SessionAuditVaultPanel
+              uid={user?.uid}
+              snapshot={{
+                powerSupply,
+                multimeter,
+                circuitSolution,
+                pins,
+                wires,
+                faults,
+                ecuProfileLabel: ecuProfileLabel.trim() || 'Universal ECU Bench',
+                vehicleLabel: vehicleInfo.trim() || 'Universal Automotive ECU Bench',
+              }}
+              reportTitle={reportTitle}
+              clientName={clientName}
+              workOrderNumber={workOrderNumber}
+              vehicleInfo={vehicleInfo}
+              ecuProfileLabel={ecuProfileLabel}
+              technicianNotes={techNotes}
+              onProfileUpdated={(updatedProfile) => {
+                setTechnicianName(updatedProfile.technicianName);
+                if (updatedProfile.shopName && !clientName) {
+                  setClientName(updatedProfile.shopName);
+                }
+                if (updatedProfile.repairOrderNumber) {
+                  setWorkOrderNumber(updatedProfile.repairOrderNumber);
+                }
+              }}
+            />
+
             {/* Metadata Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>

@@ -25,6 +25,8 @@ import {
 } from 'lucide-react';
 import { useTrialAccess } from '../context/TrialAccessContext';
 import { generateSignedClientDiagnosticPdf } from '../services/clientDiagnosticPdfService';
+import { compileAndArchiveSessionAuditReport } from '../services/sessionAuditReportService';
+import { SessionAuditVaultPanel } from './workspace/SessionAuditVaultPanel';
 
 const UniversityLabPdfModal = React.lazy(() =>
   import('./UniversityLabPdfModal').then((m) => ({ default: m.UniversityLabPdfModal }))
@@ -113,32 +115,53 @@ export const DiagnosticReportModal: React.FC<DiagnosticReportModalProps> = ({
     }
     setIsSigningClientPdf(true);
     try {
-      await generateSignedClientDiagnosticPdf({
+      const snapshotSolution = {
+        nodeVoltages,
+        nodeResistances: {},
+        wireCurrentsMa: {},
+        supplyCurrentDrawAmps,
+        isSupplyCurrentTripped,
+        activeDTCs,
+        multimeterReading: {
+          display: multimeterReading.display,
+          value: Number.parseFloat(multimeterReading.display) || 0,
+          unit: multimeterReading.unit,
+          isOverLimit: multimeterReading.display === 'O.L',
+          isWarning: multimeterReading.isWarning,
+          warningMessage: multimeterReading.warningMessage,
+          shouldBeep: false,
+        },
+      };
+      const archived = await compileAndArchiveSessionAuditReport({
+        triggerReason: 'MANUAL_EXPORT',
         reportTitle: `ECU Bench Client Diagnostic Record - ${new Date().toISOString().slice(0, 10)}`,
         ecuProfileLabel: 'Universal ECU Bench',
-        powerSupply,
-        pins,
-        wires,
-        faults,
-        multimeter,
-        circuitSolution: {
-          nodeVoltages,
-          nodeResistances: {},
-          wireCurrentsMa: {},
-          supplyCurrentDrawAmps,
-          isSupplyCurrentTripped,
-          activeDTCs,
-          multimeterReading: {
-            display: multimeterReading.display,
-            value: Number.parseFloat(multimeterReading.display) || 0,
-            unit: multimeterReading.unit,
-            isOverLimit: multimeterReading.display === 'O.L',
-            isWarning: multimeterReading.isWarning,
-            warningMessage: multimeterReading.warningMessage,
-            shouldBeep: false,
-          },
+        snapshot: {
+          powerSupply,
+          pins,
+          wires,
+          faults,
+          multimeter,
+          circuitSolution: snapshotSolution,
+          selectedPinId,
+          ecuProfileLabel: 'Universal ECU Bench',
+          vehicleLabel: 'Universal ECU Bench',
         },
+        skipBrowserDownload: false,
+        resetSessionLogAfterCompile: false,
       });
+      if (!archived) {
+        await generateSignedClientDiagnosticPdf({
+          reportTitle: `ECU Bench Client Diagnostic Record - ${new Date().toISOString().slice(0, 10)}`,
+          ecuProfileLabel: 'Universal ECU Bench',
+          powerSupply,
+          pins,
+          wires,
+          faults,
+          multimeter,
+          circuitSolution: snapshotSolution,
+        });
+      }
     } finally {
       setIsSigningClientPdf(false);
     }
@@ -599,6 +622,37 @@ export const DiagnosticReportModal: React.FC<DiagnosticReportModalProps> = ({
                   )}
                 </div>
               )}
+
+              {/* End-to-End Session Flight Recorder & 3-Day Audit Vault */}
+              <SessionAuditVaultPanel
+                snapshot={{
+                  powerSupply,
+                  pins,
+                  wires,
+                  faults,
+                  multimeter,
+                  selectedPinId,
+                  ecuProfileLabel: 'Universal ECU Bench',
+                  vehicleLabel: 'Universal ECU Bench',
+                  circuitSolution: {
+                    nodeVoltages,
+                    nodeResistances: {},
+                    wireCurrentsMa: {},
+                    supplyCurrentDrawAmps,
+                    isSupplyCurrentTripped,
+                    activeDTCs,
+                    multimeterReading: {
+                      display: multimeterReading.display,
+                      value: Number.parseFloat(multimeterReading.display) || 0,
+                      unit: multimeterReading.unit,
+                      isOverLimit: multimeterReading.display === 'O.L',
+                      isWarning: multimeterReading.isWarning,
+                      warningMessage: multimeterReading.warningMessage,
+                      shouldBeep: false,
+                    },
+                  },
+                }}
+              />
 
               {/* Footer Certificate Note */}
               <div className="text-[10px] text-slate-500 font-sans border-t border-[#2b313c] pt-3 flex items-center justify-between">

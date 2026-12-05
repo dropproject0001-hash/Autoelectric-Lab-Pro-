@@ -299,7 +299,12 @@ export function auditEntirePcbBoardComponents(
       notes: comp.notes,
     });
     const oemMatch = oemMatches[0] || null;
-    const smdMatches = rawMarking ? decodeSmdComponentMarking(rawMarking) : [];
+    const smdMatches = rawMarking
+      ? decodeSmdComponentMarking(rawMarking, {
+          refDes: comp.refDes,
+          packageHint: [comp.packageType, comp.category].filter(Boolean).join(' ') || undefined,
+        })
+      : [];
     const smdMatch = smdMatches[0] || null;
 
     if (oemMatch) oemMatchedCount += 1;

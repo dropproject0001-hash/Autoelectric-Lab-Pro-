@@ -4,7 +4,7 @@
  */
 
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowLeftRight, ArrowUpDown, GitCompare, Layers, Pause, Play, Zap } from 'lucide-react';
+import { Activity, ArrowLeftRight, ArrowUpDown, GitCompare, Layers, Network, Pause, Play, Zap } from 'lucide-react';
 import { EcuPin, InjectedFault } from '../types/ecu';
 import { SignalGenerator } from '../simulation/signals/SignalGenerator';
 import { RackCornerScrews, RotaryEncoderDial } from './HardwareControls';
@@ -14,6 +14,12 @@ import { lazyWithRetry } from '../utils/lazyWithRetry';
 const OemOscilloscopeReferenceDrawer = lazyWithRetry(() =>
   import('./OemOscilloscopeReferenceDrawer').then((m) => ({
     default: m.OemOscilloscopeReferenceDrawer,
+  }))
+);
+
+const BusProtocolAnalyzerPanel = lazyWithRetry(() =>
+  import('./BusProtocolAnalyzerPanel').then((m) => ({
+    default: m.BusProtocolAnalyzerPanel,
   }))
 );
 import {
@@ -96,6 +102,8 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
   const [isRunning, setIsRunning] = useState(true);
   const [phosphorEnabled, setPhosphorEnabled] = useState(true);
   const [isOemDrawerOpen, setIsOemDrawerOpen] = useState(false);
+  const [showProtocolAnalyzer, setShowProtocolAnalyzer] = useState(false);
+  const [showMathDiffTrace, setShowMathDiffTrace] = useState(true);
   const [voltDiv, setVoltDiv] = useState(1.0);
   const [timeDiv, setTimeDiv] = useState(1.0);
   const [activeSignal, setActiveSignal] = useState<ScopeSignalMode>(selectedSignal);
@@ -445,6 +453,7 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     triggerSource,
     triggerMode,
     phosphorEnabled,
+    showMathDiffTrace,
   });
 
   drawParamsRef.current = {
@@ -484,6 +493,7 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     triggerSource,
     triggerMode,
     phosphorEnabled,
+    showMathDiffTrace,
   };
 
   const drawFrameRef = useRef<(() => void) | null>(null);
@@ -921,6 +931,17 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
             else ctx.lineTo(x, canLowBuf[x]);
           }
         });
+        // MATH Channel: V_diff = CAN_H − CAN_L (Cyan)
+        if (p.showMathDiffTrace) {
+          strokeFineBeam('#06b6d4', () => {
+            for (let x = 0; x < width; x++) {
+              const diffPy = projectY(halfH + 46) - (canLowBuf[x] - canHighBuf[x]) * 0.45;
+              if (x === 0) ctx.moveTo(x, diffPy);
+              else ctx.lineTo(x, diffPy);
+            }
+          });
+          drawEdgeMarker('M', projectY(halfH + 46), '#06b6d4');
+        }
         drawEdgeMarker('1', projectY(halfH - 20), canHardFault ? '#f05252' : '#e5a93c');
         drawEdgeMarker('2', projectY(halfH + 20), canHardFault ? '#f05252' : '#4ade80');
       } else if (p.activeSignal === 'INJECTOR_PWM') {
@@ -1316,6 +1337,35 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
           >
             <span className={`dso-micro-led ${phosphorEnabled ? 'dso-micro-led-green' : ''}`} />
             <span>PHOSPHOR {phosphorEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-crt-math-diff-btn"
+            onClick={() => setShowMathDiffTrace((prev) => !prev)}
+            aria-pressed={showMathDiffTrace}
+            title="Toggle live MATH (CH1 − CH2) differential voltage trace on CRT"
+            className={`dso-alloy-frame px-2 py-1 text-[10px] font-instrument-num rounded-[5px] flex items-center gap-1.5 font-semibold uppercase transition cursor-pointer whitespace-nowrap ${
+              showMathDiffTrace ? 'text-cyan-300 border-cyan-500/50' : 'text-[#c9d3de] hover:text-white'
+            }`}
+          >
+            <span>MATH (A−B) {showMathDiffTrace ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-scope-protocol-lab-btn"
+            onClick={() => setShowProtocolAnalyzer((prev) => !prev)}
+            aria-pressed={showProtocolAnalyzer}
+            title="Open CAN-FD / LIN / SENT Bus Protocol Decoder & Network Topology Fault Simulator"
+            className={`dso-alloy-frame px-2.5 py-1 text-[10px] font-instrument-num rounded-[5px] flex items-center gap-1.5 font-semibold uppercase transition cursor-pointer whitespace-nowrap ${
+              showProtocolAnalyzer
+                ? 'text-cyan-300 border-cyan-400 bg-cyan-950/40'
+                : 'text-[#e2e8f0] hover:border-[#9fb0c4]'
+            }`}
+          >
+            <Network className="w-3 h-3 text-cyan-400" />
+            <span>CAN-FD / LIN / SENT LAB</span>
           </button>
 
           <button
@@ -1762,6 +1812,19 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
           </strong>
         </div>
       </div>
+
+      {/* Embedded CAN-FD / LIN / SENT Bus Protocol Decoder & Network Topology Fault Simulator */}
+      {showProtocolAnalyzer && (
+        <Suspense fallback={null}>
+          <BusProtocolAnalyzerPanel
+            isPowerOn={isPowerOn}
+            hasCanFault={hasCanFault}
+            rpm={activeRpm}
+            nodeVoltages={nodeVoltages}
+            compact
+          />
+        </Suspense>
+      )}
 
       {/* Slide-Over OEM Reference Waveforms Drawer (lazy-loaded when opened) */}
       {isOemDrawerOpen && (

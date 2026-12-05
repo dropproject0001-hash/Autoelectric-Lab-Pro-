@@ -36,6 +36,11 @@ import {
   getCachedWorkspaceAccessToken,
   signInForGoogleWorkspace,
 } from '../services/googleWorkspaceAuth';
+import {
+  compileAndArchiveSessionAuditReport,
+  purgeExpiredSessionAuditReports,
+  syncTechnicianShopProfileFromAuth,
+} from '../services/sessionAuditReportService';
 
 export interface AuthErrorDetails {
   code: string;
@@ -278,9 +283,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setAuthError(null);
     setAuthErrorDetails(null);
+    syncTechnicianShopProfileFromAuth(signedInUser);
     await ensureUserProfileDocument(signedInUser).catch(() => {});
     await promoteLocalWorkstationFaultSequencesToUser(signedInUser.uid).catch(() => 0);
     await flushQueuedBenchSync(signedInUser.uid).catch(() => {});
+    await purgeExpiredSessionAuditReports(signedInUser.uid).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -408,6 +415,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const signOutUser = useCallback(async () => {
+    // Automatically compile and archive the end-to-end session PDF report before signing out
+    await compileAndArchiveSessionAuditReport({
+      triggerReason: 'USER_LOGOUT',
+      uid: user?.uid,
+      skipBrowserDownload: true,
+      resetSessionLogAfterCompile: true,
+    }).catch(() => null);
+
     cancelScheduledBenchSyncRetries(user?.uid);
     setAuthError(null);
     setAuthErrorDetails(null);

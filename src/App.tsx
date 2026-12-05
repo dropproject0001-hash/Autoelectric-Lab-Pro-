@@ -93,6 +93,13 @@ import { FloatingVoiceKnowledgeFab } from './components/ai/FloatingVoiceKnowledg
 import { BenchLaboratoryStatusBar } from './components/BenchLaboratoryStatusBar';
 import { resolveDynamicVehicleEcuConfiguration } from './services/vehicleConfigEngine';
 import { resolveAcademyPermissionsClientFallback } from './services/academyRbacService';
+import {
+  attachGlobalSessionClickTracker,
+  compileAndArchiveSessionAuditReport,
+  purgeExpiredSessionAuditReports,
+  recordSessionInteraction,
+  recordSessionTelemetrySnapshot,
+} from './services/sessionAuditReportService';
 import type { LabModule } from './data/academy/universityCurriculum';
 import type { BilingualLang } from './types/aiAssistant';
 import type { BenchVoiceSimulationAction } from './simulation/telemetry/efiHarnessStandard';
@@ -1116,6 +1123,45 @@ function AuthorizedBenchLabWorkspace({
     bilingualLang
   );
 
+  // Continuous Session Audit Recorder: Global Click Listener, 3-Day TTL Purge & Debounced Telemetry Deltas
+  const activeTabAuditRef = useRef<LabTab>(activeTab);
+  useEffect(() => {
+    activeTabAuditRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    const detachClickTracker = attachGlobalSessionClickTracker(() => activeTabAuditRef.current);
+    void purgeExpiredSessionAuditReports(activeStorageUid).catch(() => {});
+    return () => detachClickTracker();
+  }, [activeStorageUid]);
+
+  useEffect(() => {
+    recordSessionTelemetrySnapshot({
+      powerSupply,
+      multimeter,
+      circuitSolution,
+      pins,
+      wires,
+      faults,
+      selectedPinId,
+      ecuProfileLabel: selectedEcuProfileObj
+        ? `${selectedEcuProfileObj.brandName} ${selectedEcuProfileObj.modelName}`
+        : 'Universal ECU Bench',
+      vehicleLabel: `${selectedBrandKey} ${selectedModelName}`.trim() || 'Universal ECU Bench',
+    });
+  }, [
+    powerSupply,
+    multimeter,
+    circuitSolution,
+    pins,
+    wires,
+    faults,
+    selectedPinId,
+    selectedEcuProfileObj,
+    selectedBrandKey,
+    selectedModelName,
+  ]);
+
   const handleOpenAiDiagnosticPanel = useCallback((prefillQuery?: string) => {
     if (prefillQuery && prefillQuery.trim()) {
       setAiVoiceTranscript(prefillQuery.trim());
@@ -1345,6 +1391,19 @@ function AuthorizedBenchLabWorkspace({
 
   // Reset entire laboratory to pristine factory state (PSU output OFF by default for electrical safety)
   const handleResetLab = useCallback(() => {
+    recordSessionInteraction({
+      category: 'LIFECYCLE',
+      targetLabel: 'Reset Laboratory Bench',
+      actionSummary: 'Triggered full bench reset — compiling and archiving session PDF report',
+      workspaceTab: activeTabAuditRef.current,
+    });
+    void compileAndArchiveSessionAuditReport({
+      triggerReason: 'BENCH_RESET',
+      uid: activeStorageUid,
+      skipBrowserDownload: true,
+      resetSessionLogAfterCompile: true,
+    }).catch(() => null);
+
     stopRpmEmulatorAudio();
     preBenchGateBypassedRef.current = false;
     setPreBenchGateBypassed(false);
@@ -1376,7 +1435,7 @@ function AuthorizedBenchLabWorkspace({
       rangeAuto: true,
       holdValue: false,
     });
-  }, []);
+  }, [activeStorageUid]);
 
   // Restore saved bench session into live MNA state (always force safe STOPPED transport on restore)
   const handleLoadBenchSession = useCallback(
@@ -1877,6 +1936,7 @@ function AuthorizedBenchLabWorkspace({
         onNavigateTab={setActiveTab}
         onOpenAcademy={() => setShowAcademyCurriculum(true)}
         onOpenHistoryModal={() => setShowCloudModal(true)}
+        onOpenSessionAuditVault={() => setShowDocsModal(true)}
         onOpenAiAssistant={() => {
           setUnifiedAiSubTab('DIAGNOSTIC');
           setShowUnifiedAiDrawer(true);

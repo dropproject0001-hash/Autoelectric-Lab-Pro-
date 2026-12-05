@@ -27,16 +27,20 @@ import type {
   AiDiagnosticResult,
   BenchTelemetry,
   BilingualLang,
+  DiagnosticSkillId,
   DiagnosticStepCard,
   LocalDiagnosticContextState,
 } from '../../types/aiAssistant';
+import type { LabTab } from '../LabTopNav';
 import { queryAiDiagnosticRouter } from '../../services/ai/aiRouter';
+import { selectAndEvaluateDiagnosticSkill } from '../../services/ai/diagnosticAgentSkills';
 import {
   createLocalConversationState,
   resetLocalConversationState,
 } from '../../services/ai/localConversationEngine';
 import { runOfflineDiagnosticEngine } from '../../services/ai/offlineEngine';
 import { isLiveTelemetryQuery } from '../../services/ai/voiceInteractionCache';
+import { ActiveSkillChecklistCard } from './DiagnosticSkillInspector';
 
 interface AiDiagnosticAssistantPanelProps {
   isOpen: boolean;
@@ -48,6 +52,11 @@ interface AiDiagnosticAssistantPanelProps {
   quickFillPrompt: string;
   incomingVoiceTranscript?: string | null;
   onConsumedVoiceTranscript?: () => void;
+  pinnedSkillId?: DiagnosticSkillId | null;
+  manualCompletedStepIds?: Set<string>;
+  onToggleManualStep?: (stepId: string) => void;
+  onOpenSkillInspector?: (skillId?: DiagnosticSkillId) => void;
+  onNavigateTab?: (tab: LabTab) => void;
 }
 
 function getCardStyles(card: DiagnosticStepCard): {
@@ -86,6 +95,11 @@ export const AiDiagnosticAssistantPanel: React.FC<AiDiagnosticAssistantPanelProp
   quickFillPrompt,
   incomingVoiceTranscript,
   onConsumedVoiceTranscript,
+  pinnedSkillId = null,
+  manualCompletedStepIds,
+  onToggleManualStep,
+  onOpenSkillInspector,
+  onNavigateTab,
 }) => {
   const [query, setQuery] = useState('');
   const [preferOfflineMode, setPreferOfflineMode] = useState(false);
@@ -117,6 +131,7 @@ export const AiDiagnosticAssistantPanel: React.FC<AiDiagnosticAssistantPanelProp
           forceOffline: preferOfflineMode,
           conversationState: overrideState ?? conversationStateRef.current,
           includeUnverifiedDb: false,
+          pinnedSkillId,
         });
         setResult(res);
         if (res.updatedConversationState) {
@@ -127,7 +142,7 @@ export const AiDiagnosticAssistantPanel: React.FC<AiDiagnosticAssistantPanelProp
         setIsRunning(false);
       }
     },
-    [lang, telemetry, preferOfflineMode]
+    [lang, telemetry, preferOfflineMode, pinnedSkillId]
   );
 
   useEffect(() => {
@@ -155,6 +170,7 @@ export const AiDiagnosticAssistantPanel: React.FC<AiDiagnosticAssistantPanelProp
       telemetry,
       conversationState: conversationStateRef.current,
       includeUnverifiedDb: false,
+      pinnedSkillId,
     })
       .then((refreshed) => {
         if (seq !== autoSyncSeqRef.current) return;
@@ -170,7 +186,7 @@ export const AiDiagnosticAssistantPanel: React.FC<AiDiagnosticAssistantPanelProp
       .catch(() => {
         // Non-blocking fallback: live drift banner remains visible for manual re-sync
       });
-  }, [isOpen, result, isRunning, benchSummaryText, lang, telemetry]);
+  }, [isOpen, result, isRunning, benchSummaryText, lang, telemetry, pinnedSkillId]);
 
   if (!isOpen) return null;
 
@@ -216,6 +232,21 @@ export const AiDiagnosticAssistantPanel: React.FC<AiDiagnosticAssistantPanelProp
   ]
     .filter(Boolean)
     .join(' ');
+
+  const liveActiveSkillEvaluation = selectAndEvaluateDiagnosticSkill({
+    query:
+      lastAnalyzedQueryRef.current ||
+      query ||
+      result?.subject ||
+      quickFillPrompt ||
+      '',
+    telemetry,
+    lang,
+    pinnedSkillId: pinnedSkillId ?? result?.activeSkill?.skillId ?? null,
+    requiresEcuId:
+      result?.requiresEcuId ||
+      conversationState.pendingResolution.waitingFor === 'ECU_ID',
+  });
 
   return (
     <div
@@ -389,8 +420,23 @@ export const AiDiagnosticAssistantPanel: React.FC<AiDiagnosticAssistantPanelProp
         )}
       </div>
 
-      {/* Scrollable Results Area: Multi-Turn Thread, ECU Prompt & 3 Structured Repair Step Cards */}
+      {/* Scrollable Results Area: Active Agent Skill Checklist, Multi-Turn Thread, ECU Prompt & 3 Structured Repair Step Cards */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {/* Live Reactive Agent Skill Badge & Verified Checklist */}
+        <ActiveSkillChecklistCard
+          skillEvaluation={liveActiveSkillEvaluation}
+          lang={lang}
+          telemetry={telemetry}
+          manualCompletedStepIds={manualCompletedStepIds}
+          onToggleManualStep={onToggleManualStep}
+          onOpenInspector={onOpenSkillInspector}
+          onRunPrompt={(promptText) => {
+            setQuery(promptText);
+            void runDiagnosis(promptText);
+          }}
+          onNavigateTab={onNavigateTab}
+        />
+
         {/* Collapsible Multi-Turn Conversation Thread (shown once >= 2 user turns exist) */}
         {conversationState.turns.length > 2 && (
           <section

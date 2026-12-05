@@ -11,6 +11,8 @@ import type {
   AiTierMetadata,
   BenchTelemetry,
   BilingualLang,
+  DiagnosticSkillEvaluation,
+  DiagnosticSkillId,
   LocalDiagnosticContextState,
 } from '../../types/aiAssistant';
 import {
@@ -19,6 +21,10 @@ import {
   type GeminiChatRole,
   type StructuredAiHttpError,
 } from '../geminiIntelligenceService';
+import {
+  buildActiveSkillPromptSection,
+  selectAndEvaluateDiagnosticSkill,
+} from './diagnosticAgentSkills';
 import {
   buildContextAwareFollowUpPrompts,
   commitConversationTurn,
@@ -551,6 +557,22 @@ export function getTierMetadata(tierId: AiTierId): AiTierMetadata {
  * Switches BEFORE hitting hard quota limits, skips cooled-down tiers/models,
  * and avoids amplifying server rate-limit errors.
  */
+function applyLiveInterlockToSafetyWarning(
+  baseWarning: string,
+  activeSkill: DiagnosticSkillEvaluation,
+  lang: BilingualLang
+): string {
+  if (!activeSkill.hasBlockingInterlock) return baseWarning;
+  const firstBlock = activeSkill.safetyInterlocks.find(
+    (i) => i.triggered && i.severity === 'BLOCK'
+  );
+  if (!firstBlock) return baseWarning;
+  const msg = lang === 'TL' ? firstBlock.messageTL : firstBlock.messageEN;
+  return baseWarning.includes(firstBlock.reasonCode)
+    ? baseWarning
+    : `[${firstBlock.reasonCode}] ${msg} — ${baseWarning}`;
+}
+
 export async function queryAiDiagnosticRouter(params: {
   query: string;
   lang: BilingualLang;
@@ -560,6 +582,7 @@ export async function queryAiDiagnosticRouter(params: {
   bypassInteractionCache?: boolean;
   conversationState?: LocalDiagnosticContextState;
   includeUnverifiedDb?: boolean;
+  pinnedSkillId?: DiagnosticSkillId | null;
 }): Promise<AiDiagnosticResult> {
   const {
     query,
@@ -570,6 +593,7 @@ export async function queryAiDiagnosticRouter(params: {
     bypassInteractionCache = false,
     conversationState,
     includeUnverifiedDb = false,
+    pinnedSkillId,
   } = params;
 
   const trimmedQuery = query.trim();
@@ -611,6 +635,7 @@ export async function queryAiDiagnosticRouter(params: {
       telemetry,
       conversationState,
       includeUnverifiedDb,
+      pinnedSkillId,
     });
     emitStatus({
       activeTier: 'OFFLINE_AI',
@@ -624,6 +649,14 @@ export async function queryAiDiagnosticRouter(params: {
       attemptTrail: [{ tier: 'OFFLINE_AI', outcome: 'SUCCESS', reason: 'ECU ID gate triggered' }],
     };
   }
+
+  const liveSkill = selectAndEvaluateDiagnosticSkill({
+    query: effectiveQuery || trimmedQuery,
+    telemetry,
+    lang,
+    pinnedSkillId,
+    requiresEcuId: false,
+  });
 
   // Check IndexedDB Voice/Diagnostic Interaction Cache & Local-First Knowledge DB BEFORE invoking online APIs
   // (works both online AND offline; strictly bypasses live bench telemetry & multi-turn continuations)
@@ -666,11 +699,22 @@ export async function queryAiDiagnosticRouter(params: {
         tierUsed: effectiveTier,
         tierLabel: getTierMetadata(effectiveTier).label,
         sourceProvenance: 'LOCAL_VERIFIED_CACHE',
+        cards: liveSkill.hasBlockingInterlock
+          ? cachedHit.diagnosticResult.cards.map((card) =>
+              card.stepNumber === 1
+                ? {
+                    ...card,
+                    body: applyLiveInterlockToSafetyWarning(card.body, liveSkill, lang),
+                  }
+                : card
+            )
+          : cachedHit.diagnosticResult.cards,
         cachedLocally: true,
         servedFromInteractionCache: true,
         cacheHitCount: cachedHit.hitCount,
         attemptTrail: cacheTrail,
         benchSnapshotSummary: benchContextText,
+        activeSkill: liveSkill,
         createdAt: hitNow,
       };
     }
@@ -722,7 +766,7 @@ export async function queryAiDiagnosticRouter(params: {
         cards: buildThreeRepairStepCards({
           lang,
           subject: kbRecord.subject,
-          safetyWarning: kbRecord.safetyWarning,
+          safetyWarning: applyLiveInterlockToSafetyWarning(kbRecord.safetyWarning, liveSkill, lang),
           rootCause: kbRecord.rootCauseSummary,
           verificationAction: kbRecord.verificationStep,
           telemetry,
@@ -737,6 +781,7 @@ export async function queryAiDiagnosticRouter(params: {
         evidenceStatus: kbRecord.evidenceStatus || 'VALID',
         cacheHitCount: kbRecord.hitCount,
         benchSnapshotSummary: benchContextText,
+        activeSkill: liveSkill,
         createdAt: hitNow,
       };
     }
@@ -798,13 +843,12 @@ export async function queryAiDiagnosticRouter(params: {
       recordAttemptTimestamp(tier.id, nowMs, useModelPoolTracking);
 
       try {
+        const skillPromptSection = buildActiveSkillPromptSection(liveSkill, lang);
         const res = await transport({
           tier,
           query: effectiveQuery,
           lang,
-          benchContextText: resolvedTurn.resolvedContextSummary
-            ? `${benchContextText} | Context: ${resolvedTurn.resolvedContextSummary}`
-            : benchContextText,
+          benchContextText: `${resolvedTurn.resolvedContextSummary ? `${benchContextText} | Context: ${resolvedTurn.resolvedContextSummary}` : benchContextText}\n\n${skillPromptSection}`,
           timeoutMs,
         });
 
@@ -935,7 +979,7 @@ export async function queryAiDiagnosticRouter(params: {
           cards: buildThreeRepairStepCards({
             lang,
             subject,
-            safetyWarning: parsed.safetyWarning,
+            safetyWarning: applyLiveInterlockToSafetyWarning(parsed.safetyWarning, liveSkill, lang),
             rootCause: parsed.rootCause,
             verificationAction: parsed.verificationAction,
             telemetry,
@@ -960,6 +1004,7 @@ export async function queryAiDiagnosticRouter(params: {
           }),
           resolvedContextSummary: resolvedTurn.resolvedContextSummary,
           updatedConversationState,
+          activeSkill: liveSkill,
         };
 
         if (!liveTelemetryQuery && cacheOutcome.saved) {
@@ -1068,6 +1113,7 @@ export async function queryAiDiagnosticRouter(params: {
     telemetry,
     conversationState,
     includeUnverifiedDb,
+    pinnedSkillId,
   });
 
   const nowAfterOffline = Date.now();

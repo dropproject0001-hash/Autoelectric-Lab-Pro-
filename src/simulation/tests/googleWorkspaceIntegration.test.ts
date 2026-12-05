@@ -232,7 +232,7 @@ async function main() {
     assert.equal(appletConfig.projectId, 'gen-lang-client-0822907731');
     assert.equal(
       appletConfig.firestoreDatabaseId,
-      'ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828'
+      'ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82'
     );
     assert.equal(firebaserc.projects.default, appletConfig.projectId);
     assert.equal(firebaseJson.firestore.database, appletConfig.firestoreDatabaseId);

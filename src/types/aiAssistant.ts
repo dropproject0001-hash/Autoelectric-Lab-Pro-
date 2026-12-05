@@ -279,6 +279,69 @@ export interface AiDiagnosticResult {
   suggestedFollowUps?: string[];
   resolvedContextSummary?: string;
   updatedConversationState?: LocalDiagnosticContextState;
+  /** Active Automotive Diagnostic Agent Skill & live evaluated checklist */
+  activeSkill?: DiagnosticSkillEvaluation;
+}
+
+export type DiagnosticSkillId =
+  | 'mna-circuit-voltage-drop'
+  | 'oscilloscope-ckp-cmp-can'
+  | 'ecu-pinout-fuse-relay'
+  | 'pcb-driver-regulator'
+  | 'power-dist-lighting-harness';
+
+export type DiagnosticSkillDomain =
+  | 'CIRCUIT_MNA'
+  | 'OSCILLOSCOPE_SIGNAL'
+  | 'ECU_PINOUT_FUSE'
+  | 'PCB_HARDWARE'
+  | 'POWER_LIGHTING';
+
+export type DiagnosticSkillStepStatus = 'VERIFIED' | 'PENDING' | 'BLOCKED' | 'CAUTION';
+
+export interface DiagnosticSkillChecklistItem {
+  id: string;
+  stepNumber: number;
+  titleEN: string;
+  titleTL: string;
+  detailEN: string;
+  detailTL: string;
+  status: DiagnosticSkillStepStatus;
+  telemetryEvidence?: string;
+  safetyReasonCode?: string;
+  actionPrompt?: string;
+  actionTab?: string;
+  benchActionCommand?: string;
+}
+
+export interface DiagnosticSkillSafetyInterlock {
+  id: string;
+  severity: 'BLOCK' | 'CAUTION';
+  reasonCode: string;
+  messageEN: string;
+  messageTL: string;
+  triggered: boolean;
+}
+
+export interface DiagnosticSkillEvaluation {
+  skillId: DiagnosticSkillId;
+  name: string;
+  shortBadge: string;
+  domain: DiagnosticSkillDomain;
+  version: string;
+  summaryEN: string;
+  summaryTL: string;
+  matchConfidence: number;
+  matchReason: string;
+  isManualPinned?: boolean;
+  requiredInstruments: string[];
+  authoritativeStores: string[];
+  safetyInterlocks: DiagnosticSkillSafetyInterlock[];
+  hasBlockingInterlock: boolean;
+  checklist: DiagnosticSkillChecklistItem[];
+  verifiedCount: number;
+  totalSteps: number;
+  skillMarkdown: string;
 }
 
 export interface VerifiedKnowledgeRecord {

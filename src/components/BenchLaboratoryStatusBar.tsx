@@ -44,6 +44,7 @@ export interface BenchLaboratoryStatusBarProps {
   onOpenAcademy: () => void;
   onOpenHistoryModal: () => void;
   onOpenAiAssistant: () => void;
+  onOpenSessionAuditVault?: () => void;
 }
 
 export const BenchLaboratoryStatusBar: React.FC<BenchLaboratoryStatusBarProps> = ({
@@ -64,6 +65,7 @@ export const BenchLaboratoryStatusBar: React.FC<BenchLaboratoryStatusBarProps> =
   onOpenAcademy,
   onOpenHistoryModal,
   onOpenAiAssistant,
+  onOpenSessionAuditVault,
 }) => {
   const [expandedSpec, setExpandedSpec] = useState(false);
 
@@ -234,6 +236,19 @@ export const BenchLaboratoryStatusBar: React.FC<BenchLaboratoryStatusBarProps> =
             <History className="h-3 w-3 text-[#19C8F5]" />
             <span>History ({savedHistoryCount})</span>
           </button>
+
+          {onOpenSessionAuditVault && (
+            <button
+              type="button"
+              data-testid="open-session-pdf-vault-btn"
+              onClick={onOpenSessionAuditVault}
+              className="inline-flex items-center gap-1 rounded-md border border-[#20D889]/55 bg-[#082218] px-2.5 py-1 font-bold text-[#8DF0C1] hover:border-[#20D889] whitespace-nowrap cursor-pointer"
+              title="Open End-to-End Session Audit PDF Compiler, Shop Profile & 3-Day Retention Vault"
+            >
+              <FileText className="h-3 w-3 text-[#20D889]" />
+              <span>Session PDF Vault</span>
+            </button>
+          )}
 
           <button
             type="button"

@@ -670,6 +670,62 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSessionAuditReportDoc(data, userId, reportId) {
+      return data.keys().hasAll([
+          'id', 'reportId', 'sessionId', 'ownerId', 'triggerReason', 'sessionSuccessStatus',
+          'createdAtMs', 'expiresAtMs', 'sessionStartedAtIso', 'sessionEndedAtIso', 'sessionDurationMs',
+          'reportTitle', 'vehicleInfo', 'ecuProfileLabel', 'workOrderNumber',
+          'technicianName', 'technicianEmail', 'certificationLevel',
+          'shopName', 'shopAddress', 'shopPhone', 'bayIdentifier',
+          'interactionCount', 'telemetryDeltaCount', 'enrichedKnowledgeCount',
+          'interactionDigest', 'telemetryDigest', 'enrichedKnowledgeItems',
+          'sha256Hash', 'filename', 'pageCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'reportId', 'sessionId', 'ownerId', 'triggerReason', 'sessionSuccessStatus',
+          'createdAtMs', 'expiresAtMs', 'sessionStartedAtIso', 'sessionEndedAtIso', 'sessionDurationMs',
+          'reportTitle', 'vehicleInfo', 'ecuProfileLabel', 'workOrderNumber',
+          'technicianName', 'technicianEmail', 'certificationLevel',
+          'shopName', 'shopAddress', 'shopPhone', 'bayIdentifier',
+          'interactionCount', 'telemetryDeltaCount', 'enrichedKnowledgeCount',
+          'interactionDigest', 'telemetryDigest', 'enrichedKnowledgeItems',
+          'sha256Hash', 'filename', 'pageCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == reportId &&
+        isValidId(data.reportId) && data.reportId == reportId &&
+        data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64 &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.triggerReason in ['SESSION_FINISH', 'BENCH_RESET', 'USER_LOGOUT', 'MANUAL_EXPORT'] &&
+        data.sessionSuccessStatus in ['RESOLVED', 'PARTIAL', 'UNRESOLVED', 'TRAINING_COMPLETE'] &&
+        data.createdAtMs is int && data.createdAtMs >= 0 &&
+        data.expiresAtMs is int && data.expiresAtMs == data.createdAtMs + 259200000 &&
+        data.sessionStartedAtIso is string && data.sessionStartedAtIso.size() >= 1 && data.sessionStartedAtIso.size() <= 40 &&
+        data.sessionEndedAtIso is string && data.sessionEndedAtIso.size() >= 1 && data.sessionEndedAtIso.size() <= 40 &&
+        data.sessionDurationMs is int && data.sessionDurationMs >= 0 && data.sessionDurationMs <= 86400000 &&
+        data.reportTitle is string && data.reportTitle.size() >= 1 && data.reportTitle.size() <= 120 &&
+        data.vehicleInfo is string && data.vehicleInfo.size() >= 1 && data.vehicleInfo.size() <= 120 &&
+        data.ecuProfileLabel is string && data.ecuProfileLabel.size() >= 1 && data.ecuProfileLabel.size() <= 120 &&
+        data.workOrderNumber is string && data.workOrderNumber.size() >= 1 && data.workOrderNumber.size() <= 40 &&
+        data.technicianName is string && data.technicianName.size() >= 1 && data.technicianName.size() <= 80 &&
+        data.technicianEmail is string && data.technicianEmail.size() >= 1 && data.technicianEmail.size() <= 120 &&
+        data.certificationLevel is string && data.certificationLevel.size() >= 1 && data.certificationLevel.size() <= 80 &&
+        data.shopName is string && data.shopName.size() <= 80 &&
+        data.shopAddress is string && data.shopAddress.size() <= 120 &&
+        data.shopPhone is string && data.shopPhone.size() <= 40 &&
+        data.bayIdentifier is string && data.bayIdentifier.size() <= 32 &&
+        data.interactionCount is int && data.interactionCount >= 0 && data.interactionCount <= 10000 &&
+        data.telemetryDeltaCount is int && data.telemetryDeltaCount >= 0 && data.telemetryDeltaCount <= 10000 &&
+        data.enrichedKnowledgeCount is int && data.enrichedKnowledgeCount >= 0 && data.enrichedKnowledgeCount <= 100 &&
+        data.interactionDigest is list && data.interactionDigest.size() <= 40 &&
+        data.telemetryDigest is list && data.telemetryDigest.size() <= 40 &&
+        data.enrichedKnowledgeItems is list && data.enrichedKnowledgeItems.size() <= 20 &&
+        data.sha256Hash is string && data.sha256Hash.size() == 64 &&
+        data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 120 &&
+        data.pageCount is int && data.pageCount >= 1 && data.pageCount <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Users private profile (PII isolated strictly to verified owner)
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerified() && isOwner(userId);
@@ -1151,6 +1207,35 @@ service cloud.firestore {
             'notes', 'totalDevicesUsed', 'totalActivations', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(trialId) && isVerified() && isOwner(userId);
+      }
+
+      // 3-Day Retained End-to-End Session Audit PDF Reports
+      match /sessionAuditReports/{reportId} {
+        allow get: if isValidId(userId) && isValidId(reportId) && isVerified() && isOwner(userId);
+        allow list: if isVerified() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(reportId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidSessionAuditReportDoc(incoming(), userId, reportId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(reportId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidSessionAuditReportDoc(incoming(), userId, reportId) &&
+          incoming().id == existing().id &&
+          incoming().reportId == existing().reportId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAtMs == existing().createdAtMs &&
+          incoming().expiresAtMs == existing().expiresAtMs &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'sessionSuccessStatus', 'reportTitle', 'technicianName', 'technicianEmail',
+            'certificationLevel', 'shopName', 'shopAddress', 'shopPhone', 'bayIdentifier',
+            'enrichedKnowledgeCount', 'enrichedKnowledgeItems', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(reportId) && isVerified() && isOwner(userId);
       }
     }
 
