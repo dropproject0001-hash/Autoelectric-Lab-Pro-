@@ -5,7 +5,8 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion } from 'motion/react';
+import { useSafeReducedMotion } from '../utils/useSafeReducedMotion';
 import {
   Activity,
   Ban,
@@ -113,7 +114,7 @@ export const AdminLicenseModal: React.FC<AdminLicenseModalProps> = ({
   onClose,
   initialTab,
 }) => {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useSafeReducedMotion();
   const { user: googleUser, signInWithGoogle, isSigningIn } = useAuth();
   const {
     accessMode,

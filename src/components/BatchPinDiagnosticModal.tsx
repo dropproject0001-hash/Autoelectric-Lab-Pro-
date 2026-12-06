@@ -5,7 +5,8 @@
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion } from 'motion/react';
+import { useSafeReducedMotion } from '../utils/useSafeReducedMotion';
 import {
   X,
   Play,
@@ -138,7 +139,7 @@ export const BatchPinDiagnosticModal: React.FC<BatchPinDiagnosticModalProps> = (
   autoRunNonce = 0,
   onAttachContinuityProbe,
 }) => {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useSafeReducedMotion();
   const [testMode, setTestMode] = useState<BatchPinTestMode>(initialMode);
   const [internalSelectedIds, setInternalSelectedIds] = useState<string[]>(() =>
     pins.map((p) => p.id)

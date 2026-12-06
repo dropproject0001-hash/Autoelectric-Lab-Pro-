@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
-import { useMotionValueEvent, useReducedMotion, useSpring } from 'motion/react';
+import { useMotionValueEvent, useSpring } from 'motion/react';
+import { useSafeReducedMotion } from '../../utils/useSafeReducedMotion';
 
 export interface GaugeSpringConfig {
   stiffness?: number;
@@ -94,7 +95,7 @@ export function useDampedGaugeMotion({
   arcPathLengthUnits = 1000,
   springConfig = DEFAULT_GAUGE_SPRING,
 }: UseDampedGaugeMotionOptions) {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useSafeReducedMotion();
   const targetNormalized = computeNormalizedGaugeRatio(value, min, max);
 
   const springNormalized = useSpring(targetNormalized, {

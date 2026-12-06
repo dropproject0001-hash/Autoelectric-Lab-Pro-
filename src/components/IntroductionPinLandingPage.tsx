@@ -4,7 +4,8 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion } from 'motion/react';
+import { useSafeReducedMotion } from '../utils/useSafeReducedMotion';
 import {
   AlertTriangle,
   ArrowRight,
@@ -128,7 +129,7 @@ function formatShortTime(ms: number | null): string {
 }
 
 export const IntroductionPinLandingPage: React.FC = () => {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useSafeReducedMotion();
   const {
     user: googleUser,
     signInWithGoogle,

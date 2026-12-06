@@ -5,7 +5,8 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useSafeReducedMotion } from '../utils/useSafeReducedMotion';
 import {
   Cpu,
   FileDown,
@@ -46,7 +47,7 @@ export const CredentialsModal: React.FC<CredentialsModalProps> = ({
 }) => {
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useSafeReducedMotion();
   const { user: googleUser } = useAuth();
   const { isAdminUnlocked, isMasterAdminOrOwner } = useTrialAccess();
   const canDownloadSystemBlueprint =

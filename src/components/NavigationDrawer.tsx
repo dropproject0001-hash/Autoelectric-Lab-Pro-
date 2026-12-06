@@ -5,7 +5,8 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useSafeReducedMotion } from '../utils/useSafeReducedMotion';
 import {
   BookOpen,
   Bot,
@@ -283,7 +284,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 }) => {
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useSafeReducedMotion();
   const { effectsMode, setEffectsMode } = useUiEffectsMode();
   const effectiveEffectsMode: UiEffectsMode = shouldReduceMotion ? 'reduced' : effectsMode;
   const effectsMeta = getUiEffectsModeMeta(effectsMode);

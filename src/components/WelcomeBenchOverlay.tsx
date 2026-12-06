@@ -5,7 +5,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useSafeReducedMotion } from '../utils/useSafeReducedMotion';
 import { ArrowRight, Cpu, ShieldCheck, Sparkles } from 'lucide-react';
 import { APP_ICON_SRC, CREATOR_CREDENTIALS } from '../constants/branding';
 import { RamtiVectorEmblem } from './icons/RamtiBrandAssets';
@@ -28,7 +29,7 @@ export const WelcomeBenchOverlay: React.FC<WelcomeBenchOverlayProps> = ({
   workstationId,
   onDismiss,
 }) => {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useSafeReducedMotion();
   const [stage, setStage] = useState<WelcomeStage>('BENCH_LAB');
   const [iconFailed, setIconFailed] = useState(false);
   const onDismissRef = React.useRef(onDismiss);
