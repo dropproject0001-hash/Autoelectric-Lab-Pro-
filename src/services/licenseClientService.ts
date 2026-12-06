@@ -3,6 +3,8 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
+import { getClientBearerToken } from './trialPinClientService';
+
 export type LicenseDurationPlan =
   | 'TRIAL_1D'
   | 'SHORT_7D'
@@ -252,7 +254,6 @@ export function getSavedOfflineLeaseToken(): string | null {
 }
 
 async function buildAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
-  const { getClientBearerToken } = await import('./trialPinClientService');
   const token = await getClientBearerToken(forceRefresh);
   if (!token) {
     throw new Error('Authentication required. Sign in with Google or enter an active 8-digit PIN.');

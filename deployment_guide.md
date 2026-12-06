@@ -18,7 +18,7 @@ This guide provides end-to-end instructions and ready-to-run shell scripts (**Li
 | **Firebase Project ID** | `gen-lang-client-0822907731` |
 | **Firebase Project Number / Sender ID** | `7481410566` |
 | **Firebase Web App ID** | `1:7481410566:web:7924ac419ec8615bb16f87` |
-| **Firestore Named Database ID** | `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828` |
+| **Firestore Named Database ID** | `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82` |
 | **Default Cloud Run Region** | `asia-southeast1` |
 | **Primary Git Publish Branch** | `main` |
 
@@ -232,7 +232,7 @@ scripts\deploy\setup-production-env.cmd --from-cli --deploy-rules
   "appId": "1:7481410566:web:7924ac419ec8615bb16f87",
   "apiKey": "<FETCHED_FROM_FIREBASE_CONSOLE_OR_CLI>",
   "authDomain": "gen-lang-client-0822907731.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828",
+  "firestoreDatabaseId": "ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82",
   "storageBucket": "gen-lang-client-0822907731.firebasestorage.app",
   "messagingSenderId": "7481410566",
   "measurementId": "",
@@ -294,11 +294,11 @@ Ensure `.firebaserc` maps `default` to `gen-lang-client-0822907731`:
   }
 }
 ```
-Ensure `firebase.json` targets the named database `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`:
+Ensure `firebase.json` targets the named database `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`:
 ```json
 {
   "firestore": {
-    "database": "ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828",
+    "database": "ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82",
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   }
@@ -313,7 +313,7 @@ npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
 npx --yes firebase-tools deploy \
   --only firestore:rules,firestore:indexes \
-  --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828 \
+  --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82 \
   --project gen-lang-client-0822907731
 ```
 
@@ -323,7 +323,7 @@ npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
 npx --yes firebase-tools deploy `
   --only firestore:rules,firestore:indexes `
-  --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828 `
+  --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82 `
   --project gen-lang-client-0822907731
 ```
 
@@ -333,7 +333,7 @@ npx --yes firebase-tools use gen-lang-client-0822907731
 npm run rules:verify
 npx --yes firebase-tools deploy ^
   --only firestore:rules,firestore:indexes ^
-  --database ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828 ^
+  --database ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82 ^
   --project gen-lang-client-0822907731
 ```
 
