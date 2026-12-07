@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpenCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -48,6 +49,17 @@ import {
   type CachedStepTutorialEntry,
 } from '../services/stepTutorialCacheService';
 import { StepTutorialVideoModal } from './academy/StepTutorialVideoModal';
+import { StepCoachingDrawer } from './academy/StepCoachingDrawer';
+import { AcademyModuleQuizModal } from './academy/AcademyModuleQuizModal';
+import { getAcademyModuleById } from '../data/academy/universityCurriculum';
+import { getModuleAcademicMeta } from '../data/academy/academyStandardsAndQuizzes';
+import {
+  getAcademyProgressSnapshot,
+  subscribeAcademyProgress,
+  syncCapturedLabProgress,
+  type AcademyProgressSnapshot,
+} from '../services/academyProgressService';
+import { shouldPromptModuleCompletionQuiz } from '../utils/academy/academyJourneyEngine';
 
 export interface UniversityLabGuidanceCardProps {
   module: UniversityLabModule;
@@ -87,6 +99,13 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
     DEFAULT_INSTRUCTOR_TUTORIAL_SETTINGS
   );
   const [activeTutorialStep, setActiveTutorialStep] = useState<LabGuidanceStep | null>(null);
+  const [isQuizModalOpen, setIsQuizModalOpen] = useState(false);
+  const [dismissedPromptModuleIds, setDismissedPromptModuleIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [progressSnapshot, setProgressSnapshot] = useState<AcademyProgressSnapshot>(() =>
+    getAcademyProgressSnapshot()
+  );
   const [cachedByStepId, setCachedByStepId] = useState<Record<string, CachedStepTutorialEntry>>(
     {}
   );
@@ -97,7 +116,14 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
   }>({ running: false, completed: 0, total: 0 });
   const batchAbortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => {
+    const unsub = subscribeAcademyProgress(setProgressSnapshot);
+    return unsub;
+  }, []);
+
   const tutorialEligible = isStepTutorialEligibleTier(module.tier);
+  const academicMeta = useMemo(() => getModuleAcademicMeta(module.id), [module.id]);
+  const quizModule = useMemo(() => getAcademyModuleById(module.id), [module.id]);
 
   const refreshCachedMap = useCallback(async () => {
     if (!tutorialEligible) {
@@ -168,9 +194,35 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
     [module.steps, capturedByStepId]
   );
 
+  useEffect(() => {
+    if (capturedCount > 0) {
+      syncCapturedLabProgress(module.id, module.exerciseCode, capturedCount, module.steps.length);
+    }
+  }, [module.id, module.exerciseCode, module.steps.length, capturedCount]);
+
   const cachedTutorialCount = useMemo(
     () => module.steps.filter((s) => Boolean(cachedByStepId[s.id])).length,
     [module.steps, cachedByStepId]
+  );
+
+  const showCompletionQuizBanner = useMemo(
+    () =>
+      Boolean(quizModule) &&
+      shouldPromptModuleCompletionQuiz({
+        moduleId: module.id,
+        capturedStepCount: capturedCount,
+        totalSteps: module.steps.length,
+        profile: progressSnapshot.profile,
+        dismissedModuleIds: dismissedPromptModuleIds,
+      }),
+    [
+      quizModule,
+      module.id,
+      capturedCount,
+      module.steps.length,
+      progressSnapshot.profile,
+      dismissedPromptModuleIds,
+    ]
   );
 
   const tierAccentClass =
@@ -200,6 +252,10 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
               </>
             )}
             <span aria-hidden="true">·</span>
+            <span className="font-mono text-amber-300/90">
+              {academicMeta.standards.tesdaCode} · {academicMeta.standards.aseCode}
+            </span>
+            <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums text-cyan-300">
               {capturedCount}/{module.steps.length} Steps Captured
             </span>
@@ -210,6 +266,17 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {quizModule && (
+            <button
+              type="button"
+              data-testid="bench-lab-knowledge-check-btn"
+              onClick={() => setIsQuizModalOpen(true)}
+              className="hw-btn inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border-amber-400/50 px-2.5 py-1.5 font-mono text-[11px] text-amber-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+              <span>Knowledge Check</span>
+            </button>
+          )}
           {tutorialEligible && (
             <button
               type="button"
@@ -277,6 +344,67 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
           </button>
         </div>
       </div>
+
+      {/* Module-Completion Knowledge-Check Auto-Prompt Banner */}
+      {showCompletionQuizBanner && (
+        <div
+          data-testid="module-completion-quiz-banner"
+          role="region"
+          aria-label="Module Completion Knowledge Check Prompt"
+          className="flex flex-wrap items-center justify-between gap-2.5 border-b border-emerald-500/40 bg-emerald-950/35 px-3.5 py-2.5"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <CheckCircle2
+              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+              aria-hidden="true"
+            />
+            <div className="min-w-0">
+              <div className="font-mono text-[11px] font-bold text-emerald-200 leading-snug">
+                All {module.steps.length} bench measurements captured — test your{' '}
+                {module.exerciseCode} mastery
+              </div>
+              <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
+                Lock in your 30% concept mastery score for{' '}
+                <span className="font-mono text-amber-200">
+                  {academicMeta.standards.tesdaCode}
+                </span>{' '}
+                ·{' '}
+                <span className="font-mono text-cyan-200">
+                  {academicMeta.standards.aseCode}
+                </span>{' '}
+                (saved locally &amp; synced to Firestore when signed in).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="module-completion-launch-quiz-btn"
+              onClick={() => setIsQuizModalOpen(true)}
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-emerald-400/75 bg-emerald-500/20 hover:bg-emerald-500/30 px-3 py-1 font-mono text-[11px] font-bold text-emerald-100 whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+              <span>Launch Knowledge Check Quiz</span>
+            </button>
+            <button
+              type="button"
+              data-testid="module-completion-dismiss-btn"
+              onClick={() =>
+                setDismissedPromptModuleIds((prev) => {
+                  const next = new Set(prev);
+                  next.add(module.id);
+                  return next;
+                })
+              }
+              aria-label="Dismiss knowledge check prompt for this module"
+              className="inline-flex h-[32px] w-[32px] items-center justify-center rounded-md border border-slate-700 bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible Step-by-Step Interactive Guidance Body */}
       {!isCollapsed && (
@@ -516,6 +644,14 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
                     <p className="text-[11px] leading-snug text-slate-300">
                       {evalResult.feedbackTaglish}
                     </p>
+
+                    <StepCoachingDrawer
+                      moduleId={module.id}
+                      exerciseCode={module.exerciseCode}
+                      totalSteps={module.steps.length}
+                      step={step}
+                      lang="EN"
+                    />
                   </div>
 
                   {/* Step Actions */}
@@ -587,6 +723,14 @@ export const UniversityLabGuidanceCard: React.FC<UniversityLabGuidanceCardProps>
           ecuPins={ecuPins}
           settings={tutorialSettings}
           onFocusProbePin={onFocusProbePin}
+        />
+      )}
+
+      {isQuizModalOpen && quizModule && (
+        <AcademyModuleQuizModal
+          module={quizModule}
+          lang="EN"
+          onClose={() => setIsQuizModalOpen(false)}
         />
       )}
     </section>

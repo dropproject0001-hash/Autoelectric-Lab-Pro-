@@ -1788,6 +1788,64 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AcademyProgressProfile": {
+      "title": "AcademyProgressProfile",
+      "description": "Per-user Academy Lab academic journey profile storing selected automotive electrical industry track, per-module MNA step capture counts, knowledge-check quiz mastery scores, and coaching hint telemetry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Academy progress schema version (1)."
+        },
+        "selectedTrackId": {
+          "type": "string",
+          "enum": ["HYBRID_FULL", "TESDA_NC_II_III", "ASE_A6_L1", "OEM_DIAGNOSTIC"]
+        },
+        "moduleRecords": {
+          "type": "object",
+          "description": "Bounded map of per-module lab completion and quiz mastery records (max 24 entries)."
+        },
+        "completedCount": {
+          "type": "integer",
+          "description": "Number of completed Academy Lab modules (0..24)."
+        },
+        "profileUpdatedAtMs": {
+          "type": "number",
+          "description": "Client monotonic update timestamp in epoch milliseconds used for offline-first conflict merging."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "schemaVersion",
+        "selectedTrackId",
+        "moduleRecords",
+        "completedCount",
+        "profileUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1910,6 +1968,12 @@
         "$ref": "#/entities/AutomotivePcbKnowledgeDoc"
       },
       "description": "Deduplicated Automotive PCB Engineering & Reliability Guide reference records synced per verified user."
+    },
+    "/users/{userId}/academyProgress/{progressId}": {
+      "schema": {
+        "$ref": "#/entities/AcademyProgressProfile"
+      },
+      "description": "Per-user Academy Lab academic journey profile, quiz mastery scores, and selected industry track synced per verified user."
     },
     "/trialDeviceLocks/{lockId}": {
       "schema": {

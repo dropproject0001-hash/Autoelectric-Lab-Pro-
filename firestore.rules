@@ -773,6 +773,28 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAcademyProgressDoc(data, userId, progressId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'schemaVersion', 'selectedTrackId',
+          'moduleRecords', 'completedCount', 'profileUpdatedAtMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'schemaVersion', 'selectedTrackId',
+          'moduleRecords', 'completedCount', 'profileUpdatedAtMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == progressId && data.id == 'profile' &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.schemaVersion is int && data.schemaVersion == 1 &&
+        data.selectedTrackId in ['HYBRID_FULL', 'TESDA_NC_II_III', 'ASE_A6_L1', 'OEM_DIAGNOSTIC'] &&
+        data.moduleRecords is map && data.moduleRecords.size() <= 24 &&
+        data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 24 &&
+        data.profileUpdatedAtMs is number && data.profileUpdatedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Users private profile (PII isolated strictly to verified owner)
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerified() && isOwner(userId);
@@ -1311,6 +1333,32 @@ service cloud.firestore {
             'voiceSummary', 'ingestedAtIso', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(recordId) && isVerified() && isOwner(userId);
+      }
+
+      // Per-User Academy Lab Journey, Competency Mastery & Quiz Progress Profile
+      match /academyProgress/{progressId} {
+        allow get: if isValidId(userId) && isValidId(progressId) && progressId == 'profile' && isVerified() && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(progressId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidAcademyProgressDoc(incoming(), userId, progressId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(progressId) &&
+          isVerified() &&
+          isOwner(userId) &&
+          isValidAcademyProgressDoc(incoming(), userId, progressId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().schemaVersion == existing().schemaVersion &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'selectedTrackId', 'moduleRecords', 'completedCount',
+            'profileUpdatedAtMs', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(progressId) && progressId == 'profile' && isVerified() && isOwner(userId);
       }
     }
 

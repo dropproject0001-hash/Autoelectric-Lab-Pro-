@@ -34,6 +34,8 @@ import { LogicCheckPanel, type LogicCheckIncidentEntry } from './LogicCheckPanel
 import { LabTab } from './LabTopNav';
 import { LabDrawerIcon } from './icons/LabDrawerIcons';
 import { playCockpitTabDetent } from '../utils/audioFeedback';
+import { BenchTheoryCard } from './academy/BenchTheoryCard';
+import type { UniversityLabModule } from '../data/universityLabCurriculum';
 
 interface ECUDiagnosticViewProps {
   visibleOnMobile: boolean;
@@ -82,6 +84,7 @@ interface ECUDiagnosticViewProps {
   onResetLogicRules?: () => void;
   onClearLogicIncidents?: () => void;
   onAttachRedProbe?: (pinId: string, label: string) => void;
+  onStartUniversityModule?: (module: UniversityLabModule) => void;
 }
 
 export const ECUDiagnosticView: React.FC<ECUDiagnosticViewProps> = ({
@@ -123,6 +126,7 @@ export const ECUDiagnosticView: React.FC<ECUDiagnosticViewProps> = ({
   onResetLogicRules,
   onClearLogicIncidents,
   onAttachRedProbe,
+  onStartUniversityModule,
 }) => {
   const [internalMode, setInternalMode] = useState<DiagnosticPanelMode>('WORKFLOW');
   const [internalCheckedIds, setInternalCheckedIds] = useState<string[]>(() =>
@@ -422,6 +426,15 @@ export const ECUDiagnosticView: React.FC<ECUDiagnosticViewProps> = ({
           <span>5-Step</span>
         </button>
       </div>
+
+      <BenchTheoryCard
+        selectedPinId={selectedPinId}
+        pins={pins}
+        nodeVoltages={circuitSolution.nodeVoltages}
+        faults={faults}
+        powerSupply={powerSupply}
+        onStartUniversityModule={onStartUniversityModule}
+      />
 
       {activeMode === 'WORKFLOW' ? (
         <DiagnosticWorkflowPanel

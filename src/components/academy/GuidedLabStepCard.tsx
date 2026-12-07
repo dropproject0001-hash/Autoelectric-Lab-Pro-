@@ -23,6 +23,7 @@ import {
   isStepTutorialEligibleTier,
 } from '../../utils/stepTutorialBuilder';
 import { StepTutorialVideoModal } from './StepTutorialVideoModal';
+import { StepCoachingDrawer } from './StepCoachingDrawer';
 
 interface GuidedLabStepCardProps {
   module: LabModule;
@@ -143,6 +144,16 @@ export const GuidedLabStepCard: React.FC<GuidedLabStepCardProps> = ({
                   </strong>
                 </div>
               </div>
+
+              <StepCoachingDrawer
+                moduleId={module.id}
+                exerciseCode={module.exerciseCode}
+                totalSteps={module.steps.length}
+                step={step}
+                lang={lang}
+                overrideWhyEn={step.whyWeTestEnglish}
+                overrideWhyTl={step.whyWeTestTaglish}
+              />
 
               {tutorialEligible && (
                 <div className="pt-1 flex justify-end">

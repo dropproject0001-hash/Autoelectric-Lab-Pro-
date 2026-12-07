@@ -2689,6 +2689,7 @@ function WorkspaceContent(props: LabWorkspaceLayoutProps) {
                     onAttachRedProbe={(pinId, label) =>
                       onAttachProbe("red", pinId, label)
                     }
+                    onStartUniversityModule={handleStartUniversityModule}
                   />
                 </React.Fragment>
               );
