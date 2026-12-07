@@ -233,7 +233,9 @@ export function getSinglePrimaryGeminiApiKey(env: NodeJS.ProcessEnv = process.en
   const raw =
     env.GEMINI_API_KEY?.trim() ||
     env.GEMEMINI_API_KEY?.trim() ||
-    env.GEMINIAPI_KEY?.trim();
+    env.GEMINIAPI_KEY?.trim() ||
+    env.GOOGLE_API_KEY?.trim() ||
+    env.API_KEY?.trim();
   if (!raw || raw.length < 12 || /YOUR_|MY_GEMINI|PLACEHOLDER/i.test(raw)) {
     return null;
   }

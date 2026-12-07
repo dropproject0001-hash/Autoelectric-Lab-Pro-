@@ -399,7 +399,8 @@ function normalizePinCategory(raw: unknown): ImageAnalysisPinSpec['category'] {
 }
 
 function sanitizePcbComponentsList(components: ImageAnalysisComponent[]): ImageAnalysisComponent[] {
-  return (components || []).slice(0, 60).map((c, compIdx) => ({
+  // FIX (M3): caps raised so real ECU boards are not silently truncated on save.
+  return (components || []).slice(0, 300).map((c, compIdx) => ({
     refDes: String(c.refDes || `U${compIdx + 1}`).slice(0, 32) || `U${compIdx + 1}`,
     category: String(c.category || 'IC').slice(0, 64) || 'IC',
     marking: String(c.marking || '').slice(0, 64),
@@ -414,12 +415,12 @@ function sanitizePcbComponentsList(components: ImageAnalysisComponent[]): ImageA
     confidenceScore: normalizeConfidenceScore(c.confidenceScore),
     verificationStatus: normalizeVerificationStatus(c.verificationStatus),
     circuitFunction: String(c.circuitFunction || '').slice(0, 240),
-    terminalIds: (c.terminalIds || []).slice(0, 24).map((t) => String(t).slice(0, 32)),
+    terminalIds: (c.terminalIds || []).slice(0, 64).map((t) => String(t).slice(0, 32)),
     notes: String(c.notes || '').slice(0, 400),
     operatingVoltageRange: String(c.operatingVoltageRange || '').slice(0, 64),
     maxCurrentRating: String(c.maxCurrentRating || '').slice(0, 64),
     datasheetSummary: String(c.datasheetSummary || '').slice(0, 400),
-    pinSpecs: (c.pinSpecs || []).slice(0, 24).map((p, idx) => ({
+    pinSpecs: (c.pinSpecs || []).slice(0, 64).map((p, idx) => ({
       pinNumber: Math.max(0, Math.min(1024, Number(p.pinNumber) || idx + 1)),
       pinName: String(p.pinName || '').slice(0, 40),
       category: normalizePinCategory(p.category),
@@ -432,7 +433,7 @@ function sanitizePcbComponentsList(components: ImageAnalysisComponent[]): ImageA
 }
 
 function sanitizePcbNetsList(nets: ImageAnalysisNet[]): ImageAnalysisNet[] {
-  return (nets || []).slice(0, 40).map((n, netIdx) => ({
+  return (nets || []).slice(0, 200).map((n, netIdx) => ({
     name: String(n.name || `NET_${netIdx + 1}`).slice(0, 64) || `NET_${netIdx + 1}`,
     signalType: String(n.signalType || 'SIGNAL').slice(0, 48) || 'SIGNAL',
     connectedComponentRefs: (n.connectedComponentRefs || [])
@@ -441,7 +442,7 @@ function sanitizePcbNetsList(nets: ImageAnalysisNet[]): ImageAnalysisNet[] {
     connectedTerminalIds: (n.connectedTerminalIds || [])
       .slice(0, 32)
       .map((t) => String(t).slice(0, 32)),
-    tracePoints: (n.tracePoints || []).slice(0, 40).map((pt) => ({
+    tracePoints: (n.tracePoints || []).slice(0, 200).map((pt) => ({
       x: clampCoord1000(pt.x),
       y: clampCoord1000(pt.y),
     })),

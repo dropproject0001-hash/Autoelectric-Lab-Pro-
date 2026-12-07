@@ -35,13 +35,12 @@ import {
   LOCAL_WORKSTATION_UID,
   OperationType,
 } from './benchStorageService';
-import {
-  generateSignedClientDiagnosticPdf,
-  type GeneratedClientDiagnosticPdfResult,
-  type SessionAuditPdfExtension,
-  type SessionAuditPdfInteractionItem,
-  type SessionAuditPdfShopProfile,
-  type SessionAuditPdfTelemetryItem,
+import type {
+  GeneratedClientDiagnosticPdfResult,
+  SessionAuditPdfExtension,
+  SessionAuditPdfInteractionItem,
+  SessionAuditPdfShopProfile,
+  SessionAuditPdfTelemetryItem,
 } from './clientDiagnosticPdfService';
 
 /**
@@ -1632,6 +1631,7 @@ export async function compileAndArchiveSessionAuditReport(
     `End-to-End Session Audit Report (${input.triggerReason}) - ${sessionEndedIso.slice(0, 10)}`;
 
   // 2. Generate the cryptographically signed A4 PDF
+  const { generateSignedClientDiagnosticPdf } = await import('./clientDiagnosticPdfService');
   const pdfResult = await generateSignedClientDiagnosticPdf({
     reportTitle,
     clientName:

@@ -287,6 +287,14 @@ export function normalizeVisionPayload(
             const filteredRefs = Array.isArray(n.connectedComponentRefs)
               ? Array.from(new Set(n.connectedComponentRefs.filter((r) => validCompRefs.has(r))))
               : [];
+            // FIX (M4): drop terminal ids that do not belong to a detected component.
+            const validTerminalIds = Array.isArray(n.connectedTerminalIds)
+              ? n.connectedTerminalIds.filter(
+                  (t): t is string =>
+                    typeof t === 'string' &&
+                    Array.from(validCompRefs).some((ref) => t.startsWith(`${ref}-`))
+                )
+              : [];
             const netConfidence = Math.max(
               0.05,
               Math.min(1, Number.isFinite(Number(n.confidenceScore)) ? Number(n.confidenceScore) : overallConfidence)
@@ -296,9 +304,7 @@ export function normalizeVisionPayload(
               name: (n.name || `NET_UNVERIFIED_${idx + 1}`).toUpperCase().replace(/\s+/g, '_'),
               signalType: (n.signalType || '').trim() || 'UNVERIFIED_TRACE',
               connectedComponentRefs: filteredRefs,
-              connectedTerminalIds: Array.isArray(n.connectedTerminalIds)
-                ? n.connectedTerminalIds
-                : [],
+              connectedTerminalIds: validTerminalIds,
               tracePoints,
               confidenceScore: netConfidence,
               verificationStatus: (netConfidence < 0.55 || !hasVerifiedGeometry ? 'UNKNOWN' : 'UNVERIFIED') as

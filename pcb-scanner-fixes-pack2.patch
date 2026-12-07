@@ -1,0 +1,295 @@
+diff -ruN '--exclude=node_modules' work_pack1/package.json work/package.json
+--- a/package.json	2026-12-06 12:08:37.168001913 +0000
++++ b/package.json	2026-12-06 12:09:25.640850616 +0000
+@@ -29,7 +29,7 @@
+     "ingest:archiveorg:toyota": "tsx scripts/ingestion/archiveOrgToyotaIngestionEngine.ts",
+     "ingest:oscilloscope:waveforms": "tsx scripts/ingestion/oscilloscopeWaveformIngestionEngine.ts",
+     "ingest:pcb:components": "tsx scripts/ingestion/ecuPcbComponentsIngestionEngine.ts",
+-    "test": "tsx src/simulation/tests/circuitEngine.test.ts && tsx src/simulation/tests/pcbDiagnostic.test.ts && tsx src/simulation/tests/securityAndOffline.test.ts && tsx src/simulation/tests/automotiveIntegration.test.ts && tsx src/simulation/tests/accountCreation.test.ts && tsx src/simulation/tests/githubReviewHardening.test.ts && tsx src/simulation/tests/deepEndToEndHardening.test.ts && tsx src/simulation/tests/gaugeTelemetry.test.ts && tsx src/simulation/tests/harnessAndTwin.test.ts && tsx src/simulation/tests/cleanupAndBilingualAiProof.test.ts && tsx src/simulation/tests/connectionHealth.test.ts && tsx src/simulation/tests/blueprintMasterSuite.test.ts && tsx src/simulation/tests/clientDiagnosticPdf.test.ts && tsx src/simulation/tests/systemVoiceCoach.test.ts && tsx src/simulation/tests/calibrationAudit.test.ts && tsx src/simulation/tests/landingAndStepTutorials.test.ts && tsx src/simulation/tests/benchStateReconciliation.test.ts && tsx src/simulation/tests/floatingVoiceKnowledgeFab.test.ts && tsx src/simulation/tests/googleWorkspaceIntegration.test.ts && tsx src/simulation/tests/masterSystemSpecification.test.ts && tsx src/simulation/tests/reviewFixes.test.ts && tsx src/simulation/tests/automotiveKnowledge.test.ts && tsx src/simulation/tests/startMyCarIngestion.test.ts && tsx src/simulation/tests/fuseBoxInfoIngestion.test.ts && tsx src/simulation/tests/archiveOrgToyotaIngestion.test.ts && tsx src/simulation/tests/oscilloscopeWaveformIngestion.test.ts && tsx src/simulation/tests/ecuPcbComponentScanner.test.ts && tsx src/simulation/tests/realisticDsoAndDrawer.test.ts && tsx src/simulation/tests/cockpitUiAndAcoustics.test.ts && tsx src/simulation/tests/m1DatabaseFoundation.test.ts && tsx src/simulation/tests/m2UnifiedAiOrchestrator.test.ts && tsx src/simulation/tests/m3LocalAi.test.ts && tsx src/simulation/tests/m4GeminiFreeTierGateway.test.ts && tsx src/simulation/tests/m5AdaptiveKnowledgeEngine.test.ts && tsx src/simulation/tests/m6SimulationIntelligence.test.ts && tsx src/simulation/tests/m7OfflineAndSync.test.ts && tsx src/simulation/tests/m8AdminControlCenter.test.ts && tsx src/simulation/tests/endToEndCalibration.test.ts && tsx src/simulation/tests/masterImplementationHardening.test.ts && tsx src/simulation/tests/geminiVoiceSdkAdaptation.test.ts && tsx src/simulation/tests/masterUiUxRedesign.test.ts && tsx src/simulation/tests/trialPolicyAndRoles.test.ts && tsx src/simulation/tests/oemElectricalCalibrationSelfCheck.test.ts && tsx src/simulation/tests/wiringCadEngine.test.ts && tsx src/simulation/tests/uiEffectsEngine.test.ts && tsx src/simulation/tests/localAiEnhancement.test.ts && tsx src/simulation/tests/phOemBracketIntegration.test.ts && tsx src/simulation/tests/diagnosticAgentSkills.test.ts && tsx src/simulation/tests/oscilloscopeProtocolEnhancement.test.ts && tsx src/simulation/tests/pcbScannerAccuracyUpgrades.test.ts && tsx src/simulation/tests/pcbVisualizationsEnhancement.test.ts && tsx src/simulation/tests/pcbVoiceAndReliability.test.ts && tsx src/simulation/tests/sessionAuditReport.test.ts && tsx src/simulation/tests/smdInductorAndResistanceGauge.test.ts && tsx src/simulation/tests/phase3AiIntelligenceIntegration.test.ts && tsx src/simulation/tests/pcbScannerRegressionFixes.test.ts",
++    "test": "tsx src/simulation/tests/circuitEngine.test.ts && tsx src/simulation/tests/pcbDiagnostic.test.ts && tsx src/simulation/tests/securityAndOffline.test.ts && tsx src/simulation/tests/automotiveIntegration.test.ts && tsx src/simulation/tests/accountCreation.test.ts && tsx src/simulation/tests/githubReviewHardening.test.ts && tsx src/simulation/tests/deepEndToEndHardening.test.ts && tsx src/simulation/tests/gaugeTelemetry.test.ts && tsx src/simulation/tests/harnessAndTwin.test.ts && tsx src/simulation/tests/cleanupAndBilingualAiProof.test.ts && tsx src/simulation/tests/connectionHealth.test.ts && tsx src/simulation/tests/blueprintMasterSuite.test.ts && tsx src/simulation/tests/clientDiagnosticPdf.test.ts && tsx src/simulation/tests/systemVoiceCoach.test.ts && tsx src/simulation/tests/calibrationAudit.test.ts && tsx src/simulation/tests/landingAndStepTutorials.test.ts && tsx src/simulation/tests/benchStateReconciliation.test.ts && tsx src/simulation/tests/floatingVoiceKnowledgeFab.test.ts && tsx src/simulation/tests/googleWorkspaceIntegration.test.ts && tsx src/simulation/tests/masterSystemSpecification.test.ts && tsx src/simulation/tests/reviewFixes.test.ts && tsx src/simulation/tests/automotiveKnowledge.test.ts && tsx src/simulation/tests/startMyCarIngestion.test.ts && tsx src/simulation/tests/fuseBoxInfoIngestion.test.ts && tsx src/simulation/tests/archiveOrgToyotaIngestion.test.ts && tsx src/simulation/tests/oscilloscopeWaveformIngestion.test.ts && tsx src/simulation/tests/ecuPcbComponentScanner.test.ts && tsx src/simulation/tests/realisticDsoAndDrawer.test.ts && tsx src/simulation/tests/cockpitUiAndAcoustics.test.ts && tsx src/simulation/tests/m1DatabaseFoundation.test.ts && tsx src/simulation/tests/m2UnifiedAiOrchestrator.test.ts && tsx src/simulation/tests/m3LocalAi.test.ts && tsx src/simulation/tests/m4GeminiFreeTierGateway.test.ts && tsx src/simulation/tests/m5AdaptiveKnowledgeEngine.test.ts && tsx src/simulation/tests/m6SimulationIntelligence.test.ts && tsx src/simulation/tests/m7OfflineAndSync.test.ts && tsx src/simulation/tests/m8AdminControlCenter.test.ts && tsx src/simulation/tests/endToEndCalibration.test.ts && tsx src/simulation/tests/masterImplementationHardening.test.ts && tsx src/simulation/tests/geminiVoiceSdkAdaptation.test.ts && tsx src/simulation/tests/masterUiUxRedesign.test.ts && tsx src/simulation/tests/trialPolicyAndRoles.test.ts && tsx src/simulation/tests/oemElectricalCalibrationSelfCheck.test.ts && tsx src/simulation/tests/wiringCadEngine.test.ts && tsx src/simulation/tests/uiEffectsEngine.test.ts && tsx src/simulation/tests/localAiEnhancement.test.ts && tsx src/simulation/tests/phOemBracketIntegration.test.ts && tsx src/simulation/tests/diagnosticAgentSkills.test.ts && tsx src/simulation/tests/oscilloscopeProtocolEnhancement.test.ts && tsx src/simulation/tests/pcbScannerAccuracyUpgrades.test.ts && tsx src/simulation/tests/pcbVisualizationsEnhancement.test.ts && tsx src/simulation/tests/pcbVoiceAndReliability.test.ts && tsx src/simulation/tests/sessionAuditReport.test.ts && tsx src/simulation/tests/smdInductorAndResistanceGauge.test.ts && tsx src/simulation/tests/phase3AiIntelligenceIntegration.test.ts && tsx src/simulation/tests/pcbScannerRegressionFixes.test.ts && tsx src/simulation/tests/pcbScannerPack2Fixes.test.ts",
+     "start": "tsx server.ts"
+   },
+   "dependencies": {
+diff -ruN '--exclude=node_modules' work_pack1/src/components/SchematicPcbScanner.tsx work/src/components/SchematicPcbScanner.tsx
+--- a/src/components/SchematicPcbScanner.tsx	2026-12-06 12:08:37.700001932 +0000
++++ b/src/components/SchematicPcbScanner.tsx	2026-12-06 12:09:15.472631494 +0000
+@@ -28,7 +28,7 @@
+   enrichSinglePcbComponent,
+ } from '../services/pcb/pcbVisionEnricher';
+ import { evaluatePcbBoardReliability } from '../services/pcb/pcbReliabilityEngine';
+-import { formatProbeDeltaV, mergeLocalCvRerun } from '../services/pcb/pcbFusionFixes';
++import { formatProbeDeltaV, mergeLocalCvRerun, preserveUserEdits } from '../services/pcb/pcbFusionFixes';
+ import { syncAutomotivePcbGuideToFirestore } from '../services/pcb/automotivePcbGuideKnowledgeService';
+ import type { PcbVoiceCommandAction } from '../services/pcb/pcbVoiceCoachEngine';
+ import {
+@@ -281,6 +281,8 @@
+     hotspots: ImageAnalysisHotspot[];
+   }>({ components: [], nets: [], hotspots: [] });
+   latestBoardRef.current = { components, nets, hotspots };
++  // FIX (H4, upload path): the parts the board held when the cloud pass started (the local draft).
++  const uploadBaselineRef = useRef<DetailedPcbComponent[]>([]);
+ 
+   const replaceOriginalImageUrl = useCallback((nextUrl: string | null) => {
+     const prev = originalImageUrlRef.current;
+@@ -651,14 +653,15 @@
+       setBoardTitle(file.name.replace(/\.[^.]+$/, ''));
+       setBoardType('Uploaded Automotive ECU PCB');
+ 
+-      if (localCv.components.length > 0 || localCv.hotspots.length > 0) {
+-        const draft = fusePcbVisionResults(null, localCv);
+-        setComponents(draft.components);
+-        setNets(draft.nets);
+-        setHotspots(draft.hotspots || []);
+-        setSelectedCompRef(draft.components[0]?.refDes || null);
+-        setActiveNetId(draft.nets[0]?.name || null);
+-      }
++      // FIX (H4): always replace the previous board with this photo's local draft, so parts from an
++      // earlier board cannot survive a new upload. The draft is the baseline for edit preservation.
++      const draft = fusePcbVisionResults(null, localCv);
++      uploadBaselineRef.current = draft.components as DetailedPcbComponent[];
++      setComponents(draft.components as DetailedPcbComponent[]);
++      setNets(draft.nets as ExtendedImageAnalysisNet[]);
++      setHotspots(draft.hotspots || []);
++      setSelectedCompRef(draft.components[0]?.refDes || null);
++      setActiveNetId(draft.nets[0]?.name || null);
+ 
+       setStatusMessage('PHASE 2/2: Mapping ICs, pinouts & copper traces with Gemini Vision...');
+ 
+@@ -688,8 +691,15 @@
+         localCv
+       );
+ 
+-      setComponents(fused.components);
+-      setNets(fused.nets);
++      // FIX (H4): keep technician edits and deletions made while the AI pass was running.
++      setComponents(
++        preserveUserEdits(
++          uploadBaselineRef.current,
++          latestBoardRef.current.components,
++          fused.components
++        ) as DetailedPcbComponent[]
++      );
++      setNets(fused.nets as ExtendedImageAnalysisNet[]);
+       setHotspots(fused.hotspots || []);
+       setAnalysisSummary(fused.analysisSummary);
+       setAnalysisModel(fused.model);
+diff -ruN '--exclude=node_modules' work_pack1/src/services/pcb/pcbFusionFixes.ts work/src/services/pcb/pcbFusionFixes.ts
+--- a/src/services/pcb/pcbFusionFixes.ts	2026-12-06 12:08:37.796385590 +0000
++++ b/src/services/pcb/pcbFusionFixes.ts	2026-12-06 12:09:06.776002972 +0000
+@@ -214,3 +214,61 @@
+   if (!Number.isFinite(value)) return `— ${unit} (net not verified)`;
+   return `${value >= 0 ? '+' : ''}${value.toFixed(digits)} ${unit}`;
+ }
++
++/**
++ * Upload path (H4): the AI result arrives after the local draft is already on the board, and
++ * the technician may edit or delete parts while waiting. Compare the current board with the
++ * baseline the AI run started from:
++ *  - parts edited or added by the technician are kept as they are;
++ *  - parts the technician deleted are not brought back by the AI;
++ *  - AI parts that overlap an edited part (or a deleted baseline part) are dropped in favour of the human version;
++ *  - AI ref collisions with human-kept refs are renamed "<ref>_AI<n>".
++ * With no human edits this returns the AI components unchanged.
++ */
++export function preserveUserEdits(
++  baseline: ImageAnalysisComponent[],
++  current: ImageAnalysisComponent[],
++  aiComponents: ImageAnalysisComponent[]
++): ImageAnalysisComponent[] {
++  const baselineSet = new Set<ImageAnalysisComponent>(baseline);
++  const currentSet = new Set<ImageAnalysisComponent>(current);
++
++  // Edited or added by the technician: object identity differs from every baseline object.
++  const humanKept = current.filter((c) => !baselineSet.has(c));
++  // Deleted by the technician: baseline objects no longer on the board.
++  const humanDeleted = baseline.filter((b) => !currentSet.has(b));
++
++  if (humanKept.length === 0 && humanDeleted.length === 0) return aiComponents;
++
++  const blockedBoxes = [...humanKept, ...humanDeleted].map((c) => c.bbox);
++  const takenRefs = new Set(humanKept.map((c) => c.refDes));
++  const keptAi = aiComponents
++    .filter((ai) => !blockedBoxes.some((box) => boxIoU(ai.bbox, box) >= BEST_MATCH_IOU_GATE))
++    .map((ai, idx) => {
++      let ref = ai.refDes;
++      if (takenRefs.has(ref)) ref = `${ai.refDes}_AI${idx + 1}`;
++      takenRefs.add(ref);
++      return ref === ai.refDes ? ai : { ...ai, refDes: ref };
++    });
++
++  return [...keptAi, ...humanKept];
++}
++
++/**
++ * Colour-heuristic hotspot wording (M2). Local CV only sees colour; it cannot confirm a burn or
++ * residue, so the copy says so, and severity never exceeds WARNING.
++ */
++export const COLOUR_HOTSPOT_COPY = {
++  burn: {
++    label: 'Dark warm-tinted area (colour heuristic)',
++    severity: 'WARNING' as const,
++    notes:
++      'Colour heuristic flagged a dark, warm-tinted area. This is NOT a confirmed burn. Inspect visually with magnification and check the nearby part against the schematic before drawing conclusions.',
++  },
++  oxidation: {
++    label: 'Pale green/cyan area (colour heuristic)',
++    severity: 'INFO' as const,
++    notes:
++      'Colour heuristic flagged a pale green/cyan area. This is NOT confirmed residue or corrosion. Inspect visually before drawing conclusions.',
++  },
++};
+diff -ruN '--exclude=node_modules' work_pack1/src/simulation/tests/pcbScannerPack2Fixes.test.ts work/src/simulation/tests/pcbScannerPack2Fixes.test.ts
+--- /dev/null
++++ b/src/simulation/tests/pcbScannerPack2Fixes.test.ts	2026-12-06 12:09:25.620003646 +0000
+@@ -0,0 +1,64 @@
++/*
++ * SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
++ *
++ * Regression tests for PCB scanner fix pack 2: upload-path edit preservation (H4) and
++ * colour-heuristic wording (M2). Run: tsx src/simulation/tests/pcbScannerPack2Fixes.test.ts
++ */
++import { describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import { preserveUserEdits, COLOUR_HOTSPOT_COPY } from '../../services/pcb/pcbFusionFixes';
++
++const box = (ymin: number, xmin: number, ymax: number, xmax: number) => ({ ymin, xmin, ymax, xmax });
++const comp = (refDes: string, b: ReturnType<typeof box>, extra: Record<string, unknown> = {}) =>
++  ({ refDes, category: 'IC', marking: 'UNREADABLE', bbox: b, confidenceScore: 0.6, verificationStatus: 'UNKNOWN', ...extra }) as any;
++
++describe('H4 — upload path keeps technician work made during the AI wait', () => {
++  it('returns the AI components unchanged when the technician made no edits', () => {
++    const baseline = [comp('U1', box(100, 100, 300, 300))];
++    const current = [...baseline];
++    const ai = [comp('U1', box(100, 100, 300, 300), { marking: 'TLE4275G' })];
++    assert.equal(preserveUserEdits(baseline, current, ai), ai);
++  });
++
++  it('keeps an edited part and drops the AI version that overlaps it', () => {
++    const baseline = [comp('U1', box(100, 100, 300, 300))];
++    const edited = { ...baseline[0], marking: 'MY_READING', verificationStatus: 'VERIFIED' };
++    const ai = [comp('U1', box(105, 105, 305, 305), { marking: 'AI_GUESS' }), comp('C5', box(600, 600, 650, 650))];
++    const out = preserveUserEdits(baseline, [edited], ai);
++    assert.ok(out.some((c) => c.marking === 'MY_READING'), 'technician edit must survive');
++    assert.ok(!out.some((c) => c.marking === 'AI_GUESS'), 'overlapping AI version must not return');
++    assert.ok(out.some((c) => c.refDes === 'C5'), 'non-overlapping AI parts are still added');
++  });
++
++  it('does not bring back a part the technician deleted during the wait', () => {
++    const baseline = [comp('U1', box(100, 100, 300, 300)), comp('U2', box(500, 500, 700, 700))];
++    const current = [baseline[0]]; // U2 deleted
++    const ai = [comp('U2', box(505, 505, 705, 705)), comp('C9', box(800, 100, 850, 150))];
++    const out = preserveUserEdits(baseline, current, ai);
++    assert.ok(!out.some((c) => c.bbox.ymin === 505), 'deleted part must not be re-added by the AI');
++    assert.ok(out.some((c) => c.refDes === 'C9'));
++  });
++
++  it('keeps a technician-added part and renames a colliding AI ref', () => {
++    const baseline: any[] = [];
++    const added = comp('U1', box(100, 100, 200, 200), { marking: 'MANUAL' });
++    const ai = [comp('U1', box(600, 600, 700, 700), { marking: 'AI_U1' })];
++    const out = preserveUserEdits(baseline, [added], ai);
++    assert.equal(out.length, 2);
++    assert.equal(new Set(out.map((c) => c.refDes)).size, 2, 'refDes must stay unique');
++    assert.ok(out.some((c) => c.marking === 'MANUAL' && c.refDes === 'U1'));
++  });
++});
++
++describe('M2 — colour-heuristic hotspots never overclaim', () => {
++  it('uses WARNING at most and does not claim a confirmed burn or residue', () => {
++    const copy = [COLOUR_HOTSPOT_COPY.burn, COLOUR_HOTSPOT_COPY.oxidation];
++    for (const c of copy) {
++      assert.notEqual(c.severity, 'CRITICAL');
++      assert.match(c.notes, /NOT (a )?confirmed/);
++      assert.doesNotMatch(c.notes, /moisture ingress|shorted driver|overheated regulator/i);
++      assert.doesNotMatch(c.label, /Scorch|Carbonized|Residue Anomaly/);
++    }
++  });
++});
+diff -ruN '--exclude=node_modules' work_pack1/src/utils/pcbLocalVision.ts work/src/utils/pcbLocalVision.ts
+--- a/src/utils/pcbLocalVision.ts	2026-12-06 12:08:37.852321943 +0000
++++ b/src/utils/pcbLocalVision.ts	2026-12-06 12:09:06.814359024 +0000
+@@ -16,6 +16,7 @@
+ import {
+   BEST_MATCH_IOU_GATE,
+   findBestOverlapIndex,
++  COLOUR_HOTSPOT_COPY,
+   reserveUniqueNetName,
+   resolveDuplicateRefs,
+   stripAmbiguousRefsFromNet,
+@@ -250,9 +251,9 @@
+       return regions;
+     };
+ 
+-    const compRegions = extractRegions(compGrid, 2, 160)
+-      .sort((a, b) => b.area - a.area)
+-      .slice(0, 18);
++    // FIX (M2): keep up to 40 clusters (was 18) and report how many were detected in total.
++    const allCompRegions = extractRegions(compGrid, 2, 160).sort((a, b) => b.area - a.area);
++    const compRegions = allCompRegions.slice(0, 40);
+ 
+     const components: ImageAnalysisComponent[] = [];
+     let icCount = 0;
+@@ -278,19 +279,20 @@
+ 
+       if (boxArea >= 8000 && aspect < 2.2) {
+         icCount++;
+-        refDes = `U${icCount}`;
++        refDes = `UIC${icCount}`;
+         category = 'UNVERIFIED_IC_PACKAGE';
+         packageType = 'Unverified IC-sized footprint';
+         circuitFunction = 'IC-sized dark package outline detected; verify actual part number with Macro Crop';
+       } else if (aspect >= 2.2 && boxArea >= 2500) {
+         smdCount++;
+-        refDes = `X${smdCount}`;
++        // FIX (M2): prefix no longer implies a part type ("X" was not a standard designator).
++        refDes = `ELG${smdCount}`;
+         category = 'UNVERIFIED_ELONGATED_SMD';
+         packageType = 'Unverified elongated SMD';
+         circuitFunction = 'Elongated 2-terminal SMD outline; electrical type unverified until inspected';
+       } else {
+         smdCount++;
+-        refDes = `C${smdCount}`;
++        refDes = `SMD${smdCount}`;
+         category = 'UNVERIFIED_SMD_CLUSTER';
+         packageType = 'Unverified passive-sized cluster';
+         circuitFunction = 'Small SMD pad/body cluster detected; component type & value unverified';
+@@ -387,11 +389,11 @@
+       const nearComp = components.find((c) => computeBoxIoU(c.bbox, bbox) > 0.08);
+       hotspots.push({
+         id: `cv-burn-${idx + 1}`,
+-        label: 'Thermal Scorch / Carbonized Zone',
+-        severity: 'CRITICAL',
++        label: COLOUR_HOTSPOT_COPY.burn.label,
++        severity: COLOUR_HOTSPOT_COPY.burn.severity,
+         bbox,
+         suspectComponentRef: nearComp?.refDes,
+-        notes: 'Local CV detected dark charred solder mask surrounded by warm heat-discoloration halo. Inspect for shorted driver or overheated regulator.',
++        notes: COLOUR_HOTSPOT_COPY.burn.notes,
+         source: 'LOCAL_CV',
+       });
+     });
+@@ -407,11 +409,11 @@
+       const nearComp = components.find((c) => computeBoxIoU(c.bbox, bbox) > 0.08);
+       hotspots.push({
+         id: `cv-ox-${idx + 1}`,
+-        label: 'Oxidation / Residue Anomaly',
+-        severity: 'WARNING',
++        label: COLOUR_HOTSPOT_COPY.oxidation.label,
++        severity: COLOUR_HOTSPOT_COPY.oxidation.severity,
+         bbox,
+         suspectComponentRef: nearComp?.refDes,
+-        notes: 'Local CV detected chalky green/cyan residue consistent with moisture ingress or flux corrosion around pads.',
++        notes: COLOUR_HOTSPOT_COPY.oxidation.notes,
+         source: 'LOCAL_CV',
+       });
+     });
+@@ -420,7 +422,7 @@
+       components,
+       nets,
+       hotspots,
+-      analysisSummary: `Local CV mapped ${components.length} part clusters, ${nets.length} trace paths, and ${hotspots.length} physical anomaly zones.`,
++      analysisSummary: `Local CV mapped ${components.length} of ${allCompRegions.length} detected part clusters (colour/contrast only, unverified), ${nets.length} trace paths, and ${hotspots.length} colour-flagged zones.`,
+     };
+   } finally {
+     canvas.width = 0;

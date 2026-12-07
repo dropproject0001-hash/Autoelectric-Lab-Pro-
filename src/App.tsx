@@ -23,7 +23,6 @@ import {
 import { LabTopNav, LabTab, MobileBenchPane, RackFilter } from './components/LabTopNav';
 import { LabStatusFooter } from './components/LabStatusFooter';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
-import { WelcomeBenchOverlay } from './components/WelcomeBenchOverlay';
 import { getOrCreateWorkstationDeviceId } from './services/licenseClientService';
 import { APP_LOGO_SRC } from './constants/branding';
 import { recordRenderCycle } from './utils/perfMonitor';
@@ -84,11 +83,8 @@ import {
   GaugeMonitorState,
 } from './simulation/telemetry/telemetryTypes';
 import { useBenchContext } from './hooks/useBenchContext';
-import {
-  UnifiedAiAssistantDrawer,
-  loadPersistedBilingualLang,
-  type UnifiedAiSubTab,
-} from './components/ai/UnifiedAiAssistantDrawer';
+import { loadPersistedBilingualLang } from './utils/bilingualLangStorage';
+import type { UnifiedAiSubTab } from './components/ai/UnifiedAiAssistantDrawer';
 import { FloatingVoiceKnowledgeFab } from './components/ai/FloatingVoiceKnowledgeFab';
 import { BenchLaboratoryStatusBar } from './components/BenchLaboratoryStatusBar';
 import { resolveDynamicVehicleEcuConfiguration } from './services/vehicleConfigEngine';
@@ -180,11 +176,20 @@ const BatchPinDiagnosticModal = lazyWithRetry(() =>
     default: m.BatchPinDiagnosticModal,
   }))
 );
+const UnifiedAiAssistantDrawer = lazyWithRetry(() =>
+  import('./components/ai/UnifiedAiAssistantDrawer').then((m) => ({
+    default: m.UnifiedAiAssistantDrawer,
+  }))
+);
+const WelcomeBenchOverlay = lazyWithRetry(() =>
+  import('./components/WelcomeBenchOverlay').then((m) => ({
+    default: m.WelcomeBenchOverlay,
+  }))
+);
 import { usePWA } from './hooks/usePWA';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import type { DriveBenchSnapshot } from './services/googleDriveService';
 import type { WorkspaceTab } from './components/GoogleWorkspaceModal';
-import { offlineVoiceAssistant } from './services/offlineVoiceService';
 import { voiceMacroService, type VoiceMacro } from './services/voiceMacroService';
 import {
   DIAGNOSTIC_WORKFLOW_STEPS,
@@ -344,9 +349,7 @@ function AuthorizedBenchLabWorkspace({
     voiceMacroService.getMacros()
   );
   const [isVoiceLogOpen, setIsVoiceLogOpen] = useState(false);
-  const [voiceLogCount, setVoiceLogCount] = useState(
-    () => offlineVoiceAssistant.getCommandHistory().length
-  );
+  const [voiceLogCount, setVoiceLogCount] = useState(0);
   const [savedLogs, setSavedLogs] = useState<SavedDiagnosticLog[]>([]);
   const [savedSessions, setSavedSessions] = useState<SavedBenchSession[]>([]);
   const [savedFaultSequences, setSavedFaultSequences] = useState<CustomFaultSequence[]>([]);
@@ -383,9 +386,23 @@ function AuthorizedBenchLabWorkspace({
   }, []);
 
   useEffect(() => {
-    return offlineVoiceAssistant.subscribeHistory((entries) => {
-      setVoiceLogCount(entries.length);
-    });
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+    void import('./services/offlineVoiceService')
+      .then(({ offlineVoiceAssistant }) => {
+        if (cancelled) return;
+        setVoiceLogCount(offlineVoiceAssistant.getCommandHistory().length);
+        unsubscribe = offlineVoiceAssistant.subscribeHistory((entries) => {
+          setVoiceLogCount(entries.length);
+        });
+      })
+      .catch(() => {
+        // Ignore lazy voice history subscription failures
+      });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
   }, []);
 
   const handleOpenOfflineBot = useCallback((prompt?: string) => {
@@ -1053,7 +1070,14 @@ function AuthorizedBenchLabWorkspace({
     loadPersistedBilingualLang()
   );
   const [showUnifiedAiDrawer, setShowUnifiedAiDrawer] = useState(false);
+  const [hasMountedUnifiedAiDrawer, setHasMountedUnifiedAiDrawer] = useState(false);
   const [unifiedAiSubTab, setUnifiedAiSubTab] = useState<UnifiedAiSubTab>('VOICE');
+
+  useEffect(() => {
+    if (showUnifiedAiDrawer && !hasMountedUnifiedAiDrawer) {
+      setHasMountedUnifiedAiDrawer(true);
+    }
+  }, [showUnifiedAiDrawer, hasMountedUnifiedAiDrawer]);
   const [showHelpDrawer, setShowHelpDrawer] = useState(false);
   const [aiVoiceTranscript, setAiVoiceTranscript] = useState<string | null>(null);
   const [handsFreeIncomingCommand, setHandsFreeIncomingCommand] = useState<string | null>(null);
@@ -2557,59 +2581,71 @@ function AuthorizedBenchLabWorkspace({
       </Suspense>
 
       {/* Unified AI Assistant Drawer (Voice Coach · Diagnostic Assistant · Knowledge DB) */}
-      <UnifiedAiAssistantDrawer
-        isOpen={showUnifiedAiDrawer}
-        onClose={handleCloseUnifiedAiDrawer}
-        activeSubTab={unifiedAiSubTab}
-        onChangeSubTab={setUnifiedAiSubTab}
-        lang={bilingualLang}
-        onChangeLang={setBilingualLang}
-        telemetry={liveAiBenchContext.telemetry}
-        benchSummaryText={liveAiBenchContext.summaryText}
-        quickFillPrompt={liveAiBenchContext.quickFillPrompt}
-        activeModuleId={activeAcademyModuleId}
-        activeTab={activeTab}
-        vehicleContextLabel={`${dynamicVehicleEcuConfig.manufacturer} ${selectedModelName}`}
-        ecuContextLabel={dynamicVehicleEcuConfig.ecuFamily}
-        pins={pins}
-        nodeVoltages={circuitSolution.nodeVoltages}
-        incomingVoiceCommand={handsFreeIncomingCommand}
-        onConsumedIncomingVoiceCommand={handleConsumedIncomingVoiceCommand}
-        incomingDiagnosticTranscript={aiVoiceTranscript}
-        onConsumedDiagnosticTranscript={handleConsumedDiagnosticTranscript}
-        onNavigateTab={setActiveTab}
-        onOpenModal={handleHandsFreeModalAction}
-        onVoiceTranscript={handleTopBarVoiceTranscript}
-        onBenchVoiceAction={handleBenchVoiceAction}
-      />
+      {(showUnifiedAiDrawer || hasMountedUnifiedAiDrawer) && (
+        <Suspense fallback={null}>
+          <UnifiedAiAssistantDrawer
+            isOpen={showUnifiedAiDrawer}
+            onClose={handleCloseUnifiedAiDrawer}
+            activeSubTab={unifiedAiSubTab}
+            onChangeSubTab={setUnifiedAiSubTab}
+            lang={bilingualLang}
+            onChangeLang={setBilingualLang}
+            telemetry={liveAiBenchContext.telemetry}
+            benchSummaryText={liveAiBenchContext.summaryText}
+            quickFillPrompt={liveAiBenchContext.quickFillPrompt}
+            activeModuleId={activeAcademyModuleId}
+            activeTab={activeTab}
+            vehicleContextLabel={`${dynamicVehicleEcuConfig.manufacturer} ${selectedModelName}`}
+            ecuContextLabel={dynamicVehicleEcuConfig.ecuFamily}
+            pins={pins}
+            nodeVoltages={circuitSolution.nodeVoltages}
+            incomingVoiceCommand={handsFreeIncomingCommand}
+            onConsumedIncomingVoiceCommand={handleConsumedIncomingVoiceCommand}
+            incomingDiagnosticTranscript={aiVoiceTranscript}
+            onConsumedDiagnosticTranscript={handleConsumedDiagnosticTranscript}
+            onNavigateTab={setActiveTab}
+            onOpenModal={handleHandsFreeModalAction}
+            onVoiceTranscript={handleTopBarVoiceTranscript}
+            onBenchVoiceAction={handleBenchVoiceAction}
+          />
+        </Suspense>
+      )}
 
       {/* Post-Verification Two-Phase Welcome & Creator Credentials Overlay */}
-      <WelcomeBenchOverlay
-        isOpen={showWelcomeOverlay}
-        accessLabel={
-          isAdminUnlocked
-            ? 'Admin Master Session'
-            : user
-              ? 'Google Cloud Sync Session'
-              : accessMode === 'TRIAL_ACTIVE'
-                ? 'Verified 8-Digit Trial PIN'
-                : 'Authorized Bench Session'
-        }
-        userEmail={user?.email ?? null}
-        workstationId={workstationDeviceId}
-        onDismiss={() => {
-          setShowWelcomeOverlay(false);
-          onConsumeWelcomeOverlay?.();
-        }}
-      />
+      {showWelcomeOverlay && (
+        <Suspense fallback={null}>
+          <WelcomeBenchOverlay
+            isOpen={showWelcomeOverlay}
+            accessLabel={
+              isAdminUnlocked
+                ? 'Admin Master Session'
+                : user
+                  ? 'Google Cloud Sync Session'
+                  : accessMode === 'TRIAL_ACTIVE'
+                    ? 'Verified 8-Digit Trial PIN'
+                    : 'Authorized Bench Session'
+            }
+            userEmail={user?.email ?? null}
+            workstationId={workstationDeviceId}
+            onDismiss={() => {
+              setShowWelcomeOverlay(false);
+              onConsumeWelcomeOverlay?.();
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
 
-export default function App() {
+export default function App({
+  initialShowWelcomeOnEntry = false,
+}: {
+  initialShowWelcomeOnEntry?: boolean;
+} = {}) {
   const { accessReady, isBenchEntryAuthorized } = useTrialAccess();
   const prevAuthorizedRef = useRef<boolean | null>(null);
-  const [showWelcomeOnEntry, setShowWelcomeOnEntry] = useState(false);
+  const [showWelcomeOnEntry, setShowWelcomeOnEntry] = useState(initialShowWelcomeOnEntry);
 
   useEffect(() => {
     if (!accessReady) return;

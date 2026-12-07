@@ -13,6 +13,14 @@ import {
 } from '../server/services/imageAnalysisTypes';
 import { isUnreadableOrUnknownMarker } from '../server/services/imageAnalysisNormalizer';
 import { enrichDetectedPcbComponents } from '../services/pcb/pcbVisionEnricher';
+import {
+  BEST_MATCH_IOU_GATE,
+  findBestOverlapIndex,
+  COLOUR_HOTSPOT_COPY,
+  reserveUniqueNetName,
+  resolveDuplicateRefs,
+  stripAmbiguousRefsFromNet,
+} from '../services/pcb/pcbFusionFixes';
 
 export interface LocalPcbCvOutput {
   components: ImageAnalysisComponent[];
@@ -243,9 +251,9 @@ export function runLocalPcbCv(
       return regions;
     };
 
-    const compRegions = extractRegions(compGrid, 2, 160)
-      .sort((a, b) => b.area - a.area)
-      .slice(0, 18);
+    // FIX (M2): keep up to 40 clusters (was 18) and report how many were detected in total.
+    const allCompRegions = extractRegions(compGrid, 2, 160).sort((a, b) => b.area - a.area);
+    const compRegions = allCompRegions.slice(0, 40);
 
     const components: ImageAnalysisComponent[] = [];
     let icCount = 0;
@@ -271,19 +279,20 @@ export function runLocalPcbCv(
 
       if (boxArea >= 8000 && aspect < 2.2) {
         icCount++;
-        refDes = `U${icCount}`;
+        refDes = `UIC${icCount}`;
         category = 'UNVERIFIED_IC_PACKAGE';
         packageType = 'Unverified IC-sized footprint';
         circuitFunction = 'IC-sized dark package outline detected; verify actual part number with Macro Crop';
       } else if (aspect >= 2.2 && boxArea >= 2500) {
         smdCount++;
-        refDes = `X${smdCount}`;
+        // FIX (M2): prefix no longer implies a part type ("X" was not a standard designator).
+        refDes = `ELG${smdCount}`;
         category = 'UNVERIFIED_ELONGATED_SMD';
         packageType = 'Unverified elongated SMD';
         circuitFunction = 'Elongated 2-terminal SMD outline; electrical type unverified until inspected';
       } else {
         smdCount++;
-        refDes = `C${smdCount}`;
+        refDes = `SMD${smdCount}`;
         category = 'UNVERIFIED_SMD_CLUSTER';
         packageType = 'Unverified passive-sized cluster';
         circuitFunction = 'Small SMD pad/body cluster detected; component type & value unverified';
@@ -380,11 +389,11 @@ export function runLocalPcbCv(
       const nearComp = components.find((c) => computeBoxIoU(c.bbox, bbox) > 0.08);
       hotspots.push({
         id: `cv-burn-${idx + 1}`,
-        label: 'Thermal Scorch / Carbonized Zone',
-        severity: 'CRITICAL',
+        label: COLOUR_HOTSPOT_COPY.burn.label,
+        severity: COLOUR_HOTSPOT_COPY.burn.severity,
         bbox,
         suspectComponentRef: nearComp?.refDes,
-        notes: 'Local CV detected dark charred solder mask surrounded by warm heat-discoloration halo. Inspect for shorted driver or overheated regulator.',
+        notes: COLOUR_HOTSPOT_COPY.burn.notes,
         source: 'LOCAL_CV',
       });
     });
@@ -400,11 +409,11 @@ export function runLocalPcbCv(
       const nearComp = components.find((c) => computeBoxIoU(c.bbox, bbox) > 0.08);
       hotspots.push({
         id: `cv-ox-${idx + 1}`,
-        label: 'Oxidation / Residue Anomaly',
-        severity: 'WARNING',
+        label: COLOUR_HOTSPOT_COPY.oxidation.label,
+        severity: COLOUR_HOTSPOT_COPY.oxidation.severity,
         bbox,
         suspectComponentRef: nearComp?.refDes,
-        notes: 'Local CV detected chalky green/cyan residue consistent with moisture ingress or flux corrosion around pads.',
+        notes: COLOUR_HOTSPOT_COPY.oxidation.notes,
         source: 'LOCAL_CV',
       });
     });
@@ -413,7 +422,7 @@ export function runLocalPcbCv(
       components,
       nets,
       hotspots,
-      analysisSummary: `Local CV mapped ${components.length} part clusters, ${nets.length} trace paths, and ${hotspots.length} physical anomaly zones.`,
+      analysisSummary: `Local CV mapped ${components.length} of ${allCompRegions.length} detected part clusters (colour/contrast only, unverified), ${nets.length} trace paths, and ${hotspots.length} colour-flagged zones.`,
     };
   } finally {
     canvas.width = 0;
@@ -459,12 +468,13 @@ export function fusePcbVisionResults(
   const aiHasComponents = Boolean(aiResult && aiResult.components && aiResult.components.length > 0);
   const baseComponents = aiHasComponents ? aiResult!.components : localCv.components;
 
+  // FIX (H5): duplicate refDes are renamed uniquely AND their net connections are flagged as
+  // ambiguous instead of silently attaching to whichever part kept the original name.
+  const dupResolution = resolveDuplicateRefs(baseComponents);
+  const ambiguousRefs = dupResolution.ambiguousRefs;
   const existingRefs = new Set<string>();
-  const normalizedComponents: ImageAnalysisComponent[] = baseComponents.map((comp, idx) => {
-    let refDes = (comp.refDes || `PART${idx + 1}`).trim();
-    while (existingRefs.has(refDes)) {
-      refDes = `${refDes}_${idx + 1}`;
-    }
+  const normalizedComponents: ImageAnalysisComponent[] = dupResolution.components.map((comp, idx) => {
+    const refDes = comp.refDes;
     existingRefs.add(refDes);
 
     const bbox = clampBbox(comp.bbox);
@@ -510,8 +520,11 @@ export function fusePcbVisionResults(
 
   // Synchronize component pinSpecs with net connectedComponentRefs without fabricating geometry
   // and WITHOUT shorting unassigned pins onto the same net.
+  // FIX (H5): repeated net names (e.g. two "GND" segments) get unique keys instead of overwriting.
   const netByName = new Map<string, ImageAnalysisNet>();
-  for (const net of rawNets) {
+  const takenNetNames = new Set<string>();
+  for (const rawNet of rawNets) {
+    const net = stripAmbiguousRefsFromNet(rawNet, ambiguousRefs);
     const cleanPoints = (net.tracePoints || []).map((pt) => ({
       x: clampCoord(pt.x),
       y: clampCoord(pt.y),
@@ -545,7 +558,8 @@ export function fusePcbVisionResults(
           }
         : {}),
     };
-    netByName.set(sanitizedNet.name, sanitizedNet);
+    const uniqueName = reserveUniqueNetName(sanitizedNet.name, takenNetNames);
+    netByName.set(uniqueName, { ...sanitizedNet, name: uniqueName });
   }
 
   for (const comp of normalizedComponents) {
@@ -716,7 +730,9 @@ export function mergeMacroCropResults(
 
   for (const rawComp of cropResult.components) {
     const boardBox = mapBox(rawComp.bbox);
-    const matchIdx = nextComponents.findIndex((c) => computeBoxIoU(c.bbox, boardBox) > 0.42);
+    // FIX (H6): best overlap wins (not first overlap); gate lowered so re-detections of the
+    // same part merge instead of being duplicated.
+    const matchIdx = findBestOverlapIndex(nextComponents, boardBox, BEST_MATCH_IOU_GATE);
 
     if (matchIdx >= 0) {
       const prev = nextComponents[matchIdx];
@@ -790,26 +806,24 @@ export function mergeMacroCropResults(
     }
   }
 
+  // FIX (H6): macro traces are always kept as their own segment with a unique name.
+  // The previous code discarded the higher-detail macro trace whenever the name matched,
+  // and its "_MACRO" branch could never run.
   const nextNets = [...existing.nets];
+  const takenNetNames = new Set(nextNets.map((n) => n.name));
   for (const rawNet of cropResult.nets) {
     const mappedPoints = (rawNet.tracePoints || []).map((pt) => ({ x: mapX(pt.x), y: mapY(pt.y) }));
-    const mappedRefs = rawNet.connectedComponentRefs.map((r) => refRenameMap.get(r) || r);
-    const existingNetIdx = nextNets.findIndex((n) => n.name === rawNet.name);
-    if (existingNetIdx >= 0) {
-      const prev = nextNets[existingNetIdx];
-      nextNets[existingNetIdx] = {
-        ...prev,
-        connectedComponentRefs: Array.from(new Set([...prev.connectedComponentRefs, ...mappedRefs])),
-        tracePoints: prev.tracePoints.length >= 2 ? prev.tracePoints : mappedPoints,
-      };
-    } else if (mappedPoints.length >= 2) {
-      nextNets.push({
-        ...rawNet,
-        name: nextNets.some((n) => n.name === rawNet.name) ? `${rawNet.name}_MACRO` : rawNet.name,
-        connectedComponentRefs: mappedRefs,
-        tracePoints: mappedPoints,
-      });
-    }
+    if (mappedPoints.length < 2) continue;
+    const mappedRefs = rawNet.connectedComponentRefs
+      .map((r) => refRenameMap.get(r) || r)
+      .filter((r) => nextComponents.some((c) => c.refDes === r));
+    const uniqueName = reserveUniqueNetName(rawNet.name, takenNetNames);
+    nextNets.push({
+      ...rawNet,
+      name: uniqueName,
+      connectedComponentRefs: Array.from(new Set(mappedRefs)),
+      tracePoints: mappedPoints,
+    });
   }
 
   const nextHotspots = [...existing.hotspots];

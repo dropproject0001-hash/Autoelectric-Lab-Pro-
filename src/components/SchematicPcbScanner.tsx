@@ -28,6 +28,7 @@ import {
   enrichSinglePcbComponent,
 } from '../services/pcb/pcbVisionEnricher';
 import { evaluatePcbBoardReliability } from '../services/pcb/pcbReliabilityEngine';
+import { formatProbeDeltaV, mergeLocalCvRerun, preserveUserEdits } from '../services/pcb/pcbFusionFixes';
 import { syncAutomotivePcbGuideToFirestore } from '../services/pcb/automotivePcbGuideKnowledgeService';
 import type { PcbVoiceCommandAction } from '../services/pcb/pcbVoiceCoachEngine';
 import {
@@ -273,6 +274,15 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
   const activeStorageUid = user?.uid || LOCAL_WORKSTATION_UID;
   const uploadedImageDataUrlRef = useRef<string | null>(null);
   const originalImageUrlRef = useRef<string | null>(null);
+  // FIX (H4): async handlers must merge into the CURRENT board, not the snapshot taken when they started.
+  const latestBoardRef = useRef<{
+    components: DetailedPcbComponent[];
+    nets: ExtendedImageAnalysisNet[];
+    hotspots: ImageAnalysisHotspot[];
+  }>({ components: [], nets: [], hotspots: [] });
+  latestBoardRef.current = { components, nets, hotspots };
+  // FIX (H4, upload path): the parts the board held when the cloud pass started (the local draft).
+  const uploadBaselineRef = useRef<DetailedPcbComponent[]>([]);
 
   const replaceOriginalImageUrl = useCallback((nextUrl: string | null) => {
     const prev = originalImageUrlRef.current;
@@ -643,14 +653,15 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
       setBoardTitle(file.name.replace(/\.[^.]+$/, ''));
       setBoardType('Uploaded Automotive ECU PCB');
 
-      if (localCv.components.length > 0 || localCv.hotspots.length > 0) {
-        const draft = fusePcbVisionResults(null, localCv);
-        setComponents(draft.components);
-        setNets(draft.nets);
-        setHotspots(draft.hotspots || []);
-        setSelectedCompRef(draft.components[0]?.refDes || null);
-        setActiveNetId(draft.nets[0]?.name || null);
-      }
+      // FIX (H4): always replace the previous board with this photo's local draft, so parts from an
+      // earlier board cannot survive a new upload. The draft is the baseline for edit preservation.
+      const draft = fusePcbVisionResults(null, localCv);
+      uploadBaselineRef.current = draft.components as DetailedPcbComponent[];
+      setComponents(draft.components as DetailedPcbComponent[]);
+      setNets(draft.nets as ExtendedImageAnalysisNet[]);
+      setHotspots(draft.hotspots || []);
+      setSelectedCompRef(draft.components[0]?.refDes || null);
+      setActiveNetId(draft.nets[0]?.name || null);
 
       setStatusMessage('PHASE 2/2: Mapping ICs, pinouts & copper traces with Gemini Vision...');
 
@@ -680,8 +691,15 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         localCv
       );
 
-      setComponents(fused.components);
-      setNets(fused.nets);
+      // FIX (H4): keep technician edits and deletions made while the AI pass was running.
+      setComponents(
+        preserveUserEdits(
+          uploadBaselineRef.current,
+          latestBoardRef.current.components,
+          fused.components
+        ) as DetailedPcbComponent[]
+      );
+      setNets(fused.nets as ExtendedImageAnalysisNet[]);
       setHotspots(fused.hotspots || []);
       setAnalysisSummary(fused.analysisSummary);
       setAnalysisModel(fused.model);
@@ -730,27 +748,17 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         xmax: 1000,
       });
       lastLocalCvRef.current = localCv;
-      const fused = fusePcbVisionResults(
-        {
-          documentType: 'pcb',
-          confidenceScore: 0.85,
-          detectionMethod: 'AI_ANALYZED',
-          analysisSummary,
-          components,
-          terminals: [],
-          nets,
-          hotspots,
-          warnings: [],
-          model: analysisModel,
-          provider: 'hybrid',
-        },
-        localCv
+      // FIX (H3): previously the board was passed as if it were AI output, which made fusion
+      // discard every new local detection. Now only NEW, non-overlapping detections are added.
+      const current = latestBoardRef.current;
+      const merged = mergeLocalCvRerun(
+        { components: current.components, hotspots: current.hotspots },
+        { components: localCv.components, hotspots: localCv.hotspots }
       );
-      setComponents(fused.components);
-      setNets(fused.nets);
-      setHotspots(fused.hotspots || []);
+      setComponents(merged.components as DetailedPcbComponent[]);
+      setHotspots(merged.hotspots);
       setStatusMessage(
-        `LOCAL CV REFRESHED: ${fused.hotspots?.length || 0} hotspot(s) & ${fused.components.length} components mapped.`
+        `LOCAL CV RERUN: +${merged.addedComponents} new part(s), +${merged.addedHotspots} new hotspot(s). Existing parts were not changed.`
       );
     } catch (err) {
       console.warn('Local CV refresh failed:', err);
@@ -765,6 +773,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
     async (cropBox: PcbNormalizedBox) => {
       const highResSourceUrl = originalImageUrlRef.current || uploadedImageUrl;
       if (!highResSourceUrl) return;
+      const sourceAtStart = originalImageUrlRef.current;
       setIsAnalyzing(true);
       setStatusMessage(
         `MACRO CROP SCAN: Zooming native-resolution region [${cropBox.xmin},${cropBox.ymin}]–[${cropBox.xmax},${cropBox.ymax}]...`
@@ -790,13 +799,20 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
           console.warn('Macro crop AI fallback to local CV:', err);
         }
 
+        if (originalImageUrlRef.current !== sourceAtStart) {
+          setStatusMessage('Macro crop discarded: a different photo was loaded during the scan.');
+          return;
+        }
+
         const fusedCrop = fusePcbVisionResults(
           aiCrop && aiCrop.detectionMethod === 'AI_ANALYZED' ? aiCrop : null,
           localCv
         );
 
+        // FIX (H4): merge against the board as it is NOW, so edits made during the AI wait are kept.
+        const current = latestBoardRef.current;
         const merged = mergeMacroCropResults(
-          { components, nets, hotspots },
+          { components: current.components, nets: current.nets, hotspots: current.hotspots },
           cropBox,
           fusedCrop
         );
@@ -823,7 +839,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
         setIsAnalyzing(false);
       }
     },
-    [uploadedImageUrl, boardTitle, components, nets, hotspots]
+    [uploadedImageUrl, boardTitle]
   );
 
   useEffect(() => {
@@ -2547,8 +2563,7 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
               </span>
               {dualProbeMeasurement && (
                 <span className="px-2 py-0.5 rounded-[3px] bg-[#0c0e12] border border-amber-500/60 text-amber-300 font-bold tabular-nums">
-                  ΔV {dualProbeMeasurement.differentialVoltage >= 0 ? '+' : ''}
-                  {dualProbeMeasurement.differentialVoltage.toFixed(3)}V ·{' '}
+                  ΔV {formatProbeDeltaV(dualProbeMeasurement.differentialVoltage, 3)} ·{' '}
                   {dualProbeMeasurement.continuityLabel}
                 </span>
               )}
@@ -3889,8 +3904,10 @@ export const SchematicPcbScanner: React.FC<SchematicPcbScannerProps> = ({
                             fontFamily="monospace"
                             fontWeight="bold"
                           >
-                            {`ΔV ${dualProbeMeasurement.differentialVoltage >= 0 ? '+' : ''}${dualProbeMeasurement.differentialVoltage.toFixed(2)}V · ${
-                              dualProbeMeasurement.estimatedOhms !== null
+                            {`ΔV ${formatProbeDeltaV(dualProbeMeasurement.differentialVoltage, 2)} · ${
+                              dualProbeMeasurement.continuityStatus === 'UNVERIFIED_NET'
+                                ? 'NOT VERIFIED'
+                                : dualProbeMeasurement.estimatedOhms !== null
                                 ? `${dualProbeMeasurement.estimatedOhms}Ω`
                                 : dualProbeMeasurement.diodeDropVolts !== null
                                 ? `${dualProbeMeasurement.diodeDropVolts.toFixed(2)}Vf`

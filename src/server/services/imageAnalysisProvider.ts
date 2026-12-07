@@ -21,7 +21,10 @@ export function resolveImageAnalysisProviderName(): 'gemini' | 'manual' {
     );
     return 'manual';
   }
-  if (configured === 'gemini') return 'gemini';
+  if (configured === 'gemini') {
+    if (hasConfiguredGeminiKeys()) return 'gemini';
+    return 'manual';
+  }
   if (hasConfiguredGeminiKeys()) return 'gemini';
   return 'manual';
 }

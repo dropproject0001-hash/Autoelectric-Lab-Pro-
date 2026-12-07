@@ -207,7 +207,9 @@ export function loadConfiguredGeminiKeysFromEnv(
   const primary =
     env.GEMINI_API_KEY?.trim() ||
     env.GEMEMINI_API_KEY?.trim() ||
-    env.GEMINIAPI_KEY?.trim();
+    env.GEMINIAPI_KEY?.trim() ||
+    env.GOOGLE_API_KEY?.trim() ||
+    env.API_KEY?.trim();
   if (primary) {
     rawEntries.push({ key: primary, label: 'Primary Key' });
   }
@@ -241,6 +243,15 @@ export function loadConfiguredGeminiKeysFromEnv(
 
   const unique: QuotaApiKeyConfig[] = [];
   for (const entry of rawEntries) {
+    // Reject placeholder values from .env.example or unset secret templates
+    if (
+      entry.key.length < 12 ||
+      /^(?:MY_GEMINI_API_KEY|YOUR_API_KEY|YOUR_GEMINI_API_KEY|PLACEHOLDER|REPLACE_ME)$/i.test(
+        entry.key
+      )
+    ) {
+      continue;
+    }
     // Reject OAuth/Vertex access tokens (AQ.*, ya29.*) which generativelanguage.googleapis.com
     // always rejects with 401 UNAUTHENTICATED (ACCESS_TOKEN_TYPE_UNSUPPORTED).
     if (/^(?:AQ\.|ya29\.)/i.test(entry.key)) {

@@ -14,6 +14,7 @@ import { InjectedFault, PowerSupplyState } from '../../types/ecu';
 import { clampBbox, clampCoord, getBoxCenter } from '../../utils/pcbLocalVision';
 import type { EcuBrandProfile } from '../../components/ecuPinoutData';
 
+import { isProbeNetTrusted } from '../../services/pcb/pcbFusionFixes';
 export interface TracePoint {
   x: number;
   y: number;
@@ -77,7 +78,8 @@ export interface DualProbeMeasurement {
   voltageB: number;
   differentialVoltage: number;
   sameNet: boolean;
-  continuityStatus: 'CONTINUOUS' | 'RESISTIVE' | 'DIODE_JUNCTION' | 'SHORT_FAULT' | 'OPEN_OL';
+  /** UNVERIFIED_NET: the scanner did not observe copper for this net; no continuity or voltage is reported. */
+  continuityStatus: 'CONTINUOUS' | 'RESISTIVE' | 'DIODE_JUNCTION' | 'SHORT_FAULT' | 'OPEN_OL' | 'UNVERIFIED_NET';
   continuityLabel: string;
   estimatedOhms: number | null;
   diodeDropVolts: number | null;
@@ -550,6 +552,28 @@ export function measureDualProbePcb(params: {
   faults?: InjectedFault[];
 }): DualProbeMeasurement {
   const { probeA, probeB, components, nets, nodeVoltages, powerSupply, faults } = params;
+
+  // FIX (H1/H2): never report continuity ("verified copper") or a rail voltage for a net the
+  // scanner did not observe. Net NAMES no longer drive a simulated voltage for unverified nets.
+  const trustA = isProbeNetTrusted(probeA.netId, nets);
+  const trustB = isProbeNetTrusted(probeB.netId, nets);
+  if (!trustA || !trustB) {
+    const untrustedNet = !trustA ? probeA.netId : probeB.netId;
+    return {
+      probeA,
+      probeB,
+      voltageA: trustA ? Number(resolvePcbNetToMnaNode(probeA.netId, probeA.nominalVoltage, nodeVoltages, powerSupply).voltage.toFixed(3)) : Number.NaN,
+      voltageB: trustB ? Number(resolvePcbNetToMnaNode(probeB.netId, probeB.nominalVoltage, nodeVoltages, powerSupply).voltage.toFixed(3)) : Number.NaN,
+      differentialVoltage: Number.NaN,
+      sameNet: false,
+      continuityStatus: 'UNVERIFIED_NET',
+      continuityLabel: 'NET NOT VERIFIED',
+      estimatedOhms: null,
+      diodeDropVolts: null,
+      activeFaultNote: null,
+      guidance: `Copper for ${untrustedNet} was not observed on the photo (or is incomplete). No continuity or rail value is reported. Confirm with a DMM on the physical board.`,
+    };
+  }
 
   const mnaA = resolvePcbNetToMnaNode(
     probeA.netId,

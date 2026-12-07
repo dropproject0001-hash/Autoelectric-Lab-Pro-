@@ -3,6 +3,7 @@
  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
  */
 
+import { formatProbeDeltaV } from '../../services/pcb/pcbFusionFixes';
 import React, { useState } from 'react';
 import {
   AlertTriangle,
@@ -880,8 +881,7 @@ export const PcbInspectorSidebar: React.FC<PcbInspectorSidebarProps> = ({
                     Differential Potential ΔV (A − B)
                   </span>
                   <span className="text-base font-extrabold text-[#4ade80] tabular-nums">
-                    {dualProbeMeasurement.differentialVoltage >= 0 ? '+' : ''}
-                    {dualProbeMeasurement.differentialVoltage.toFixed(3)} V DC
+                    {formatProbeDeltaV(dualProbeMeasurement.differentialVoltage, 3, 'V DC')}
                   </span>
                 </div>
                 <span

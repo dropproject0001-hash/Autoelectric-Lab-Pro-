@@ -268,6 +268,9 @@ function normalizeVisionPayload(parsed, meta) {
   const nets = components.length === 0 || overallConfidence <= 0.2 ? [] : (parsed.nets || []).map((n, idx) => {
     const tracePoints = normalizePoints(n.tracePoints);
     const filteredRefs = Array.isArray(n.connectedComponentRefs) ? Array.from(new Set(n.connectedComponentRefs.filter((r) => validCompRefs.has(r)))) : [];
+    const validTerminalIds = Array.isArray(n.connectedTerminalIds) ? n.connectedTerminalIds.filter(
+      (t) => typeof t === "string" && Array.from(validCompRefs).some((ref) => t.startsWith(`${ref}-`))
+    ) : [];
     const netConfidence = Math.max(
       0.05,
       Math.min(1, Number.isFinite(Number(n.confidenceScore)) ? Number(n.confidenceScore) : overallConfidence)
@@ -277,7 +280,7 @@ function normalizeVisionPayload(parsed, meta) {
       name: (n.name || `NET_UNVERIFIED_${idx + 1}`).toUpperCase().replace(/\s+/g, "_"),
       signalType: (n.signalType || "").trim() || "UNVERIFIED_TRACE",
       connectedComponentRefs: filteredRefs,
-      connectedTerminalIds: Array.isArray(n.connectedTerminalIds) ? n.connectedTerminalIds : [],
+      connectedTerminalIds: validTerminalIds,
       tracePoints,
       confidenceScore: netConfidence,
       verificationStatus: netConfidence < 0.55 || !hasVerifiedGeometry ? "UNKNOWN" : "UNVERIFIED",
@@ -516,7 +519,7 @@ function pruneUsageWindows(nowMs) {
   dailyTimestamps = dailyTimestamps.filter((t) => t > dayCutoff);
 }
 function getSinglePrimaryGeminiApiKey(env = process.env) {
-  const raw = env.GEMINI_API_KEY?.trim() || env.GEMEMINI_API_KEY?.trim() || env.GEMINIAPI_KEY?.trim();
+  const raw = env.GEMINI_API_KEY?.trim() || env.GEMEMINI_API_KEY?.trim() || env.GEMINIAPI_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || env.API_KEY?.trim();
   if (!raw || raw.length < 12 || /YOUR_|MY_GEMINI|PLACEHOLDER/i.test(raw)) {
     return null;
   }
@@ -931,7 +934,7 @@ function computeSoftLimit(hardLimit, ratio) {
 }
 function loadConfiguredGeminiKeysFromEnv(env = process.env) {
   const rawEntries = [];
-  const primary = env.GEMINI_API_KEY?.trim() || env.GEMEMINI_API_KEY?.trim() || env.GEMINIAPI_KEY?.trim();
+  const primary = env.GEMINI_API_KEY?.trim() || env.GEMEMINI_API_KEY?.trim() || env.GEMINIAPI_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || env.API_KEY?.trim();
   if (primary) {
     rawEntries.push({ key: primary, label: "Primary Key" });
   }
@@ -954,6 +957,11 @@ function loadConfiguredGeminiKeysFromEnv(env = process.env) {
   const keyRpdLimit = env.GEMINI_KEY_RPD_LIMIT ? parsePositiveInt(env.GEMINI_KEY_RPD_LIMIT, 1500, 10, 1e5) : void 0;
   const unique = [];
   for (const entry of rawEntries) {
+    if (entry.key.length < 12 || /^(?:MY_GEMINI_API_KEY|YOUR_API_KEY|YOUR_GEMINI_API_KEY|PLACEHOLDER|REPLACE_ME)$/i.test(
+      entry.key
+    )) {
+      continue;
+    }
     if (/^(?:AQ\.|ya29\.)/i.test(entry.key)) {
       console.warn(
         `[QuotaManager] Skipping ${entry.label}: OAuth/access-token format is unsupported by the Gemini API key endpoint.`
@@ -1526,6 +1534,8 @@ function getEnvFingerprint() {
     process.env.GEMINI_API_KEY || "",
     process.env.GEMEMINI_API_KEY || "",
     process.env.GEMINIAPI_KEY || "",
+    process.env.GOOGLE_API_KEY || "",
+    process.env.API_KEY || "",
     process.env.GEMINI_API_KEYS || "",
     process.env.GEMINI_VOICE_MODEL || "",
     process.env.GEMINI_SDK_PRIMARY_MODEL || "",
@@ -1719,14 +1729,25 @@ function createGeminiImageAnalysisProvider() {
       let lastError = null;
       const failedAuthKeys = /* @__PURE__ */ new Set();
       const notFoundModels = /* @__PURE__ */ new Set();
+      const overallDeadline = Date.now() + timeoutMs;
       for (let i = 0; i < plan.candidates.length; i++) {
+        if (Date.now() >= overallDeadline) {
+          lastError = lastError || new ImageAnalysisProviderError(
+            `Gemini vision deadline of ${timeoutMs}ms reached before a model responded.`,
+            504,
+            "gemini",
+            "TIMEOUT"
+          );
+          break;
+        }
         const route = plan.candidates[i];
         if (failedAuthKeys.has(route.keyId) || notFoundModels.has(route.model)) {
           continue;
         }
         const ai = getGeminiClientForApiKey(route.apiKey);
         const controller = new AbortController();
-        const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+        const remainingMs = Math.max(1e3, overallDeadline - Date.now());
+        const timeoutHandle = setTimeout(() => controller.abort(), remainingMs);
         recordRouteAttemptStart(route);
         try {
           const generatePromise = ai.models.generateContent({
@@ -1958,12 +1979,14 @@ function createManualImageAnalysisProvider() {
         documentType: input.documentType,
         confidenceScore: 0,
         detectionMethod: "MANUAL_ONLY",
-        analysisSummary: "Manual review mode active.",
+        analysisSummary: "Manual review mode active (GEMINI_API_KEY not configured).",
         components: [],
         terminals: [],
         nets: [],
         hotspots: [],
-        warnings: ["AI analysis unavailable. Manual review required."],
+        warnings: [
+          "Gemini vision analysis unavailable: GEMINI_API_KEY is not configured in Settings > Secrets. Local CV / manual review required."
+        ],
         model: "manual",
         provider: "manual"
       };
@@ -1981,7 +2004,10 @@ function resolveImageAnalysisProviderName() {
     );
     return "manual";
   }
-  if (configured === "gemini") return "gemini";
+  if (configured === "gemini") {
+    if (hasConfiguredGeminiKeys()) return "gemini";
+    return "manual";
+  }
   if (hasConfiguredGeminiKeys()) return "gemini";
   return "manual";
 }

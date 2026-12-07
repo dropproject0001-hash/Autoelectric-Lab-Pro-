@@ -17,12 +17,14 @@ export function createManualImageAnalysisProvider(): ImageAnalysisProvider {
         documentType: input.documentType,
         confidenceScore: 0,
         detectionMethod: "MANUAL_ONLY",
-        analysisSummary: "Manual review mode active.",
+        analysisSummary: "Manual review mode active (GEMINI_API_KEY not configured).",
         components: [],
         terminals: [],
         nets: [],
         hotspots: [],
-        warnings: ["AI analysis unavailable. Manual review required."],
+        warnings: [
+          "Gemini vision analysis unavailable: GEMINI_API_KEY is not configured in Settings > Secrets. Local CV / manual review required."
+        ],
         model: "manual",
         provider: "manual"
       };

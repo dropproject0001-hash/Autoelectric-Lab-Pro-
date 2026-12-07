@@ -1,0 +1,793 @@
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/package.json work/package.json
+--- a/package.json	2026-12-06 11:24:16.000000000 +0000
++++ b/package.json	2026-12-06 11:57:18.312258720 +0000
+@@ -29,7 +29,7 @@
+     "ingest:archiveorg:toyota": "tsx scripts/ingestion/archiveOrgToyotaIngestionEngine.ts",
+     "ingest:oscilloscope:waveforms": "tsx scripts/ingestion/oscilloscopeWaveformIngestionEngine.ts",
+     "ingest:pcb:components": "tsx scripts/ingestion/ecuPcbComponentsIngestionEngine.ts",
+-    "test": "tsx src/simulation/tests/circuitEngine.test.ts && tsx src/simulation/tests/pcbDiagnostic.test.ts && tsx src/simulation/tests/securityAndOffline.test.ts && tsx src/simulation/tests/automotiveIntegration.test.ts && tsx src/simulation/tests/accountCreation.test.ts && tsx src/simulation/tests/githubReviewHardening.test.ts && tsx src/simulation/tests/deepEndToEndHardening.test.ts && tsx src/simulation/tests/gaugeTelemetry.test.ts && tsx src/simulation/tests/harnessAndTwin.test.ts && tsx src/simulation/tests/cleanupAndBilingualAiProof.test.ts && tsx src/simulation/tests/connectionHealth.test.ts && tsx src/simulation/tests/blueprintMasterSuite.test.ts && tsx src/simulation/tests/clientDiagnosticPdf.test.ts && tsx src/simulation/tests/systemVoiceCoach.test.ts && tsx src/simulation/tests/calibrationAudit.test.ts && tsx src/simulation/tests/landingAndStepTutorials.test.ts && tsx src/simulation/tests/benchStateReconciliation.test.ts && tsx src/simulation/tests/floatingVoiceKnowledgeFab.test.ts && tsx src/simulation/tests/googleWorkspaceIntegration.test.ts && tsx src/simulation/tests/masterSystemSpecification.test.ts && tsx src/simulation/tests/reviewFixes.test.ts && tsx src/simulation/tests/automotiveKnowledge.test.ts && tsx src/simulation/tests/startMyCarIngestion.test.ts && tsx src/simulation/tests/fuseBoxInfoIngestion.test.ts && tsx src/simulation/tests/archiveOrgToyotaIngestion.test.ts && tsx src/simulation/tests/oscilloscopeWaveformIngestion.test.ts && tsx src/simulation/tests/ecuPcbComponentScanner.test.ts && tsx src/simulation/tests/realisticDsoAndDrawer.test.ts && tsx src/simulation/tests/cockpitUiAndAcoustics.test.ts && tsx src/simulation/tests/m1DatabaseFoundation.test.ts && tsx src/simulation/tests/m2UnifiedAiOrchestrator.test.ts && tsx src/simulation/tests/m3LocalAi.test.ts && tsx src/simulation/tests/m4GeminiFreeTierGateway.test.ts && tsx src/simulation/tests/m5AdaptiveKnowledgeEngine.test.ts && tsx src/simulation/tests/m6SimulationIntelligence.test.ts && tsx src/simulation/tests/m7OfflineAndSync.test.ts && tsx src/simulation/tests/m8AdminControlCenter.test.ts && tsx src/simulation/tests/endToEndCalibration.test.ts && tsx src/simulation/tests/masterImplementationHardening.test.ts && tsx src/simulation/tests/geminiVoiceSdkAdaptation.test.ts && tsx src/simulation/tests/masterUiUxRedesign.test.ts && tsx src/simulation/tests/trialPolicyAndRoles.test.ts && tsx src/simulation/tests/oemElectricalCalibrationSelfCheck.test.ts && tsx src/simulation/tests/wiringCadEngine.test.ts && tsx src/simulation/tests/uiEffectsEngine.test.ts && tsx src/simulation/tests/localAiEnhancement.test.ts && tsx src/simulation/tests/phOemBracketIntegration.test.ts && tsx src/simulation/tests/diagnosticAgentSkills.test.ts && tsx src/simulation/tests/oscilloscopeProtocolEnhancement.test.ts && tsx src/simulation/tests/pcbScannerAccuracyUpgrades.test.ts && tsx src/simulation/tests/pcbVisualizationsEnhancement.test.ts && tsx src/simulation/tests/pcbVoiceAndReliability.test.ts && tsx src/simulation/tests/sessionAuditReport.test.ts && tsx src/simulation/tests/smdInductorAndResistanceGauge.test.ts && tsx src/simulation/tests/phase3AiIntelligenceIntegration.test.ts",
++    "test": "tsx src/simulation/tests/circuitEngine.test.ts && tsx src/simulation/tests/pcbDiagnostic.test.ts && tsx src/simulation/tests/securityAndOffline.test.ts && tsx src/simulation/tests/automotiveIntegration.test.ts && tsx src/simulation/tests/accountCreation.test.ts && tsx src/simulation/tests/githubReviewHardening.test.ts && tsx src/simulation/tests/deepEndToEndHardening.test.ts && tsx src/simulation/tests/gaugeTelemetry.test.ts && tsx src/simulation/tests/harnessAndTwin.test.ts && tsx src/simulation/tests/cleanupAndBilingualAiProof.test.ts && tsx src/simulation/tests/connectionHealth.test.ts && tsx src/simulation/tests/blueprintMasterSuite.test.ts && tsx src/simulation/tests/clientDiagnosticPdf.test.ts && tsx src/simulation/tests/systemVoiceCoach.test.ts && tsx src/simulation/tests/calibrationAudit.test.ts && tsx src/simulation/tests/landingAndStepTutorials.test.ts && tsx src/simulation/tests/benchStateReconciliation.test.ts && tsx src/simulation/tests/floatingVoiceKnowledgeFab.test.ts && tsx src/simulation/tests/googleWorkspaceIntegration.test.ts && tsx src/simulation/tests/masterSystemSpecification.test.ts && tsx src/simulation/tests/reviewFixes.test.ts && tsx src/simulation/tests/automotiveKnowledge.test.ts && tsx src/simulation/tests/startMyCarIngestion.test.ts && tsx src/simulation/tests/fuseBoxInfoIngestion.test.ts && tsx src/simulation/tests/archiveOrgToyotaIngestion.test.ts && tsx src/simulation/tests/oscilloscopeWaveformIngestion.test.ts && tsx src/simulation/tests/ecuPcbComponentScanner.test.ts && tsx src/simulation/tests/realisticDsoAndDrawer.test.ts && tsx src/simulation/tests/cockpitUiAndAcoustics.test.ts && tsx src/simulation/tests/m1DatabaseFoundation.test.ts && tsx src/simulation/tests/m2UnifiedAiOrchestrator.test.ts && tsx src/simulation/tests/m3LocalAi.test.ts && tsx src/simulation/tests/m4GeminiFreeTierGateway.test.ts && tsx src/simulation/tests/m5AdaptiveKnowledgeEngine.test.ts && tsx src/simulation/tests/m6SimulationIntelligence.test.ts && tsx src/simulation/tests/m7OfflineAndSync.test.ts && tsx src/simulation/tests/m8AdminControlCenter.test.ts && tsx src/simulation/tests/endToEndCalibration.test.ts && tsx src/simulation/tests/masterImplementationHardening.test.ts && tsx src/simulation/tests/geminiVoiceSdkAdaptation.test.ts && tsx src/simulation/tests/masterUiUxRedesign.test.ts && tsx src/simulation/tests/trialPolicyAndRoles.test.ts && tsx src/simulation/tests/oemElectricalCalibrationSelfCheck.test.ts && tsx src/simulation/tests/wiringCadEngine.test.ts && tsx src/simulation/tests/uiEffectsEngine.test.ts && tsx src/simulation/tests/localAiEnhancement.test.ts && tsx src/simulation/tests/phOemBracketIntegration.test.ts && tsx src/simulation/tests/diagnosticAgentSkills.test.ts && tsx src/simulation/tests/oscilloscopeProtocolEnhancement.test.ts && tsx src/simulation/tests/pcbScannerAccuracyUpgrades.test.ts && tsx src/simulation/tests/pcbVisualizationsEnhancement.test.ts && tsx src/simulation/tests/pcbVoiceAndReliability.test.ts && tsx src/simulation/tests/sessionAuditReport.test.ts && tsx src/simulation/tests/smdInductorAndResistanceGauge.test.ts && tsx src/simulation/tests/phase3AiIntelligenceIntegration.test.ts && tsx src/simulation/tests/pcbScannerRegressionFixes.test.ts",
+     "start": "tsx server.ts"
+   },
+   "dependencies": {
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/components/SchematicPcbScanner.tsx work/src/components/SchematicPcbScanner.tsx
+--- a/src/components/SchematicPcbScanner.tsx	2026-12-06 11:24:16.000000000 +0000
++++ b/src/components/SchematicPcbScanner.tsx	2026-12-06 11:52:53.108922914 +0000
+@@ -28,6 +28,7 @@
+   enrichSinglePcbComponent,
+ } from '../services/pcb/pcbVisionEnricher';
+ import { evaluatePcbBoardReliability } from '../services/pcb/pcbReliabilityEngine';
++import { formatProbeDeltaV, mergeLocalCvRerun } from '../services/pcb/pcbFusionFixes';
+ import { syncAutomotivePcbGuideToFirestore } from '../services/pcb/automotivePcbGuideKnowledgeService';
+ import type { PcbVoiceCommandAction } from '../services/pcb/pcbVoiceCoachEngine';
+ import {
+@@ -273,6 +274,13 @@
+   const activeStorageUid = user?.uid || LOCAL_WORKSTATION_UID;
+   const uploadedImageDataUrlRef = useRef<string | null>(null);
+   const originalImageUrlRef = useRef<string | null>(null);
++  // FIX (H4): async handlers must merge into the CURRENT board, not the snapshot taken when they started.
++  const latestBoardRef = useRef<{
++    components: DetailedPcbComponent[];
++    nets: ExtendedImageAnalysisNet[];
++    hotspots: ImageAnalysisHotspot[];
++  }>({ components: [], nets: [], hotspots: [] });
++  latestBoardRef.current = { components, nets, hotspots };
+ 
+   const replaceOriginalImageUrl = useCallback((nextUrl: string | null) => {
+     const prev = originalImageUrlRef.current;
+@@ -730,27 +738,17 @@
+         xmax: 1000,
+       });
+       lastLocalCvRef.current = localCv;
+-      const fused = fusePcbVisionResults(
+-        {
+-          documentType: 'pcb',
+-          confidenceScore: 0.85,
+-          detectionMethod: 'AI_ANALYZED',
+-          analysisSummary,
+-          components,
+-          terminals: [],
+-          nets,
+-          hotspots,
+-          warnings: [],
+-          model: analysisModel,
+-          provider: 'hybrid',
+-        },
+-        localCv
++      // FIX (H3): previously the board was passed as if it were AI output, which made fusion
++      // discard every new local detection. Now only NEW, non-overlapping detections are added.
++      const current = latestBoardRef.current;
++      const merged = mergeLocalCvRerun(
++        { components: current.components, hotspots: current.hotspots },
++        { components: localCv.components, hotspots: localCv.hotspots }
+       );
+-      setComponents(fused.components);
+-      setNets(fused.nets);
+-      setHotspots(fused.hotspots || []);
++      setComponents(merged.components as DetailedPcbComponent[]);
++      setHotspots(merged.hotspots);
+       setStatusMessage(
+-        `LOCAL CV REFRESHED: ${fused.hotspots?.length || 0} hotspot(s) & ${fused.components.length} components mapped.`
++        `LOCAL CV RERUN: +${merged.addedComponents} new part(s), +${merged.addedHotspots} new hotspot(s). Existing parts were not changed.`
+       );
+     } catch (err) {
+       console.warn('Local CV refresh failed:', err);
+@@ -765,6 +763,7 @@
+     async (cropBox: PcbNormalizedBox) => {
+       const highResSourceUrl = originalImageUrlRef.current || uploadedImageUrl;
+       if (!highResSourceUrl) return;
++      const sourceAtStart = originalImageUrlRef.current;
+       setIsAnalyzing(true);
+       setStatusMessage(
+         `MACRO CROP SCAN: Zooming native-resolution region [${cropBox.xmin},${cropBox.ymin}]–[${cropBox.xmax},${cropBox.ymax}]...`
+@@ -790,13 +789,20 @@
+           console.warn('Macro crop AI fallback to local CV:', err);
+         }
+ 
++        if (originalImageUrlRef.current !== sourceAtStart) {
++          setStatusMessage('Macro crop discarded: a different photo was loaded during the scan.');
++          return;
++        }
++
+         const fusedCrop = fusePcbVisionResults(
+           aiCrop && aiCrop.detectionMethod === 'AI_ANALYZED' ? aiCrop : null,
+           localCv
+         );
+ 
++        // FIX (H4): merge against the board as it is NOW, so edits made during the AI wait are kept.
++        const current = latestBoardRef.current;
+         const merged = mergeMacroCropResults(
+-          { components, nets, hotspots },
++          { components: current.components, nets: current.nets, hotspots: current.hotspots },
+           cropBox,
+           fusedCrop
+         );
+@@ -823,7 +829,7 @@
+         setIsAnalyzing(false);
+       }
+     },
+-    [uploadedImageUrl, boardTitle, components, nets, hotspots]
++    [uploadedImageUrl, boardTitle]
+   );
+ 
+   useEffect(() => {
+@@ -2547,8 +2553,7 @@
+               </span>
+               {dualProbeMeasurement && (
+                 <span className="px-2 py-0.5 rounded-[3px] bg-[#0c0e12] border border-amber-500/60 text-amber-300 font-bold tabular-nums">
+-                  ΔV {dualProbeMeasurement.differentialVoltage >= 0 ? '+' : ''}
+-                  {dualProbeMeasurement.differentialVoltage.toFixed(3)}V ·{' '}
++                  ΔV {formatProbeDeltaV(dualProbeMeasurement.differentialVoltage, 3)} ·{' '}
+                   {dualProbeMeasurement.continuityLabel}
+                 </span>
+               )}
+@@ -3889,8 +3894,10 @@
+                             fontFamily="monospace"
+                             fontWeight="bold"
+                           >
+-                            {`ΔV ${dualProbeMeasurement.differentialVoltage >= 0 ? '+' : ''}${dualProbeMeasurement.differentialVoltage.toFixed(2)}V · ${
+-                              dualProbeMeasurement.estimatedOhms !== null
++                            {`ΔV ${formatProbeDeltaV(dualProbeMeasurement.differentialVoltage, 2)} · ${
++                              dualProbeMeasurement.continuityStatus === 'UNVERIFIED_NET'
++                                ? 'NOT VERIFIED'
++                                : dualProbeMeasurement.estimatedOhms !== null
+                                 ? `${dualProbeMeasurement.estimatedOhms}Ω`
+                                 : dualProbeMeasurement.diodeDropVolts !== null
+                                 ? `${dualProbeMeasurement.diodeDropVolts.toFixed(2)}Vf`
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/components/pcb/PcbInspectorSidebar.tsx work/src/components/pcb/PcbInspectorSidebar.tsx
+--- a/src/components/pcb/PcbInspectorSidebar.tsx	2026-12-06 11:24:16.000000000 +0000
++++ b/src/components/pcb/PcbInspectorSidebar.tsx	2026-12-06 11:52:53.109383130 +0000
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
+  */
+ 
++import { formatProbeDeltaV } from '../../services/pcb/pcbFusionFixes';
+ import React, { useState } from 'react';
+ import {
+   AlertTriangle,
+@@ -880,8 +881,7 @@
+                     Differential Potential ΔV (A − B)
+                   </span>
+                   <span className="text-base font-extrabold text-[#4ade80] tabular-nums">
+-                    {dualProbeMeasurement.differentialVoltage >= 0 ? '+' : ''}
+-                    {dualProbeMeasurement.differentialVoltage.toFixed(3)} V DC
++                    {formatProbeDeltaV(dualProbeMeasurement.differentialVoltage, 3, 'V DC')}
+                   </span>
+                 </div>
+                 <span
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/server/services/geminiImageAnalysisProvider.ts work/src/server/services/geminiImageAnalysisProvider.ts
+--- a/src/server/services/geminiImageAnalysisProvider.ts	2026-12-06 11:24:16.000000000 +0000
++++ b/src/server/services/geminiImageAnalysisProvider.ts	2026-12-06 11:53:04.293096996 +0000
+@@ -91,14 +91,30 @@
+       const failedAuthKeys = new Set<string>();
+       const notFoundModels = new Set<string>();
+ 
++      // FIX (M1): one overall deadline for the whole route loop. Previously every route got its
++      // own full timeout, so a slow request could run several back-to-back past the client's abort.
++      const overallDeadline = Date.now() + timeoutMs;
++
+       for (let i = 0; i < plan.candidates.length; i++) {
++        if (Date.now() >= overallDeadline) {
++          lastError =
++            lastError ||
++            new ImageAnalysisProviderError(
++              `Gemini vision deadline of ${timeoutMs}ms reached before a model responded.`,
++              504,
++              'gemini',
++              'TIMEOUT'
++            );
++          break;
++        }
+         const route = plan.candidates[i];
+         if (failedAuthKeys.has(route.keyId) || notFoundModels.has(route.model)) {
+           continue;
+         }
+         const ai = getGeminiClientForApiKey(route.apiKey);
+         const controller = new AbortController();
+-        const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
++        const remainingMs = Math.max(1_000, overallDeadline - Date.now());
++        const timeoutHandle = setTimeout(() => controller.abort(), remainingMs);
+         recordRouteAttemptStart(route);
+ 
+         try {
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/server/services/imageAnalysisNormalizer.ts work/src/server/services/imageAnalysisNormalizer.ts
+--- a/src/server/services/imageAnalysisNormalizer.ts	2026-12-06 11:24:16.000000000 +0000
++++ b/src/server/services/imageAnalysisNormalizer.ts	2026-12-06 11:53:04.295478351 +0000
+@@ -287,6 +287,14 @@
+             const filteredRefs = Array.isArray(n.connectedComponentRefs)
+               ? Array.from(new Set(n.connectedComponentRefs.filter((r) => validCompRefs.has(r))))
+               : [];
++            // FIX (M4): drop terminal ids that do not belong to a detected component.
++            const validTerminalIds = Array.isArray(n.connectedTerminalIds)
++              ? n.connectedTerminalIds.filter(
++                  (t): t is string =>
++                    typeof t === 'string' &&
++                    Array.from(validCompRefs).some((ref) => t.startsWith(`${ref}-`))
++                )
++              : [];
+             const netConfidence = Math.max(
+               0.05,
+               Math.min(1, Number.isFinite(Number(n.confidenceScore)) ? Number(n.confidenceScore) : overallConfidence)
+@@ -296,9 +304,7 @@
+               name: (n.name || `NET_UNVERIFIED_${idx + 1}`).toUpperCase().replace(/\s+/g, '_'),
+               signalType: (n.signalType || '').trim() || 'UNVERIFIED_TRACE',
+               connectedComponentRefs: filteredRefs,
+-              connectedTerminalIds: Array.isArray(n.connectedTerminalIds)
+-                ? n.connectedTerminalIds
+-                : [],
++              connectedTerminalIds: validTerminalIds,
+               tracePoints,
+               confidenceScore: netConfidence,
+               verificationStatus: (netConfidence < 0.55 || !hasVerifiedGeometry ? 'UNKNOWN' : 'UNVERIFIED') as
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/services/benchStorageService.ts work/src/services/benchStorageService.ts
+--- a/src/services/benchStorageService.ts	2026-12-06 11:24:16.000000000 +0000
++++ b/src/services/benchStorageService.ts	2026-12-06 11:53:04.295028208 +0000
+@@ -399,7 +399,8 @@
+ }
+ 
+ function sanitizePcbComponentsList(components: ImageAnalysisComponent[]): ImageAnalysisComponent[] {
+-  return (components || []).slice(0, 60).map((c, compIdx) => ({
++  // FIX (M3): caps raised so real ECU boards are not silently truncated on save.
++  return (components || []).slice(0, 300).map((c, compIdx) => ({
+     refDes: String(c.refDes || `U${compIdx + 1}`).slice(0, 32) || `U${compIdx + 1}`,
+     category: String(c.category || 'IC').slice(0, 64) || 'IC',
+     marking: String(c.marking || '').slice(0, 64),
+@@ -414,12 +415,12 @@
+     confidenceScore: normalizeConfidenceScore(c.confidenceScore),
+     verificationStatus: normalizeVerificationStatus(c.verificationStatus),
+     circuitFunction: String(c.circuitFunction || '').slice(0, 240),
+-    terminalIds: (c.terminalIds || []).slice(0, 24).map((t) => String(t).slice(0, 32)),
++    terminalIds: (c.terminalIds || []).slice(0, 64).map((t) => String(t).slice(0, 32)),
+     notes: String(c.notes || '').slice(0, 400),
+     operatingVoltageRange: String(c.operatingVoltageRange || '').slice(0, 64),
+     maxCurrentRating: String(c.maxCurrentRating || '').slice(0, 64),
+     datasheetSummary: String(c.datasheetSummary || '').slice(0, 400),
+-    pinSpecs: (c.pinSpecs || []).slice(0, 24).map((p, idx) => ({
++    pinSpecs: (c.pinSpecs || []).slice(0, 64).map((p, idx) => ({
+       pinNumber: Math.max(0, Math.min(1024, Number(p.pinNumber) || idx + 1)),
+       pinName: String(p.pinName || '').slice(0, 40),
+       category: normalizePinCategory(p.category),
+@@ -432,7 +433,7 @@
+ }
+ 
+ function sanitizePcbNetsList(nets: ImageAnalysisNet[]): ImageAnalysisNet[] {
+-  return (nets || []).slice(0, 40).map((n, netIdx) => ({
++  return (nets || []).slice(0, 200).map((n, netIdx) => ({
+     name: String(n.name || `NET_${netIdx + 1}`).slice(0, 64) || `NET_${netIdx + 1}`,
+     signalType: String(n.signalType || 'SIGNAL').slice(0, 48) || 'SIGNAL',
+     connectedComponentRefs: (n.connectedComponentRefs || [])
+@@ -441,7 +442,7 @@
+     connectedTerminalIds: (n.connectedTerminalIds || [])
+       .slice(0, 32)
+       .map((t) => String(t).slice(0, 32)),
+-    tracePoints: (n.tracePoints || []).slice(0, 40).map((pt) => ({
++    tracePoints: (n.tracePoints || []).slice(0, 200).map((pt) => ({
+       x: clampCoord1000(pt.x),
+       y: clampCoord1000(pt.y),
+     })),
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/simulation/pcb/PcbDiagnosticEngine.ts work/src/simulation/pcb/PcbDiagnosticEngine.ts
+--- a/src/simulation/pcb/PcbDiagnosticEngine.ts	2026-12-06 11:24:16.000000000 +0000
++++ b/src/simulation/pcb/PcbDiagnosticEngine.ts	2026-12-06 11:52:19.923074889 +0000
+@@ -14,6 +14,7 @@
+ import { clampBbox, clampCoord, getBoxCenter } from '../../utils/pcbLocalVision';
+ import type { EcuBrandProfile } from '../../components/ecuPinoutData';
+ 
++import { isProbeNetTrusted } from '../../services/pcb/pcbFusionFixes';
+ export interface TracePoint {
+   x: number;
+   y: number;
+@@ -77,7 +78,8 @@
+   voltageB: number;
+   differentialVoltage: number;
+   sameNet: boolean;
+-  continuityStatus: 'CONTINUOUS' | 'RESISTIVE' | 'DIODE_JUNCTION' | 'SHORT_FAULT' | 'OPEN_OL';
++  /** UNVERIFIED_NET: the scanner did not observe copper for this net; no continuity or voltage is reported. */
++  continuityStatus: 'CONTINUOUS' | 'RESISTIVE' | 'DIODE_JUNCTION' | 'SHORT_FAULT' | 'OPEN_OL' | 'UNVERIFIED_NET';
+   continuityLabel: string;
+   estimatedOhms: number | null;
+   diodeDropVolts: number | null;
+@@ -551,6 +553,28 @@
+ }): DualProbeMeasurement {
+   const { probeA, probeB, components, nets, nodeVoltages, powerSupply, faults } = params;
+ 
++  // FIX (H1/H2): never report continuity ("verified copper") or a rail voltage for a net the
++  // scanner did not observe. Net NAMES no longer drive a simulated voltage for unverified nets.
++  const trustA = isProbeNetTrusted(probeA.netId, nets);
++  const trustB = isProbeNetTrusted(probeB.netId, nets);
++  if (!trustA || !trustB) {
++    const untrustedNet = !trustA ? probeA.netId : probeB.netId;
++    return {
++      probeA,
++      probeB,
++      voltageA: trustA ? Number(resolvePcbNetToMnaNode(probeA.netId, probeA.nominalVoltage, nodeVoltages, powerSupply).voltage.toFixed(3)) : Number.NaN,
++      voltageB: trustB ? Number(resolvePcbNetToMnaNode(probeB.netId, probeB.nominalVoltage, nodeVoltages, powerSupply).voltage.toFixed(3)) : Number.NaN,
++      differentialVoltage: Number.NaN,
++      sameNet: false,
++      continuityStatus: 'UNVERIFIED_NET',
++      continuityLabel: 'NET NOT VERIFIED',
++      estimatedOhms: null,
++      diodeDropVolts: null,
++      activeFaultNote: null,
++      guidance: `Copper for ${untrustedNet} was not observed on the photo (or is incomplete). No continuity or rail value is reported. Confirm with a DMM on the physical board.`,
++    };
++  }
++
+   const mnaA = resolvePcbNetToMnaNode(
+     probeA.netId,
+     probeA.nominalVoltage,
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/services/pcb/pcbFusionFixes.ts work/src/services/pcb/pcbFusionFixes.ts
+--- /dev/null
++++ b/src/services/pcb/pcbFusionFixes.ts	2026-12-06 11:52:53.069568752 +0000
+@@ -0,0 +1,216 @@
++/*
++ * SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
++ *
++ * PCB scanner integrity fixes (pure logic, no DOM, no network).
++ * - Best-overlap matching instead of first-overlap matching.
++ * - Unique net names so repeated AI net names (e.g. two "GND" segments) are not overwritten.
++ * - Ambiguous reference designators are flagged instead of silently re-wired.
++ * - Local CV rerun merges NEW detections into the existing board instead of being discarded.
++ * - Probe measurements only report continuity / model voltage for nets that are trustworthy.
++ */
++
++import type {
++  ImageAnalysisComponent,
++  ImageAnalysisHotspot,
++  ImageAnalysisNet,
++  PcbNormalizedBox,
++} from '../../server/services/imageAnalysisTypes';
++
++export const BEST_MATCH_IOU_GATE = 0.3;
++export const HOTSPOT_DUPLICATE_IOU = 0.35;
++
++export function boxIoU(a: PcbNormalizedBox, b: PcbNormalizedBox): number {
++  const xOverlap = Math.max(0, Math.min(a.xmax, b.xmax) - Math.max(a.xmin, b.xmin));
++  const yOverlap = Math.max(0, Math.min(a.ymax, b.ymax) - Math.max(a.ymin, b.ymin));
++  const inter = xOverlap * yOverlap;
++  if (inter <= 0) return 0;
++  const areaA = Math.max(1, (a.xmax - a.xmin) * (a.ymax - a.ymin));
++  const areaB = Math.max(1, (b.xmax - b.xmin) * (b.ymax - b.ymin));
++  return inter / (areaA + areaB - inter);
++}
++
++/**
++ * Returns the index of the item with the HIGHEST overlap at or above `gate`, or -1.
++ * (The original code returned the FIRST item above the gate, which mis-attributes
++ * markings when two neighbouring parts both overlap the detection.)
++ */
++export function findBestOverlapIndex<T extends { bbox: PcbNormalizedBox }>(
++  items: T[],
++  box: PcbNormalizedBox,
++  gate: number = BEST_MATCH_IOU_GATE
++): number {
++  let bestIdx = -1;
++  let bestIoU = gate;
++  for (let i = 0; i < items.length; i++) {
++    const iou = boxIoU(items[i].bbox, box);
++    if (iou >= bestIoU) {
++      bestIoU = iou;
++      bestIdx = i;
++    }
++  }
++  return bestIdx;
++}
++
++/** Returns a name not present in `taken`: "GND", "GND_2", "GND_3", ... and records it. */
++export function reserveUniqueNetName(name: string, taken: Set<string>): string {
++  const base = (name || 'NET_UNNAMED').trim() || 'NET_UNNAMED';
++  let candidate = base;
++  let suffix = 2;
++  while (taken.has(candidate)) {
++    candidate = `${base}_${suffix++}`;
++  }
++  taken.add(candidate);
++  return candidate;
++}
++
++export interface DuplicateRefResolution {
++  components: ImageAnalysisComponent[];
++  /** Refs that appeared more than once. Nets pointing at them cannot be trusted to a single part. */
++  ambiguousRefs: Set<string>;
++}
++
++/**
++ * Gives every component a unique refDes. The first occurrence keeps its name; later duplicates
++ * get a suffix. Returns the set of originally-duplicated refs so callers can stop nets from
++ * silently attaching to the wrong physical part.
++ */
++export function resolveDuplicateRefs(components: ImageAnalysisComponent[]): DuplicateRefResolution {
++  const counts = new Map<string, number>();
++  for (const c of components) {
++    const ref = (c.refDes || '').trim();
++    counts.set(ref, (counts.get(ref) || 0) + 1);
++  }
++  const ambiguousRefs = new Set<string>(
++    Array.from(counts.entries())
++      .filter(([ref, n]) => ref && n > 1)
++      .map(([ref]) => ref)
++  );
++
++  const taken = new Set<string>();
++  const out: ImageAnalysisComponent[] = components.map((c, idx) => {
++    const base = (c.refDes || `PART${idx + 1}`).trim() || `PART${idx + 1}`;
++    let ref = base;
++    let suffix = 2;
++    while (taken.has(ref)) {
++      ref = `${base}_${suffix++}`;
++    }
++    taken.add(ref);
++    return { ...c, refDes: ref };
++  });
++  return { components: out, ambiguousRefs };
++}
++
++/**
++ * Removes ambiguous refs from a net's connections and records why, so the net shows as
++ * incomplete rather than silently attached to one of several same-named parts.
++ */
++export function stripAmbiguousRefsFromNet(
++  net: ImageAnalysisNet,
++  ambiguousRefs: Set<string>
++): ImageAnalysisNet {
++  const hit = net.connectedComponentRefs.filter((r) => ambiguousRefs.has(r));
++  if (hit.length === 0) return net;
++  return {
++    ...net,
++    connectedComponentRefs: net.connectedComponentRefs.filter((r) => !ambiguousRefs.has(r)),
++    isComplete: false,
++    incompleteNotes: `${net.incompleteNotes ? `${net.incompleteNotes} ` : ''}Ambiguous reference(s) ${hit.join(', ')}: source reported duplicate designators; connection not assigned.`,
++  };
++}
++
++export interface LocalRerunMergeResult {
++  components: ImageAnalysisComponent[];
++  hotspots: ImageAnalysisHotspot[];
++  addedComponents: number;
++  addedHotspots: number;
++}
++
++/**
++ * Merges a fresh local-CV pass INTO an existing board. Only detections that do not overlap
++ * an existing part (or hotspot) are added. Added parts get an "LCV-" prefix so they can never
++ * collide with real designators. Existing technician work is never modified.
++ */
++export function mergeLocalCvRerun(
++  existing: { components: ImageAnalysisComponent[]; hotspots: ImageAnalysisHotspot[] },
++  local: { components: ImageAnalysisComponent[]; hotspots: ImageAnalysisHotspot[] }
++): LocalRerunMergeResult {
++  const components = [...existing.components];
++  const usedRefs = new Set(components.map((c) => c.refDes));
++  let addedComponents = 0;
++
++  for (const lc of local.components) {
++    const overlapsExisting = components.some((c) => boxIoU(c.bbox, lc.bbox) >= BEST_MATCH_IOU_GATE);
++    if (overlapsExisting) continue;
++    let ref = `LCV-${lc.refDes}`;
++    let suffix = 2;
++    while (usedRefs.has(ref)) ref = `LCV-${lc.refDes}_${suffix++}`;
++    usedRefs.add(ref);
++    components.push({
++      ...lc,
++      refDes: ref,
++      circuitFunction: `${lc.circuitFunction} [added by local CV rerun]`,
++    });
++    addedComponents++;
++  }
++
++  const hotspots = [...existing.hotspots];
++  let addedHotspots = 0;
++  for (const lh of local.hotspots) {
++    const duplicate = hotspots.some((h) => boxIoU(h.bbox, lh.bbox) > HOTSPOT_DUPLICATE_IOU);
++    if (duplicate) continue;
++    hotspots.push({ ...lh, id: `${lh.id}-rerun-${hotspots.length + 1}` });
++    addedHotspots++;
++  }
++
++  return { components, hotspots, addedComponents, addedHotspots };
++}
++
++/**
++ * A net is trustworthy enough to simulate or report continuity on only when the copper
++ * geometry was observed AND it is not explicitly unknown. Local-CV nets (UNKNOWN, incomplete)
++ * and AI nets without geometry are not trusted.
++ */
++export function isNetTrustedForProbe(net: ImageAnalysisNet | undefined): boolean {
++  if (!net) return false;
++  if (net.verificationStatus === 'VERIFIED') return true;
++  const hasGeometry = (net.tracePoints || []).length >= 2;
++  return net.verificationStatus !== 'UNKNOWN' && hasGeometry && Boolean(net.isComplete);
++}
++
++/**
++ * Canonical simulator net names that belong to curated reference boards and the ECU model.
++ * A probe on one of these with no matching scanned net is allowed to use the model voltage.
++ * Any OTHER name that is not in the observed net list (e.g. an AI-invented "5V_RAIL") is untrusted.
++ */
++export const REFERENCE_SIMULATOR_NETS: ReadonlySet<string> = new Set([
++  'NET_KL30_VBAT',
++  'NET_RAW_KL30',
++  'NET_CHASSIS_GND',
++  'NET_5V_REGULATED',
++  'NET_MCU_RESET',
++  'NET_DELAY_CAP',
++  'NET_CAN_HIGH',
++  'NET_CAN_LOW',
++  'NET_CAN_SPLIT',
++  'NET_SHUNT_SENSE',
++  'NET_INJ_1_LOW',
++  'NET_SINGLE_NODE',
++]);
++
++/** Probe-level trust: observed scanned net, or a canonical reference net with no scanned override. */
++export function isProbeNetTrusted(
++  netId: string,
++  nets: ImageAnalysisNet[]
++): boolean {
++  if (!netId || netId === 'NET_UNASSIGNED') return true; // unassigned handled by callers
++  const found = nets.find((n) => n.name === netId);
++  if (found) return isNetTrustedForProbe(found);
++  return REFERENCE_SIMULATOR_NETS.has(netId);
++}
++
++/** Display helper: never prints "NaN" for a probe reading the scanner did not observe. */
++export function formatProbeDeltaV(value: number, digits: number, unit: string = 'V'): string {
++  if (!Number.isFinite(value)) return `— ${unit} (net not verified)`;
++  return `${value >= 0 ? '+' : ''}${value.toFixed(digits)} ${unit}`;
++}
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/src/simulation/tests/pcbScannerRegressionFixes.test.ts work/src/simulation/tests/pcbScannerRegressionFixes.test.ts
+--- /dev/null
++++ b/src/simulation/tests/pcbScannerRegressionFixes.test.ts	2026-12-06 11:53:31.958858906 +0000
+@@ -0,0 +1,252 @@
++/*
++ * SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 RMATi- Ruben Modern Auto-motive-electrical Technology innovations
++ *
++ * Regression tests for the PCB scanner integrity audit. Each test reproduces a defect that
++ * existed before the fix. Run with: tsx src/simulation/tests/pcbScannerRegressionFixes.test.ts
++ */
++
++import { describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import { fusePcbVisionResults, mergeMacroCropResults } from '../../utils/pcbLocalVision';
++import { normalizeVisionPayload } from '../../server/services/imageAnalysisNormalizer';
++import { measureDualProbePcb } from '../pcb/PcbDiagnosticEngine';
++import {
++  findBestOverlapIndex,
++  formatProbeDeltaV,
++  mergeLocalCvRerun,
++  reserveUniqueNetName,
++  isProbeNetTrusted,
++} from '../../services/pcb/pcbFusionFixes';
++
++const box = (ymin: number, xmin: number, ymax: number, xmax: number) => ({ ymin, xmin, ymax, xmax });
++
++const comp = (refDes: string, b: ReturnType<typeof box>, extra: Record<string, unknown> = {}) => ({
++  refDes,
++  category: 'IC',
++  marking: 'UNREADABLE',
++  decodedValue: '',
++  packageType: 'SOIC-8',
++  bbox: b,
++  confidenceScore: 0.6,
++  verificationStatus: 'UNKNOWN' as const,
++  circuitFunction: 'test part',
++  terminalIds: [] as string[],
++  source: 'AI' as const,
++  ...extra,
++});
++
++const aiResult = (components: unknown[], nets: unknown[] = [], hotspots: unknown[] = []) =>
++  ({
++    documentType: 'pcb',
++    confidenceScore: 0.8,
++    detectionMethod: 'AI_ANALYZED' as const,
++    analysisSummary: 'test',
++    components,
++    terminals: [],
++    nets,
++    hotspots,
++    warnings: [],
++    model: 'test-model',
++    provider: 'gemini',
++  }) as any;
++
++const emptyLocal = { components: [], nets: [], hotspots: [], analysisSummary: '' };
++
++const seg = (name: string, refs: string[], pts: Array<{ x: number; y: number }>, status = 'UNVERIFIED') => ({
++  name,
++  signalType: 'signal',
++  connectedComponentRefs: refs,
++  connectedTerminalIds: [] as string[],
++  tracePoints: pts,
++  confidenceScore: 0.8,
++  verificationStatus: status,
++  isComplete: pts.length >= 2 && refs.length >= 2,
++});
++
++describe('H6 — best-overlap matching in macro crop merge', () => {
++  it('writes the marking to the part with the BEST overlap, not the first overlapping one', () => {
++    const existing = [comp('U1', box(380, 380, 600, 600)), comp('U2', box(400, 400, 600, 600))];
++    const raw = comp('Q9', box(400, 400, 600, 600), { marking: 'BTS141' });
++    const merged = mergeMacroCropResults(
++      { components: existing as any, nets: [], hotspots: [] },
++      box(0, 0, 1000, 1000),
++      aiResult([raw]) as any
++    );
++    const u1 = merged.components.find((c) => c.refDes === 'U1')!;
++    const u2 = merged.components.find((c) => c.refDes === 'U2')!;
++    assert.notEqual(u1.marking, 'BTS141', 'U1 must not receive U2 marking');
++    assert.equal(u2.marking, 'BTS141');
++  });
++
++  it('findBestOverlapIndex returns the highest IoU above the gate, or -1 below it', () => {
++    const items = [{ bbox: box(0, 0, 100, 100) }, { bbox: box(10, 10, 100, 100) }];
++    assert.equal(findBestOverlapIndex(items, box(10, 10, 100, 100), 0.3), 1);
++    assert.equal(findBestOverlapIndex(items, box(900, 900, 990, 990), 0.3), -1);
++  });
++
++  it('keeps higher-detail macro trace as its own segment instead of discarding it', () => {
++    const board = {
++      components: [comp('U1', box(100, 100, 200, 200))],
++      nets: [seg('VBAT', ['U1'], [{ x: 150, y: 150 }, { x: 160, y: 150 }])],
++      hotspots: [],
++    };
++    const crop = aiResult(
++      [comp('U1', box(0, 0, 400, 400))],
++      [seg('VBAT', ['U1'], [{ x: 0, y: 0 }, { x: 900, y: 900 }])]
++    );
++    const merged = mergeMacroCropResults(board as any, box(100, 100, 300, 300), crop as any);
++    const vbatNets = merged.nets.filter((n) => n.name.startsWith('VBAT'));
++    assert.equal(vbatNets.length, 2, 'both the original and the macro segment must be kept');
++    assert.ok(
++      vbatNets.some((n) => n.tracePoints.some((p) => p.x >= 100 && p.x <= 300 && p.y >= 100)),
++      'macro trace geometry must survive the merge'
++    );
++  });
++});
++
++describe('H5 — duplicate reference designators and repeated net names', () => {
++  it('keeps every same-named net segment instead of overwriting the earlier ones', () => {
++    const ai = aiResult(
++      [comp('U1', box(100, 100, 300, 300)), comp('U2', box(500, 500, 700, 700))],
++      [
++        seg('GND', ['U1'], [{ x: 200, y: 200 }, { x: 250, y: 250 }], 'UNVERIFIED'),
++        seg('GND', ['U2'], [{ x: 600, y: 600 }, { x: 650, y: 650 }], 'UNVERIFIED'),
++      ]
++    );
++    const fused = fusePcbVisionResults(ai, emptyLocal);
++    const gndNets = fused.nets.filter((n) => n.name === 'GND' || n.name.startsWith('GND_'));
++    assert.equal(gndNets.length, 2, 'both GND segments must survive');
++    assert.equal(new Set(fused.nets.map((n) => n.name)).size, fused.nets.length, 'net names must be unique');
++    assert.ok(gndNets.some((n) => n.connectedComponentRefs.includes('U1')));
++    assert.ok(gndNets.some((n) => n.connectedComponentRefs.includes('U2')));
++  });
++
++  it('does not silently attach a net to one of two parts that share a designator', () => {
++    const ai = aiResult(
++      [comp('C1', box(100, 100, 150, 150)), comp('C1', box(700, 700, 750, 750))],
++      [seg('VBAT_IN', ['C1'], [{ x: 120, y: 120 }, { x: 720, y: 720 }], 'UNVERIFIED')]
++    );
++    const fused = fusePcbVisionResults(ai, emptyLocal);
++    const vbat = fused.nets.find((n) => n.name === 'VBAT_IN')!;
++    assert.deepEqual(vbat.connectedComponentRefs, [], 'ambiguous ref must not be assigned to either part');
++    assert.equal(vbat.isComplete, false);
++    assert.match(vbat.incompleteNotes || '', /Ambiguous reference/);
++    assert.equal(new Set(fused.components.map((c) => c.refDes)).size, 2, 'component refs must be unique');
++  });
++
++  it('reserveUniqueNetName produces GND, GND_2, GND_3 without collisions', () => {
++    const taken = new Set<string>();
++    assert.equal(reserveUniqueNetName('GND', taken), 'GND');
++    assert.equal(reserveUniqueNetName('GND', taken), 'GND_2');
++    assert.equal(reserveUniqueNetName('GND', taken), 'GND_3');
++  });
++});
++
++describe('H3 — Rerun Local CV merges new detections instead of discarding them', () => {
++  it('adds non-overlapping local parts and hotspots while leaving existing parts unchanged', () => {
++    const existing = {
++      components: [comp('U1', box(100, 100, 300, 300), { marking: 'TLE4275G' })],
++      hotspots: [],
++    };
++    const local = {
++      components: [comp('C1', box(600, 600, 700, 700), { source: 'LOCAL_CV' })],
++      hotspots: [
++        { id: 'cv-burn-1', label: 'Thermal', severity: 'CRITICAL', bbox: box(10, 10, 50, 50), notes: '', source: 'LOCAL_CV' },
++      ],
++    };
++    const out = mergeLocalCvRerun(existing as any, local as any);
++    assert.equal(out.addedComponents, 1);
++    assert.equal(out.addedHotspots, 1);
++    assert.equal(out.components.length, 2);
++    assert.equal(out.components[0].marking, 'TLE4275G', 'existing technician work must not change');
++    assert.ok(out.components.some((c) => c.refDes === 'LCV-C1'), 'local part gets a collision-safe ref');
++  });
++
++  it('does not add a local part that overlaps an existing one', () => {
++    const existing = { components: [comp('U1', box(100, 100, 300, 300))], hotspots: [] };
++    const local = { components: [comp('U1', box(105, 105, 305, 305), { source: 'LOCAL_CV' })], hotspots: [] };
++    const out = mergeLocalCvRerun(existing as any, local as any);
++    assert.equal(out.addedComponents, 0);
++    assert.equal(out.components.length, 1);
++  });
++});
++
++describe('H1/H2 — probe measurements respect net verification', () => {
++  const psu = { voltageSetting: 12.6, currentLimit: 5, isOutputEnabled: true, preset: '12V_BENCH' } as any;
++  const probe = (netId: string, label: string) => ({ label, compRefDes: 'U1', pinNumber: 1, netId, nominalVoltage: 0, xNorm: 300, yNorm: 300 });
++
++  it('does not report "copper verified" continuity for an unobserved net', () => {
++    const invented = { ...seg('NET_UNVERIFIED_TRACE_1', ['U1', 'U2'], [{ x: 1, y: 1 }, { x: 2, y: 2 }], 'UNKNOWN'), impedanceOhms: 0.05 };
++    const m = measureDualProbePcb({
++      probeA: probe(invented.name, 'A'),
++      probeB: probe(invented.name, 'B'),
++      components: [],
++      nets: [invented] as any,
++      powerSupply: psu,
++    });
++    assert.equal(m.continuityStatus, 'UNVERIFIED_NET');
++    assert.equal(m.estimatedOhms, null);
++    assert.doesNotMatch(m.guidance, /copper path verified|verified on /i, 'must not claim a verified copper path');
++    assert.doesNotMatch(m.continuityLabel, /BEEP/);
++  });
++
++  it('does not produce a rail voltage from an AI-invented net name', () => {
++    const fake = seg('AI_CLAIMED_5V_RAIL', [], [], 'UNKNOWN');
++    const m = measureDualProbePcb({
++      probeA: probe(fake.name, 'A'),
++      probeB: probe('NET_UNASSIGNED', 'B'),
++      components: [],
++      nets: [fake] as any,
++      powerSupply: psu,
++    });
++    assert.equal(m.continuityStatus, 'UNVERIFIED_NET');
++    assert.ok(Number.isNaN(m.voltageA), 'no model voltage may be reported for an unobserved net');
++  });
++
++  it('a curated reference net still measures normally (no regression for reference boards)', () => {
++    assert.equal(isProbeNetTrusted('NET_RAW_KL30', []), true);
++    const m = measureDualProbePcb({
++      probeA: probe('NET_RAW_KL30', 'A'),
++      probeB: probe('NET_CHASSIS_GND', 'B'),
++      components: [],
++      nets: [],
++      nodeVoltages: { 'ecu-pin-3': 12.6, 'ecu-pin-1': 0 },
++      powerSupply: psu,
++    });
++    assert.notEqual(m.continuityStatus, 'UNVERIFIED_NET');
++    assert.ok(Number.isFinite(m.voltageA));
++  });
++
++  it('formatProbeDeltaV never prints NaN', () => {
++    assert.equal(formatProbeDeltaV(Number.NaN, 3), '— V (net not verified)');
++    assert.equal(formatProbeDeltaV(0.5, 3), '+0.500 V');
++    assert.equal(formatProbeDeltaV(-1.25, 2, 'V DC'), '-1.25 V DC');
++  });
++});
++
++describe('M4 — AI terminal references are validated', () => {
++  it('drops connectedTerminalIds that do not belong to a detected component', () => {
++    const out = normalizeVisionPayload(
++      {
++        analysisSummary: 'ok',
++        confidenceScore: 0.9,
++        components: [
++          { refDes: 'U1', category: 'IC', marking: 'TLE4275G', bbox: box(100, 100, 300, 300), circuitFunction: 'LDO', confidenceScore: 0.9 },
++        ],
++        nets: [
++          {
++            name: 'VBAT',
++            signalType: 'power',
++            connectedComponentRefs: ['U1'],
++            connectedTerminalIds: ['U1-1', 'GHOST9-2'],
++            tracePoints: [{ x: 110, y: 110 }, { x: 200, y: 200 }],
++            confidenceScore: 0.9,
++          },
++        ],
++      },
++      { documentType: 'pcb', model: 'm', provider: 'gemini', providerDisplayName: 'm' }
++    );
++    assert.deepEqual(out.nets[0].connectedTerminalIds, ['U1-1']);
++  });
++});

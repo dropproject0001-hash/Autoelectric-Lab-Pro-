@@ -222,7 +222,7 @@ scripts\deploy\setup-production-env.cmd --from-cli --deploy-rules
 ## 5. Step 3 — Standardizing `firebase-applet-config.json`
 
 ### Why Standardization Matters
-1. `src/lib/firebase.ts` directly imports `../../firebase-applet-config.json` at Vite build time so the production client bundle always connects to **`gen-lang-client-0822907731`** and named database **`ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`** (preventing silent fallback to `(default)` or stale `VITE_*` variables).
+1. `src/lib/firebase.ts` directly imports `../../firebase-applet-config.json` at Vite build time so the production client bundle always connects to **`gen-lang-client-0822907731`** and named database **`ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`** (preventing silent fallback to `(default)` or stale `VITE_*` variables).
 2. `.gitignore` intentionally ignores `firebase-applet-config.json` so environment-specific client configs are never accidentally committed across branches.
 
 ### Canonical `firebase-applet-config.json` Schema
@@ -353,11 +353,11 @@ npm run release:check
 This validates:
 1. `.gitignore` rules & zero hardcoded secrets in `src/`, `scripts/`, and `server.ts`
 2. Zero tracked/staged secrets in Git
-3. `.firebaserc`, `firebase.json`, and `firebase-applet-config.json` alignment (`gen-lang-client-0822907731` + `ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828`)
+3. `.firebaserc`, `firebase.json`, and `firebase-applet-config.json` alignment (`gen-lang-client-0822907731` + `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`)
 4. `npm run rules:verify` (`@firebase/eslint-plugin-security-rules` + blueprint match check)
 5. `npm run lint` (`tsc --noEmit`)
 6. `npm run build` (`vite build`)
-7. `npm test` (all 17 simulation, offline sync, calibration, and security suites)
+7. `npm test` (all 57 simulation, PCB scanner, offline sync, calibration, and security suites)
 
 ### Commit, Push & Merge to `main`
 ```bash
@@ -529,7 +529,7 @@ npx --yes firebase-tools use gen-lang-client-0822907731
 npx --yes firebase-tools apphosting:secrets:set GEMINI_API_KEY
 npx --yes firebase-tools apphosting:secrets:set VECL_ADMIN_MASTER_PIN
 npx --yes firebase-tools apphosting:secrets:set FIREBASE_APPLET_CONFIG_JSON
-npx --yes firebase-tools apphosting:backends:create --project gen-lang-client-0822907731 --location asia-east1
+npx --yes firebase-tools apphosting:backends:create --project gen-lang-client-0822907731 --location asia-southeast1
 ```
 
 ---
@@ -547,7 +547,7 @@ npx --yes firebase-tools apphosting:backends:create --project gen-lang-client-08
 ### Common Migration Issues & Fixes
 | Symptom | Root Cause | Fix |
 |---|---|---|
-| `Missing or insufficient permissions` on Firestore | Rules not deployed to named DB `ai-studio-virtualeculaboem-...` or client connected to `(default)` | Run `npm run firebase:standardize:check` and `npm run rules:deploy` |
+| `Missing or insufficient permissions` on Firestore | Rules not deployed to named DB `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82` or client connected to `(default)` | Run `npm run firebase:standardize:check` and `npm run rules:deploy` |
 | `Vite build failed: Could not resolve "../../firebase-applet-config.json"` | File is gitignored and wasn't bootstrapped in CI/clone | Run `npm run firebase:standardize -- --from-cli` (or set `FIREBASE_APPLET_CONFIG_JSON`) before `npm run build` |
 | `auth/unauthorized-domain` on Google login | Live hostname missing from Firebase Auth allowlist | Add the Cloud Run / App Hosting domain in Firebase Console → Authentication → Settings → Authorized domains |
 | Container exits or 503 on Cloud Run | Missing `NODE_ENV=production` or `dist/` not built | Verify `Dockerfile` runs `npm run build` and sets `ENV NODE_ENV=production` |

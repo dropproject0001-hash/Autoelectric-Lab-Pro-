@@ -16,7 +16,7 @@
         "source": "/api/**",
         "run": {
           "serviceId": "autoelectric-lab-pro",
-          "region": "asia-east1"
+          "region": "asia-southeast1"
         }
       },
       {

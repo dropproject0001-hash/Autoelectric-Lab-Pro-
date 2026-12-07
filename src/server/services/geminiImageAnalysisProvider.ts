@@ -91,14 +91,30 @@ export function createGeminiImageAnalysisProvider(): ImageAnalysisProvider {
       const failedAuthKeys = new Set<string>();
       const notFoundModels = new Set<string>();
 
+      // FIX (M1): one overall deadline for the whole route loop. Previously every route got its
+      // own full timeout, so a slow request could run several back-to-back past the client's abort.
+      const overallDeadline = Date.now() + timeoutMs;
+
       for (let i = 0; i < plan.candidates.length; i++) {
+        if (Date.now() >= overallDeadline) {
+          lastError =
+            lastError ||
+            new ImageAnalysisProviderError(
+              `Gemini vision deadline of ${timeoutMs}ms reached before a model responded.`,
+              504,
+              'gemini',
+              'TIMEOUT'
+            );
+          break;
+        }
         const route = plan.candidates[i];
         if (failedAuthKeys.has(route.keyId) || notFoundModels.has(route.model)) {
           continue;
         }
         const ai = getGeminiClientForApiKey(route.apiKey);
         const controller = new AbortController();
-        const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+        const remainingMs = Math.max(1_000, overallDeadline - Date.now());
+        const timeoutHandle = setTimeout(() => controller.abort(), remainingMs);
         recordRouteAttemptStart(route);
 
         try {

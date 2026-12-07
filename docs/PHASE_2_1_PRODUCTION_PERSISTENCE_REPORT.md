@@ -68,7 +68,7 @@
 
 ## I. Deployment Recommendations
 - **Frontend**: Deploy static SPA build (`npm run build`) to Firebase Hosting.
-- **Backend**: Containerize Express server (`server.ts`) and deploy to Google Cloud Run (region `asia-east1`).
+- **Backend**: Containerize Express server (`server.ts`) and deploy to Google Cloud Run (region `asia-southeast1`).
 - **Database**: Use Cloud Firestore (Enterprise Edition) with multi-region replication.
 - **AI**: Route all Gemini requests through the centralized server-side gateway proxy (`/api/autoelectric/ai/gateway`).
 

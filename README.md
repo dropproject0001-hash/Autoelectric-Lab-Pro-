@@ -275,7 +275,7 @@ src/lib/firebase-admin.ts
 The checked-in .firebaserc selects project ID gen-lang-client-0822907731.
 The checked-in firebase.json configures Firestore database ID:
 ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82
-Configuration warning: deployment_guide.md in this archive references a different Firestore database ID (ai-studio-virtualeculaboem-a394a24c-3180-4bd9-8d2e-ad856ade7828). Do not deploy based on the stale/conflicting identifier. Confirm the intended Firebase project and database with the project owner, then align firebase.json, applet configuration, environment variables, deployment scripts, and documentation before deploying rules or data.
+Project, database, and region alignment: `.firebaserc`, `firebase.json`, `scripts/standardize-firebase-config.mjs`, `scripts/preflight-release-check.mjs`, `deployment_guide.md`, and `RELEASE_MERGE_GUIDE.md` are aligned to project `gen-lang-client-0822907731`, Firestore database `ai-studio-autoelectriclabp-25d98605-c678-411c-adce-09263788ae82`, and region `asia-southeast1`.
 Authentication and server authorization
 src/server/services/firebaseAuthMiddleware.ts
 src/server/services/adminMasterPinService.ts

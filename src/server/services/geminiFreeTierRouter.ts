@@ -73,6 +73,8 @@ function getEnvFingerprint(): string {
     process.env.GEMINI_API_KEY || '',
     process.env.GEMEMINI_API_KEY || '',
     process.env.GEMINIAPI_KEY || '',
+    process.env.GOOGLE_API_KEY || '',
+    process.env.API_KEY || '',
     process.env.GEMINI_API_KEYS || '',
     process.env.GEMINI_VOICE_MODEL || '',
     process.env.GEMINI_SDK_PRIMARY_MODEL || '',

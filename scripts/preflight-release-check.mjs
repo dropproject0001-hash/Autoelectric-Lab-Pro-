@@ -375,7 +375,7 @@ function main() {
       skipBuild ? 'Skipped via CLI flag' : null
     ),
     runNpmGate(
-      '7. Full 41-Suite Simulation, AI & Security Tests',
+      '7. Full 57-Suite Simulation, PCB, AI & Security Tests',
       'test',
       skipTests ? 'Skipped via CLI flag' : null
     ),
