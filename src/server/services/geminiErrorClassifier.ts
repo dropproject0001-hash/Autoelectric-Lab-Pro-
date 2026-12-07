@@ -167,6 +167,25 @@ export function classifyGeminiError(
     };
   }
 
+  if (
+    statusFromErr === 503 ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    /\b503\b/.test(rawMessage)
+  ) {
+    return {
+      statusCode: 503,
+      category: 'UPSTREAM_ERROR',
+      imageErrorCode: 'UPSTREAM_ERROR',
+      retryNextModel: true,
+      retryAfterSec: retryAfterSec ?? 30,
+      userMessage:
+        'Upstream AI model is temporarily experiencing high demand (503). Automatically switching to a backup model or retry shortly.',
+      rawMessage,
+    };
+  }
+
   return {
     statusCode: 502,
     category: 'UPSTREAM_ERROR',

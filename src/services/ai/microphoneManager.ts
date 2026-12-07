@@ -58,6 +58,20 @@ class CentralizedMicrophoneManager {
     };
   }
 
+  /**
+   * Returns the live shared MediaStream if one is already open, allowing visual meters
+   * to tap real-time audio without triggering redundant getUserMedia hardware locks.
+   */
+  public getActiveStream(): MediaStream | null {
+    if (
+      this.sharedStream &&
+      this.sharedStream.getTracks().some((t) => t.readyState === 'live')
+    ) {
+      return this.sharedStream;
+    }
+    return null;
+  }
+
   public subscribe(listener: (snapshot: MicLifecycleSnapshot) => void): () => void {
     this.listeners.add(listener);
     listener(this.getSnapshot());

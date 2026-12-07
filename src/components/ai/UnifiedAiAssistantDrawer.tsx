@@ -60,6 +60,7 @@ import { HandsFreeVoiceCoach } from './HandsFreeVoiceCoach';
 import { AiDiagnosticAssistantPanel } from './AiDiagnosticAssistantPanel';
 import { KnowledgeCenterPanel } from './KnowledgeCenterPanel';
 import { DiagnosticSkillInspectorPanel } from './DiagnosticSkillInspector';
+import { VoiceFeedbackWaveRibbon } from './VoiceFeedbackWaveRibbon';
 
 export type UnifiedAiSubTab = 'VOICE' | 'DIAGNOSTIC' | 'KNOWLEDGE_DB';
 
@@ -759,6 +760,13 @@ const UnifiedAiAssistantDrawerComponent: React.FC<UnifiedAiAssistantDrawerProps>
             )}
           </div>
         </div>
+
+        {/* Compact D3 Microphone-Reactive Voice Feedback Wave Ribbon */}
+        <VoiceFeedbackWaveRibbon
+          isDrawerOpen={isOpen}
+          isQuickMicListening={isQuickMicListening}
+          lang={lang}
+        />
 
         {quickMicNotice && (
           <div className="font-mono text-[10.5px] text-amber-300 bg-amber-950/40 border border-amber-500/40 rounded px-2 py-1">

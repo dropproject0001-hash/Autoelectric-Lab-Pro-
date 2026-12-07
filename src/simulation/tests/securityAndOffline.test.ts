@@ -537,6 +537,17 @@ async function main() {
     assert.equal(c504.statusCode, 504);
     assert.equal(c504.retryNextModel, true);
 
+    const c503 = classifyGeminiError(
+      Object.assign(
+        new Error('{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'),
+        { status: 503 }
+      )
+    );
+    assert.equal(c503.statusCode, 503);
+    assert.equal(c503.category, 'UPSTREAM_ERROR');
+    assert.equal(c503.retryNextModel, true);
+    assert.equal(c503.retryAfterSec, 30);
+
     const c502 = classifyGeminiError(new Error('ECONNRESET socket hang up'));
     assert.equal(c502.statusCode, 502);
     assert.equal(c502.retryNextModel, true);

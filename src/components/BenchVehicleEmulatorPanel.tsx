@@ -16,7 +16,7 @@ import {
   Zap,
   ExternalLink,
 } from 'lucide-react';
-import { BenchComponent } from '../types/ecu';
+import { BenchComponent, InjectedFault } from '../types/ecu';
 import { ECU_BRAND_PROFILES } from './ecuPinoutData';
 import {
   RpmEmulatorState,
@@ -32,6 +32,7 @@ import {
   playModuleActivationSound,
 } from '../utils/audioFeedback';
 import { RackCornerScrews, RotaryEncoderDial } from './HardwareControls';
+import { EcuCalibrationProgressBar } from './gauges/EcuCalibrationProgressBar';
 
 interface BenchVehicleEmulatorPanelProps {
   selectedBrandKey: string;
@@ -42,6 +43,7 @@ interface BenchVehicleEmulatorPanelProps {
   rpmEmulator: RpmEmulatorState;
   onChangeRpmEmulator: React.Dispatch<React.SetStateAction<RpmEmulatorState>>;
   components: BenchComponent[];
+  faults?: InjectedFault[];
   onUpdateComponentState?: (compId: string, updates: Record<string, number | boolean | string>) => void;
   isPowerOn: boolean;
 }
@@ -62,6 +64,7 @@ export const BenchVehicleEmulatorPanel: React.FC<BenchVehicleEmulatorPanelProps>
   rpmEmulator,
   onChangeRpmEmulator,
   components,
+  faults = [],
   onUpdateComponentState,
   isPowerOn,
 }) => {
@@ -439,6 +442,21 @@ export const BenchVehicleEmulatorPanel: React.FC<BenchVehicleEmulatorPanelProps>
                 )}
               </div>
             )}
+
+            <EcuCalibrationProgressBar
+              profileKey={`${selectedBrandKey}|${selectedModelName}|${selectedEcuProfileId || 'universal'}`}
+              profileLabel={
+                selectedBrandKey === UNIVERSAL_BRAND_KEY
+                  ? 'Universal 16-Pin Bench'
+                  : `${selectedMake?.brandLabel || selectedBrandKey} · ${selectedModelName}`
+              }
+              ecuLabel={activeProfile ? activeProfile.modelName : 'Universal 16-Pin ECU'}
+              isPowerOn={isPowerOn}
+              ckpSignalLost={Boolean(rpmEmulator.ckpSignalLost)}
+              faults={faults}
+              components={components}
+              soundEnabled={rpmEmulator.soundEnabled}
+            />
           </div>
 
           {/* 2. RPM / CKP Emulator Deck with Rotary Encoder Dial */}

@@ -39,6 +39,7 @@ import { TelemetryCards } from './TelemetryCards';
 import { BenchLoadControls } from './BenchLoadControls';
 import { GaugeTransportControls } from './GaugeTransportControls';
 import { BenchDigitalDashboardStrip } from './BenchDigitalDashboardStrip';
+import { EcuCalibrationProgressBar } from './EcuCalibrationProgressBar';
 
 export interface LiveGaugeConsoleProps {
   selectedBrandKey: string;
@@ -417,6 +418,21 @@ export const LiveGaugeConsole: React.FC<LiveGaugeConsoleProps> = ({
                 </span>
               </div>
             )}
+
+            <EcuCalibrationProgressBar
+              profileKey={`${selectedBrandKey}|${selectedModelName}|${selectedEcuProfileId || 'universal'}`}
+              profileLabel={
+                selectedBrandKey === UNIVERSAL_BRAND_KEY
+                  ? 'Universal 16-Pin Bench'
+                  : `${selectedMake?.brandLabel || selectedBrandKey} · ${selectedModelName}`
+              }
+              ecuLabel={activeProfile ? activeProfile.modelName : 'Universal 16-Pin ECU'}
+              isPowerOn={powerSupply.isOutputEnabled}
+              ckpSignalLost={Boolean(rpmEmulator.ckpSignalLost)}
+              faults={faults}
+              components={components}
+              soundEnabled={rpmEmulator.soundEnabled}
+            />
           </div>
 
           {/* 2. Dual Circular Bench Instrumentation Gauges (Switchable: Bench Electrical V/A vs Powertrain RPM/Speed) */}

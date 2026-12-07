@@ -2257,6 +2257,7 @@ Execute Google Search Grounding to retrieve ${
           : selectFreeTierRoutes(targetModel, [
               'gemini-4-hydrogen',
               'gemini-3.1-flash-lite',
+              ...GEMINI_SDK_STANDARD_FALLBACK_MODELS,
             ]);
 
         const voicePoolModels = isVoiceInteractive ? resolveVoicePriorityModelCascade() : undefined;
@@ -2339,7 +2340,7 @@ Execute Google Search Grounding to retrieve ${
               abortSignal: controller.signal,
               systemInstruction: systemText,
             };
-            if (isVoiceInteractive) {
+            if (isVoiceInteractive && !currentRoute.model.startsWith('gemini-4-')) {
               requestConfig.temperature = 0.3;
               requestConfig.maxOutputTokens = 420;
               if (currentRoute.model === 'gemini-2.5-flash') {
@@ -2384,12 +2385,12 @@ Execute Google Search Grounding to retrieve ${
             }
             const classified = classifyGeminiError(modelErr, timedOut || controller.signal.aborted);
 
-            // Standard Gemini Developer API key compatibility: if AI Studio alias models return 404,
-            // dynamically append verified free-tier SDK models so Diagnostic Chat also rotates seamlessly.
+            // Standard Gemini Developer API key compatibility & high-demand resilience:
+            // if primary alias models return 404/503/429/504, dynamically append verified
+            // standard SDK fallback models so chat rotates cleanly to a healthy model.
             if (
-              !isVoiceInteractive &&
               !appendedStandardSdkFallback &&
-              classified.category === 'NOT_FOUND'
+              classified.retryNextModel
             ) {
               appendedStandardSdkFallback = true;
               const sdkPlan = selectFreeTierRoutes(
@@ -2416,11 +2417,7 @@ Execute Google Search Grounding to retrieve ${
               observedRetryAfterSec = failureResult.cooldownSec;
             }
             lastClassified = classified;
-            if (failureResult.shouldTryNextRoute) {
-              console.info(
-                `[GeminiChat] Failover from ${currentRoute.keyId}/${currentRoute.model} (${classified.category} ${classified.statusCode}) to next healthy route.`
-              );
-            } else {
+            if (!failureResult.shouldTryNextRoute) {
               console.warn(
                 `[GeminiChat] ${currentRoute.keyId}/${currentRoute.model} failed (${classified.category} ${classified.statusCode}): ${classified.rawMessage}`
               );
@@ -2437,7 +2434,10 @@ Execute Google Search Grounding to retrieve ${
         }
 
         if (!response || !response.text) {
-          if (observedRetryAfterSec > 0 && lastClassified.statusCode === 429) {
+          if (
+            observedRetryAfterSec > 0 &&
+            (lastClassified.statusCode === 429 || lastClassified.statusCode === 503)
+          ) {
             res.setHeader('Retry-After', String(observedRetryAfterSec));
           }
           return res.status(lastClassified.statusCode).json({

@@ -20,8 +20,10 @@ import {
 } from '../../server/services/firebaseAuthMiddleware';
 import { classifyGeminiError } from '../../server/services/geminiErrorClassifier';
 import {
+  GEMINI_SDK_STANDARD_FALLBACK_MODELS,
   recordModelFailure,
   resetFreeTierRouterForTests,
+  selectFreeTierRoutes,
 } from '../../server/services/geminiFreeTierRouter';
 import { getUpgradeClientIp } from '../../server/services/geminiLiveVoiceServer';
 import {
@@ -996,8 +998,33 @@ async function main() {
       process.env.GEMINI_API_KEY = 'test-key-cooldown-check-only';
       try {
         const now = Date.now();
-        recordModelFailure('gemini-4-hydrogen', classifyGeminiError(new Error('429 retry in 25s')), now);
-        recordModelFailure('gemini-3.1-flash-lite', classifyGeminiError(new Error('429 retry in 25s')), now);
+        // Transient 503 high-demand on primary models cools them down and promotes verified standard SDK fallback
+        recordModelFailure(
+          'gemini-4-hydrogen',
+          classifyGeminiError(Object.assign(new Error('503 UNAVAILABLE high demand'), { status: 503 })),
+          now
+        );
+        recordModelFailure(
+          'gemini-3.1-flash-lite',
+          classifyGeminiError(Object.assign(new Error('503 UNAVAILABLE high demand'), { status: 503 })),
+          now
+        );
+        const healthyFallbackPlan = selectFreeTierRoutes(
+          'gemini-4-hydrogen',
+          ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', ...GEMINI_SDK_STANDARD_FALLBACK_MODELS],
+          now + 100
+        );
+        assert.equal(healthyFallbackPlan.allInCooldown, false);
+        assert.equal(healthyFallbackPlan.candidates[0]?.model, GEMINI_SDK_STANDARD_FALLBACK_MODELS[0]);
+
+        // Once ALL free-tier chat models (including standard SDK fallbacks) are in cooldown, fast-fail 429
+        for (const model of [
+          'gemini-4-hydrogen',
+          'gemini-3.1-flash-lite',
+          ...GEMINI_SDK_STANDARD_FALLBACK_MODELS,
+        ]) {
+          recordModelFailure(model, classifyGeminiError(new Error('429 retry in 25s')), now);
+        }
 
         const cooldownChatRes = await fetch(`${baseUrl}/api/autoelectric/gemini-chat`, {
           method: 'POST',

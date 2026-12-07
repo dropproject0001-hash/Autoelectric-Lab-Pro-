@@ -957,7 +957,11 @@ export class QuotaManager {
       targetBucket.consecutiveFailures += 1;
       targetBucket.lastErrorCategory = failure.category;
 
-      const briefMs = targetBucket.consecutiveFailures >= 2 ? 30_000 : 15_000;
+      const baseBriefMs = targetBucket.consecutiveFailures >= 2 ? 30_000 : 15_000;
+      const retryHintMs = failure.retryAfterSec
+        ? clamp(failure.retryAfterSec * 1000, 15_000, 60_000)
+        : 0;
+      const briefMs = Math.max(baseBriefMs, retryHintMs);
       targetBucket.cooldownUntilMs = Math.max(targetBucket.cooldownUntilMs, nowMs + briefMs);
       if (!keyId || this.keys.length <= 1) {
         const epBucket = this.getOrCreateBucket(this.endpointBuckets, endpointCfg.id);

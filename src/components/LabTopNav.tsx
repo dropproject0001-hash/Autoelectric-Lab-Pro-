@@ -11,6 +11,7 @@ import {
   Box,
   Cable,
   Cloud,
+  Contrast,
   Cpu,
   FileText,
   Menu,
@@ -42,6 +43,7 @@ import {
   toggleUiSoundEnabled,
 } from '../utils/audioFeedback';
 import { getUiEffectsModeMeta, useUiEffectsMode } from '../utils/uiEffects';
+import { getUiThemeModeMeta, useUiThemeMode } from '../utils/uiTheme';
 
 export type LabTab =
   | 'BENCH_LAB'
@@ -177,6 +179,8 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
   const [uiSfxEnabled, setUiSfxEnabledState] = useState<boolean>(() => isUiSoundEnabled());
   const { effectsMode, cycleEffectsMode } = useUiEffectsMode();
   const effectsMeta = getUiEffectsModeMeta(effectsMode);
+  const { themeMode, isHighContrast, toggleThemeMode } = useUiThemeMode();
+  const themeMeta = getUiThemeModeMeta(themeMode);
   const {
     user: googleUser,
     syncStatus,
@@ -264,9 +268,9 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
         <div className="h-full w-1/3 bg-gradient-to-r from-transparent via-white/75 to-transparent animate-hud-laser-sweep" />
       </div>
 
-      {/* Row 1: Single NavigationDrawer Toggle + Brand Lockup + Passive Live Bus Telemetry */}
-      <div className="flex min-w-0 items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 lg:py-1.5">
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+      {/* Row 1: CSS Grid Header — Brand Lockup + Right-Aligned Utility & Telemetry Grid */}
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 lg:py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5 overflow-hidden">
           <button
             ref={drawerTriggerRef}
             type="button"
@@ -284,7 +288,7 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
                 ? 'Close Navigation Drawer'
                 : 'Open Diagnostic Tools, Workspace Views & Configuration Drawer'
             }
-            className={`hw-btn relative inline-flex h-9 w-9 sm:h-10 sm:w-10 lg:h-9 lg:w-9 shrink-0 items-center justify-center rounded-lg text-[#19c8f5] hover:border-[#19c8f5]/65 hover:text-white cursor-pointer ${FOCUS_STYLES}`}
+            className={`hw-btn relative inline-flex h-8 w-8 sm:h-10 sm:w-10 lg:h-9 lg:w-9 shrink-0 items-center justify-center rounded-lg text-[#19c8f5] hover:border-[#19c8f5]/65 hover:text-white cursor-pointer ${FOCUS_STYLES}`}
           >
             <Menu className="h-4 w-4" aria-hidden="true" />
             {activeAudioAlertCount > 0 && (
@@ -306,21 +310,15 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
             className="flex min-w-0 items-center gap-1.5 sm:gap-2 text-left cursor-pointer"
           >
             <BrandAppIcon />
-            <div className="min-w-0 leading-none">
+            <div className="min-w-0 leading-none overflow-hidden">
               <div className="flex items-baseline gap-1 min-w-0">
                 <span className="font-hud text-[10.5px] sm:text-[12px] font-extrabold tracking-[0.15em] text-[#19C8F5] shrink-0">
                   RAMTi
                 </span>
-                <span className="xs:hidden font-body text-[13.5px] font-bold italic tracking-tight brand-wordmark-silver shrink-0">
-                  LAB
-                </span>
-                <span className="hidden xs:inline sm:hidden font-body text-[13.5px] font-bold italic tracking-tight brand-wordmark-silver truncate">
-                  AutoElec
-                </span>
                 <span className="hidden sm:inline font-body text-[17px] lg:text-[19px] font-bold italic tracking-tight brand-wordmark-silver truncate">
                   AutoElectric Lab
                 </span>
-                <span className="font-body text-[13.5px] sm:text-[17px] lg:text-[19px] font-bold italic tracking-tight brand-wordmark-amber shrink-0">
+                <span className="hidden sm:inline font-body text-[17px] lg:text-[19px] font-bold italic tracking-tight brand-wordmark-amber shrink-0">
                   PRO
                 </span>
               </div>
@@ -331,7 +329,7 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
           </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <div className="grid shrink-0 grid-flow-col auto-cols-max items-center gap-1 sm:gap-1.5">
           {/* Compact Mobile/Tablet Live Bus Status (Read-Only Telemetry) */}
           <div
             className={`flex lg:hidden h-9 sm:h-10 items-center rounded-lg border bg-[#0A1220]/90 divide-x divide-[#203653] font-mono text-[10px] sm:text-[10.5px] tabular-nums ${
@@ -380,13 +378,37 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
             aria-pressed={uiSfxEnabled}
             aria-label={uiSfxEnabled ? 'Mute cockpit tactile sound effects' : 'Enable cockpit tactile sound effects'}
             title={uiSfxEnabled ? 'Cockpit Tactile Audio: ON (Click to mute)' : 'Cockpit Tactile Audio: MUTED (Click to enable)'}
-            className={`hw-btn inline-flex h-9 w-9 sm:h-10 sm:w-10 lg:h-9 lg:w-9 shrink-0 items-center justify-center rounded-lg transition cursor-pointer ${
+            className={`hw-btn inline-flex h-8 w-8 sm:h-10 sm:w-10 lg:h-9 lg:w-9 shrink-0 items-center justify-center rounded-lg transition cursor-pointer ${
               uiSfxEnabled
                 ? 'border-[#19C8F5]/50 text-[#19C8F5] hover:border-[#19C8F5]'
                 : 'border-[#203653] text-[#6F849F] hover:text-[#EAF3FF]'
             } ${FOCUS_STYLES}`}
           >
             {uiSfxEnabled ? <Volume2 className="h-3.5 w-3.5" aria-hidden="true" /> : <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            data-testid="theme-contrast-toggle-btn"
+            onClick={() => {
+              playCockpitTabDetent();
+              toggleThemeMode();
+            }}
+            aria-pressed={isHighContrast}
+            aria-label={
+              isHighContrast
+                ? 'Theme: High Contrast active. Switch to Dark Lab theme'
+                : 'Theme: Dark Lab active. Switch to High Contrast theme for high-glare environments'
+            }
+            title={`${themeMeta.label} — ${themeMeta.description} (Click to switch)`}
+            className={`hw-btn inline-flex h-8 w-8 sm:h-10 sm:w-auto lg:h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-0 sm:px-2.5 font-mono text-[10px] font-bold tracking-wide transition cursor-pointer whitespace-nowrap ${
+              isHighContrast
+                ? 'border-[#FFE600] bg-[#FFE600]/15 text-[#FFE600] hover:bg-[#FFE600]/25'
+                : 'border-[#203653] text-[#91A4BD] hover:border-[#19C8F5]/65 hover:text-[#EAF3FF]'
+            } ${FOCUS_STYLES}`}
+          >
+            <Contrast className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">{themeMeta.shortLabel}</span>
           </button>
 
           <button
@@ -398,7 +420,7 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
             }}
             aria-label={`Visual effects mode: ${effectsMeta.label}. Click to cycle Full, Balanced, or Reduced`}
             title={`${effectsMeta.label} — ${effectsMeta.description} (Click to switch)`}
-            className={`hw-btn inline-flex h-9 sm:h-10 lg:h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 sm:px-2.5 font-mono text-[10px] font-bold tracking-wide transition cursor-pointer whitespace-nowrap ${
+            className={`hw-btn inline-flex h-8 w-8 sm:h-10 sm:w-auto lg:h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-0 sm:px-2.5 font-mono text-[10px] font-bold tracking-wide transition cursor-pointer whitespace-nowrap ${
               effectsMode === 'full'
                 ? 'border-[#19C8F5]/55 text-[#19C8F5] hover:border-[#19C8F5]'
                 : effectsMode === 'balanced'
@@ -418,7 +440,7 @@ export const LabTopNav: React.FC<LabTopNavProps> = ({
             }}
             aria-label={`Access status: ${accessBadgeText}. Open Trial PIN console`}
             title="Enter 8-digit Trial PIN or open Admin Trial Generator"
-            className={`flex lg:hidden h-9 sm:h-10 items-center gap-1 rounded-lg border bg-[#0A1220]/95 px-2 sm:px-2.5 font-mono text-[10px] sm:text-[10.5px] font-bold tabular-nums transition cursor-pointer ${accessBadgeToneClass} ${FOCUS_STYLES}`}
+            className={`flex lg:hidden h-8 sm:h-10 items-center gap-1 rounded-lg border bg-[#0A1220]/95 px-2 sm:px-2.5 font-mono text-[10px] sm:text-[10.5px] font-bold tabular-nums transition cursor-pointer ${accessBadgeToneClass} ${FOCUS_STYLES}`}
           >
             <span>
               {accessMode === 'TRIAL_EXPIRED' || accessMode === 'TRIAL_REVOKED'

@@ -17,6 +17,7 @@ import {
 import { CircuitSolution } from '../utils/circuitSolver';
 import { BenchPowerSupply } from './BenchPowerSupply';
 import { LiveGaugeConsole } from './gauges/LiveGaugeConsole';
+import { BatteryHealthTrendCard } from './gauges/BatteryHealthTrendCard';
 import { DigitalMultimeter } from './DigitalMultimeter';
 import { FaultInjector } from './FaultInjector';
 import { VoiceMacroMappingPanel } from './VoiceMacroMappingPanel';
@@ -304,6 +305,12 @@ export const InstrumentPanels: React.FC<InstrumentPanelsProps> = ({
               pinoutSafetyEvaluation={pinoutSafetyEvaluation}
               selectedVehicleStatus={selectedVehicleStatus}
               onConfirmOcrVehicleBench={onConfirmOcrVehicleBench}
+            />
+
+            <BatteryHealthTrendCard
+              powerSupply={powerSupply}
+              circuitSolution={circuitSolution}
+              faults={faults}
             />
 
             <DigitalMultimeter

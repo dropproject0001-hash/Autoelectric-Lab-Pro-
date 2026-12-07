@@ -9,6 +9,7 @@ import { AuthProvider } from './context/AuthContext.tsx';
 import { TrialAccessProvider, useTrialAccess } from './context/TrialAccessContext.tsx';
 import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
 import { initUiEffectsMode } from './utils/uiEffects.ts';
+import { initUiThemeMode } from './utils/uiTheme.ts';
 import { lazyWithRetry } from './utils/lazyWithRetry.ts';
 import './index.css';
 
@@ -83,6 +84,7 @@ function AppEntryGate() {
 }
 
 initUiEffectsMode();
+initUiThemeMode();
 
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary variant="root" label="AutoElectric Lab Pro">

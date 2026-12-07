@@ -1306,4 +1306,156 @@ html[data-ui-effects='reduced'] .gauge-peak-marker {
   }
 }
 
+/* ============================================================================
+   HIGH-CONTRAST GLARE-RESISTANT THEME (Bright Shop Bays & Sunlight Readability)
+   ============================================================================ */
+
+html[data-theme='high-contrast'] {
+  color-scheme: dark;
+  --ael-bg: #000000;
+  --ael-bg-soft: #050505;
+  --ael-panel: #0a0a0a;
+  --ael-panel-raised: #141414;
+  --ael-well: #000000;
+  --ael-border-hex: #cbd5e1;
+  --ael-border: #ffffff;
+  --ael-border-strong: #ffe600;
+  --ael-cyan-edge: #5ce8ff;
+  --ael-blue: #4da3ff;
+  --ael-cyan: #5ce8ff;
+  --ael-amber: #ffe600;
+  --ael-green: #3dff9a;
+  --ael-danger: #ff5c72;
+  --ael-text: #ffffff;
+  --ael-muted: #e6eefb;
+
+  --hw-bg: #000000;
+  --hw-chassis: #050505;
+  --hw-panel: #0a0a0a;
+  --hw-panel-elevated: #141414;
+  --hw-lcd: #000000;
+  --hw-border: #ffffff;
+  --hw-border-strong: #ffe600;
+  --hw-border-amber: #ffe600;
+  --hw-border-blue: #5ce8ff;
+  --hw-steel: #e6eefb;
+}
+
+html[data-theme='high-contrast'] .hud-shell {
+  background-color: #000000 !important;
+  background-image: none !important;
+  color: #ffffff !important;
+}
+
+html[data-theme='high-contrast'] .hud-cover-backdrop-img,
+html[data-theme='high-contrast'] .hud-cover-backdrop-scrim {
+  display: none !important;
+}
+
+html[data-theme='high-contrast'] .hud-header {
+  background: #000000 !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border-bottom: 2px solid #ffffff !important;
+  box-shadow: none !important;
+}
+
+html[data-theme='high-contrast'] .hud-panel,
+html[data-theme='high-contrast'] .hud-drawer-section,
+html[data-theme='high-contrast'] .hud-subwell {
+  background: #0a0a0a !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border: 2px solid #d8e4f5 !important;
+  box-shadow: none !important;
+}
+
+html[data-theme='high-contrast'] .hud-panel-amber {
+  background: #0d0b00 !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border: 2px solid #ffe600 !important;
+  box-shadow: none !important;
+}
+
+html[data-theme='high-contrast'] .hud-well,
+html[data-theme='high-contrast'] .hw-lcd-well,
+html[data-theme='high-contrast'] .hud-drawer-surface {
+  background: #000000 !important;
+  border: 2px solid #ffffff !important;
+  box-shadow: none !important;
+}
+
+html[data-theme='high-contrast'] .hw-btn {
+  background: #0c0c0c !important;
+  border-width: 2px !important;
+  border-color: #d8e4f5 !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+html[data-theme='high-contrast'] .hw-btn:hover {
+  background: #1c1c1c !important;
+  border-color: #ffe600 !important;
+  color: #ffe600 !important;
+}
+
+html[data-theme='high-contrast'] .hw-btn[aria-pressed='true'] {
+  border-color: #ffe600 !important;
+  color: #ffe600 !important;
+}
+
+html[data-theme='high-contrast'] .diag-tab-idle {
+  background: #0a0a0a !important;
+  border: 2px solid #cbd5e1 !important;
+  color: #ffffff !important;
+}
+
+html[data-theme='high-contrast'] .diag-tab-idle:hover {
+  background: #1a1a1a !important;
+  border-color: #ffe600 !important;
+  color: #ffe600 !important;
+}
+
+html[data-theme='high-contrast'] .diag-tab-active,
+html[data-theme='high-contrast'] .diag-sidebar-active,
+html[data-theme='high-contrast'] .hud-drawer-item-active {
+  background: #ffe600 !important;
+  border: 2px solid #ffffff !important;
+  color: #000000 !important;
+  font-weight: 800 !important;
+  box-shadow: none !important;
+}
+
+html[data-theme='high-contrast'] .diag-tab-active svg,
+html[data-theme='high-contrast'] .diag-sidebar-active svg,
+html[data-theme='high-contrast'] .hud-drawer-item-active svg {
+  color: #000000 !important;
+}
+
+html[data-theme='high-contrast'] .diag-tab-active > span[aria-hidden='true'] {
+  background: #000000 !important;
+  box-shadow: none !important;
+}
+
+/* Boost muted slate/steel text classes for bright shop-bay readability */
+html[data-theme='high-contrast'] .text-\[\#91A4BD\],
+html[data-theme='high-contrast'] .text-\[\#91a4bd\],
+html[data-theme='high-contrast'] .text-\[\#6F849F\],
+html[data-theme='high-contrast'] .text-\[\#BCCDEF\],
+html[data-theme='high-contrast'] .text-slate-400,
+html[data-theme='high-contrast'] .text-slate-500 {
+  color: #e6eefb !important;
+}
+
+html[data-theme='high-contrast'] .border-\[\#203653\] {
+  border-color: #cbd5e1 !important;
+}
+
+html[data-theme='high-contrast'] :focus-visible {
+  outline: 2px solid #ffe600 !important;
+  outline-offset: 2px !important;
+}
+
+
 
